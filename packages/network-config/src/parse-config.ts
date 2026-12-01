@@ -1,7 +1,7 @@
 import { Effect } from 'effect';
-import { ConfigVersionError } from './errors';
+import { ConfigSchemaValidationError, ConfigVersionError } from './errors';
 import { filterFunctionsFromAssets } from './filter-functions-from-assets';
-import { CONTAINER_RUNTIME, type NormalizedConfig } from './normalized-config';
+import { CONTAINER_RUNTIME, DEFAULT_DATABASE_NAME, type NormalizedConfig } from './normalized-config';
 import { RawConfigReader } from './services/raw-config-reader';
 import { SchemaValidator } from './services/schema-validator';
 import { V4ConfigParser } from './services/v4-config-parser';
@@ -13,6 +13,53 @@ export interface Config {
   version: number;
   env?: Record<string, string>;
 }
+
+/**
+ * Finds `services` declarations that the JSON Schema would only reject with a
+ * generic message: Redis and Postgres, which are not available yet, and
+ * databases in the list form that share a name. It runs before schema
+ * validation so these get a message that says what to change.
+ *
+ * @param services - The raw `services` value of the config file
+ * @returns One entry per problem, with the JSON pointer of the offending value
+ */
+const findServiceProblems = (services: unknown): Array<{ path: string; message: string }> => {
+  if (services == null || typeof services !== 'object') return [];
+
+  if (!Array.isArray(services)) {
+    const problems: Array<{ path: string; message: string }> = [];
+    if ('redis' in services) {
+      problems.push({
+        path: '/services/redis',
+        message: 'Redis is not available yet. Remove services.redis from the config file.',
+      });
+    }
+    if ('postgres' in services) {
+      problems.push({
+        path: '/services/postgres',
+        message:
+          'Postgres is not available yet. Remove services.postgres from the config file, or declare a SQLite database under services.databases instead.',
+      });
+    }
+    return problems;
+  }
+
+  const seen = new Set<string>();
+  const problems: Array<{ path: string; message: string }> = [];
+  services.forEach((entry: unknown, index) => {
+    if (entry == null || typeof entry !== 'object') return;
+    const { type, name = DEFAULT_DATABASE_NAME } = entry as { type?: unknown; name?: unknown };
+    if (type !== 'database' || typeof name !== 'string') return;
+    if (seen.has(name)) {
+      problems.push({
+        path: `/services/${index}/name`,
+        message: `The database name '${name}' is declared more than once. Give each database a unique name.`,
+      });
+    }
+    seen.add(name);
+  });
+  return problems;
+};
 
 /**
  * Parses a config file at the given path and validates it against the appropriate
@@ -44,6 +91,17 @@ export const parseConfigRaw = Effect.fn('parseConfigRaw')(function* (filePath: s
         message: `Config file at ${filePath} has an unsupported version: ${version}`,
         filePath,
         version,
+      })
+    );
+  }
+
+  const serviceProblems = findServiceProblems(parsed.services);
+  if (serviceProblems.length > 0) {
+    return yield* Effect.fail(
+      new ConfigSchemaValidationError({
+        message: `Config file at ${filePath} is invalid: ${serviceProblems.map((problem) => problem.message).join(' ')}`,
+        filePath,
+        validationErrors: serviceProblems.map((problem) => `${problem.path} ${problem.message}`),
       })
     );
   }

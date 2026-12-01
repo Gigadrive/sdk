@@ -3,6 +3,7 @@ import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { Effect } from 'effect';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, test } from 'vitest';
 import { parseConfig } from '../parse-config';
@@ -81,7 +82,7 @@ describe('parse config v4', function () {
         }),
       ]),
       services: {
-        redis: null,
+        databases: { main: null },
         storage: {
           buckets: {
             assets: { visibility: 'public' },
@@ -104,7 +105,6 @@ describe('parse config v4', function () {
       regions: AVAILABLE_REGIONS,
       commands: ['bun install'],
       services: [
-        { type: 'redis' },
         {
           type: 'storage',
           buckets: [
@@ -112,6 +112,7 @@ describe('parse config v4', function () {
             { name: 'uploads', visibility: 'private' },
           ],
         },
+        { type: 'database', name: 'main', engine: 'sqlite' },
       ],
       sidecars: [
         {
@@ -322,5 +323,92 @@ describe('parse config v4', function () {
     expect(getFunctionSettings('app/test.ts', config as unknown as ConfigV4)).toBeUndefined();
 
     expect(getFunctionSettings('test/index.ts', config as unknown as ConfigV4)).toBeUndefined();
+  });
+});
+
+describe('parse config v4 services', function () {
+  const parseYamlConfig = async (yaml: string) => {
+    const projectFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'network-config-services-'));
+    try {
+      const filePath = path.join(projectFolder, 'gigadrive.yaml');
+      fs.writeFileSync(filePath, yaml);
+      return await Effect.runPromise(
+        parseConfig(filePath, projectFolder).pipe(
+          Effect.map((config) => ({ ok: true as const, config })),
+          Effect.catchTag('ConfigSchemaValidationError', (error) => Effect.succeed({ ok: false as const, error })),
+          Effect.provide(NetworkConfigLive),
+          Effect.provide(NodeContext.layer)
+        )
+      );
+    } finally {
+      fs.rmSync(projectFolder, { recursive: true, force: true });
+    }
+  };
+
+  it('parses the list form of services into database entries', async function () {
+    const result = await parseYamlConfig(
+      'version: 4\nservices:\n  - type: database\n  - type: database\n    name: analytics\n'
+    );
+
+    expect(result.ok && result.config.services).toEqual([
+      { type: 'database', name: 'analytics', engine: 'sqlite' },
+      { type: 'database', name: 'main', engine: 'sqlite' },
+    ]);
+  });
+
+  it.each([
+    ['redis', 'version: 4\nservices:\n  redis: ~\n', 'Redis is not available yet'],
+    ['postgres', 'version: 4\nservices:\n  postgres:\n    postgresVersion: "17"\n', 'Postgres is not available yet'],
+  ])('rejects services.%s as not available yet', async function (key, yaml, sentence) {
+    const result = await parseYamlConfig(yaml);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.message).toContain(sentence);
+    expect(result.error.message).toContain('gigadrive.yaml is invalid');
+    expect(result.error.validationErrors).toEqual([expect.stringMatching(new RegExp(`^/services/${key} ${sentence}`))]);
+  });
+
+  it('reports both Redis and Postgres when both are declared', async function () {
+    const result = await parseYamlConfig('version: 4\nservices:\n  redis: ~\n  postgres: ~\n');
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.error.validationErrors).toHaveLength(2);
+  });
+
+  it('rejects two databases with the same name, including two that default to main', async function () {
+    const explicit = await parseYamlConfig(
+      'version: 4\nservices:\n  - type: database\n    name: main\n  - type: database\n    name: other\n  - type: database\n    name: other\n'
+    );
+    const defaulted = await parseYamlConfig(
+      'version: 4\nservices:\n  - type: database\n  - type: database\n    name: main\n'
+    );
+
+    expect(explicit.ok).toBe(false);
+    expect(!explicit.ok && explicit.error.validationErrors).toEqual([
+      "/services/2/name The database name 'other' is declared more than once. Give each database a unique name.",
+    ]);
+    expect(defaulted.ok).toBe(false);
+    expect(!defaulted.ok && defaulted.error.validationErrors).toEqual([
+      "/services/1/name The database name 'main' is declared more than once. Give each database a unique name.",
+    ]);
+  });
+
+  it('still rejects malformed database entries through the schema', async function () {
+    const result = await parseYamlConfig('version: 4\nservices:\n  - type: database\n    name: Main\n');
+
+    expect(result.ok).toBe(false);
+  });
+
+  it('combines databases with storage buckets in the object form', async function () {
+    const result = await parseYamlConfig(
+      'version: 4\nservices:\n  databases:\n    main: ~\n  storage:\n    buckets:\n      uploads: ~\n'
+    );
+
+    expect(result.ok && result.config.services).toEqual([
+      { type: 'storage', buckets: [{ name: 'uploads', visibility: 'private' }] },
+      { type: 'database', name: 'main', engine: 'sqlite' },
+    ]);
   });
 });

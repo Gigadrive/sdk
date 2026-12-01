@@ -14,11 +14,13 @@ import { normalizeCrons } from '../crons';
 import { ContainerConfigError, FunctionConfigError } from '../errors';
 import {
   CONTAINER_RUNTIME,
+  DEFAULT_DATABASE_NAME,
   DEFAULT_FUNCTION_DURATION_SECONDS,
   type NormalizedConfigEntrypoint,
   type NormalizedConfigQueue,
   type NormalizedConfigRoute,
   type NormalizedConfigRouteHandler,
+  type NormalizedConfigServiceDatabase,
   type NormalizedConfigServiceDefinition,
   type NormalizedImagePolicy,
 } from '../normalized-config';
@@ -129,44 +131,54 @@ const normalizeQueue = (name: string, queue: ConfigV4Queue | null): NormalizedCo
 };
 
 /**
- * Converts keyed v4 service declarations into the stable normalized list used
- * by deployment provisioning.
+ * Converts v4 service declarations into the stable normalized list used by
+ * deployment provisioning.
  *
  * Storage bucket names are preserved exactly after schema validation and
  * sorted to keep deployment plans deterministic. Bucket visibility defaults
  * to private, matching the File Storage API creation contract. Queue
- * durations resolve to seconds and object schedule bodies to JSON.
+ * durations resolve to seconds and object schedule bodies to JSON. Databases,
+ * from either the list or the object form, become one entry each, sorted by
+ * name, with the name defaulting to `main` and the engine to `sqlite`.
+ *
+ * Redis and Postgres declarations fail validation before parsing, so they are
+ * never emitted.
  */
 const normalizeServices = (services: ConfigV4['services']): NormalizedConfigServiceDefinition[] | undefined => {
   if (services == null) return undefined;
 
   const normalized: NormalizedConfigServiceDefinition[] = [];
+  const databases: NormalizedConfigServiceDatabase[] = [];
 
-  if (services.redis !== undefined) {
-    normalized.push({ type: 'redis', ...(services.redis ?? {}) });
+  if (Array.isArray(services)) {
+    for (const entry of services) {
+      databases.push({ type: 'database', name: entry.name ?? DEFAULT_DATABASE_NAME, engine: entry.engine ?? 'sqlite' });
+    }
+  } else {
+    if (services.storage !== undefined) {
+      normalized.push({
+        type: 'storage',
+        buckets: Object.entries(services.storage.buckets)
+          .map(([name, bucket]) => ({ name, visibility: bucket?.visibility ?? 'private' }))
+          .sort(byName),
+      });
+    }
+
+    if (services.queues !== undefined) {
+      normalized.push({
+        type: 'queues',
+        queues: Object.entries(services.queues)
+          .map(([name, queue]) => normalizeQueue(name, queue))
+          .sort(byName),
+      });
+    }
+
+    for (const [name, database] of Object.entries(services.databases ?? {})) {
+      databases.push({ type: 'database', name, engine: database?.engine ?? 'sqlite' });
+    }
   }
 
-  if (services.postgres !== undefined) {
-    normalized.push({ type: 'postgres', ...(services.postgres ?? {}) });
-  }
-
-  if (services.storage !== undefined) {
-    normalized.push({
-      type: 'storage',
-      buckets: Object.entries(services.storage.buckets)
-        .map(([name, bucket]) => ({ name, visibility: bucket?.visibility ?? 'private' }))
-        .sort(byName),
-    });
-  }
-
-  if (services.queues !== undefined) {
-    normalized.push({
-      type: 'queues',
-      queues: Object.entries(services.queues)
-        .map(([name, queue]) => normalizeQueue(name, queue))
-        .sort(byName),
-    });
-  }
+  for (const database of databases.sort(byName)) normalized.push(database);
 
   return normalized.length > 0 ? normalized : undefined;
 };

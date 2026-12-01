@@ -26,7 +26,8 @@ routes:
   - source: /*
     destination: src/index.ts
 services:
-  redis: ~
+  databases:
+    main: ~
   storage:
     buckets:
       assets:

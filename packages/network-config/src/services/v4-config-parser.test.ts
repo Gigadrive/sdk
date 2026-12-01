@@ -97,8 +97,7 @@ describe('V4ConfigParser', () => {
     const config: ConfigV4 = {
       version: 4,
       services: {
-        redis: null,
-        postgres: { postgresVersion: '17', region: 'eu-central-1' },
+        databases: { main: null, analytics: { engine: 'sqlite' } },
         storage: {
           buckets: {
             uploads: null,
@@ -117,8 +116,6 @@ describe('V4ConfigParser', () => {
     );
 
     expect(result.services).toEqual([
-      { type: 'redis' },
-      { type: 'postgres', postgresVersion: '17', region: 'eu-central-1' },
       {
         type: 'storage',
         buckets: [
@@ -127,7 +124,80 @@ describe('V4ConfigParser', () => {
           { name: 'uploads', visibility: 'private' },
         ],
       },
+      { type: 'database', name: 'analytics', engine: 'sqlite' },
+      { type: 'database', name: 'main', engine: 'sqlite' },
     ]);
+  });
+
+  it('normalizes the list form of services into one database entry each, defaulting the name to main', async () => {
+    const config: ConfigV4 = {
+      version: 4,
+      services: [
+        { type: 'database', name: 'reports-2024' },
+        { type: 'database' },
+        { type: 'database', name: 'cache', engine: 'sqlite' },
+      ],
+    };
+
+    const result = await Effect.runPromise(
+      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+        Effect.provide(V4ConfigParser.Default),
+        Effect.provide(NodeContext.layer)
+      )
+    );
+
+    expect(result.services).toEqual([
+      { type: 'database', name: 'cache', engine: 'sqlite' },
+      { type: 'database', name: 'main', engine: 'sqlite' },
+      { type: 'database', name: 'reports-2024', engine: 'sqlite' },
+    ]);
+  });
+
+  it('leaves services undefined for an empty list', async () => {
+    const result = await Effect.runPromise(
+      V4ConfigParser.parse({ version: 4, services: [] }, path.join(__dirname, '../v4')).pipe(
+        Effect.provide(V4ConfigParser.Default),
+        Effect.provide(NodeContext.layer)
+      )
+    );
+
+    expect(result.services).toBeUndefined();
+  });
+
+  it('validates database declarations against the published schema', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../v4/schema.json'), 'utf8'));
+    const ajv = new Ajv({ allErrors: true });
+    addFormats(ajv);
+    const validate = ajv.compile(schema);
+    const withServices = (services: unknown) => validate({ version: 4, services });
+
+    // List form
+    expect(withServices([{ type: 'database' }])).toBe(true);
+    expect(withServices([{ type: 'database', name: 'main', engine: 'sqlite' }])).toBe(true);
+    expect(withServices([{ type: 'database', name: 'a' }])).toBe(true);
+    expect(withServices([{ type: 'database', name: `a${'b'.repeat(62)}` }])).toBe(true);
+    expect(withServices([])).toBe(true);
+    expect(withServices([{ name: 'main' }])).toBe(false);
+    expect(withServices([{ type: 'storage' }])).toBe(false);
+    expect(withServices([{ type: 'database', engine: 'postgres' }])).toBe(false);
+    expect(withServices([{ type: 'database', size: 10 }])).toBe(false);
+    expect(withServices(['database'])).toBe(false);
+    for (const name of ['', 'Main', '1st', '-main', 'my_db', 'my db', `a${'b'.repeat(63)}`]) {
+      expect(withServices([{ type: 'database', name }])).toBe(false);
+    }
+
+    // Object form
+    expect(withServices({ databases: { main: null, 'reports-2024': { engine: 'sqlite' } } })).toBe(true);
+    expect(withServices({ databases: {}, storage: { buckets: { uploads: null } } })).toBe(true);
+    expect(withServices({ databases: { Main: null } })).toBe(false);
+    expect(withServices({ databases: { main: { engine: 'mysql' } } })).toBe(false);
+    expect(withServices({ databases: { main: { name: 'other' } } })).toBe(false);
+    expect(withServices({ databases: ['main'] })).toBe(false);
+
+    // Not available yet
+    expect(withServices({ redis: null })).toBe(false);
+    expect(withServices({ postgres: { postgresVersion: '17' } })).toBe(false);
+    expect(withServices('database')).toBe(false);
   });
 
   it('preserves an explicitly empty File Storage desired state', async () => {
