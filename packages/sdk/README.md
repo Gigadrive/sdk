@@ -327,6 +327,45 @@ await jobs.consume(async (job) => processJob(job.id), { maxMessages: 10, stopWhe
 
 `client.queues` exposes the full REST surface (queues, messages, dead letters, schedules), and `createWorkflowQueue()` runs the [Workflow SDK](https://workflow-sdk.dev) on Gigadrive Network queues.
 
+## Databases
+
+Declare SQLite databases in `gigadrive.yaml`. Each environment has its own database for every name:
+
+```yaml
+services:
+  - type: database # name defaults to main
+  - type: database
+    name: analytics
+```
+
+Your deployment receives `GIGADRIVE_DATABASE_<NAME>_URL` and `GIGADRIVE_DATABASE_<NAME>_TOKEN` during the build (for migrations) and at runtime. With a single database, `LIBSQL_URL` and `LIBSQL_AUTH_TOKEN` are set too, so any libSQL client works without changes.
+
+`database()` from the `@gigadrive/sdk/database` entry point reads those variables and returns a [`@libsql/client`](https://www.npmjs.com/package/@libsql/client) client. Install the client next to the SDK:
+
+```bash
+npm install @libsql/client
+```
+
+```ts
+import { database } from '@gigadrive/sdk/database';
+
+const db = database(); // the main database, or LIBSQL_URL when main is not set
+const analytics = database('analytics'); // GIGADRIVE_DATABASE_ANALYTICS_URL / _TOKEN
+
+const { rows } = await db.execute({ sql: 'SELECT * FROM users WHERE id = ?', args: [1] });
+```
+
+With [Drizzle](https://orm.drizzle.team):
+
+```ts
+import { database } from '@gigadrive/sdk/database';
+import { drizzle } from 'drizzle-orm/libsql';
+
+export const db = drizzle(database());
+```
+
+For local development, set `LIBSQL_URL=file:local.db`. `database()` throws a `DatabaseConfigurationError` when neither variable is set. Each call creates a new client, so create one per process and reuse it.
+
 ## microVMs
 
 microVMs are isolated Linux machines you create on demand: run commands, move
