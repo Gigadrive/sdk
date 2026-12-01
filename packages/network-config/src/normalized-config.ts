@@ -184,15 +184,46 @@ export interface NormalizedConfigService {
   type: NormalizedConfigServiceType;
 }
 
-/** Service kinds supported by the normalized deployment configuration. */
-export type NormalizedConfigServiceType = 'redis' | 'postgres' | 'storage' | 'queues';
+/**
+ * Service kinds supported by the normalized deployment configuration.
+ *
+ * `redis` and `postgres` are kept for type compatibility only: config files
+ * that declare them fail validation, so the parser never emits them.
+ */
+export type NormalizedConfigServiceType = 'redis' | 'postgres' | 'storage' | 'queues' | 'database';
 
 /** Fully normalized managed-service declaration consumed by provisioning. */
 export type NormalizedConfigServiceDefinition =
   | NormalizedConfigServiceRedis
   | NormalizedConfigServicePostgres
   | NormalizedConfigServiceStorage
-  | NormalizedConfigServiceQueues;
+  | NormalizedConfigServiceQueues
+  | NormalizedConfigServiceDatabase;
+
+/** Name a database gets when its declaration leaves `name` out. */
+export const DEFAULT_DATABASE_NAME = 'main';
+
+/**
+ * Pattern every database name must match: a lowercase letter, then up to 62
+ * lowercase letters, digits or hyphens.
+ */
+export const DATABASE_NAME_PATTERN = '^[a-z][a-z0-9-]{0,62}$';
+
+/**
+ * One SQLite database of the deployment environment. Each environment has its
+ * own database for every declared name.
+ *
+ * The deployment receives its connection details as
+ * `GIGADRIVE_DATABASE_<NAME>_URL` and `GIGADRIVE_DATABASE_<NAME>_TOKEN`, where
+ * `<NAME>` is the name upper-cased with `-` replaced by `_`.
+ */
+export interface NormalizedConfigServiceDatabase extends NormalizedConfigService {
+  type: 'database';
+  /** Name unique within the config, matching {@link DATABASE_NAME_PATTERN}. Defaults to `main`. */
+  name: string;
+  /** Database engine. `sqlite` is the only engine available. */
+  engine: 'sqlite';
+}
 
 export type UpstashAWSRegion =
   | 'us-east-1'
@@ -208,6 +239,7 @@ export type UpstashAWSRegion =
   | 'ap-southeast-1'
   | 'ap-southeast-2';
 
+/** @deprecated Redis is not available yet; a config file that declares it fails validation. */
 export interface NormalizedConfigServiceRedis extends NormalizedConfigService {
   type: 'redis';
   envBindings?: Record<'url' | 'host' | 'port' | 'password' | 'db' | 'ssl', string>;
@@ -226,6 +258,7 @@ export type NeonAWSRegion =
   | 'eu-west-2'
   | 'sa-east-1';
 
+/** @deprecated Postgres is not available yet; a config file that declares it fails validation. */
 export interface NormalizedConfigServicePostgres extends NormalizedConfigService {
   type: 'postgres';
   envBindings?: Record<'url' | 'host' | 'port' | 'user' | 'password' | 'database', string>;

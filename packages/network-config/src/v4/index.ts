@@ -104,8 +104,21 @@ export interface ConfigV4 extends Config {
    */
   env?: Record<string, string>;
 
-  /** Declares managed services to provision for the deployment environment. */
-  services?: ConfigV4Services;
+  /**
+   * Declares managed services to provision for the deployment environment.
+   *
+   * Either a list of service entries (databases only), or an object keyed by
+   * service kind. Use the object form to combine databases with storage
+   * buckets or queues.
+   *
+   * @example
+   * ```yaml
+   * services:
+   *   - type: database
+   *     name: main
+   * ```
+   */
+  services?: ConfigV4Services | ConfigV4ServiceEntry[];
 
   /**
    * Cron jobs that call a path of the app on a schedule, in the shape of
@@ -250,12 +263,65 @@ export interface ConfigV4ServicePostgres extends ConfigV4Service {
   region?: NeonAWSRegion;
 }
 
-/** Managed services accepted under the v4 `services` key. */
+/**
+ * One entry of the list form of `services`.
+ *
+ * @example
+ * ```yaml
+ * services:
+ *   - type: database
+ *     name: main # optional, defaults to main
+ *     engine: sqlite # optional, the only engine available
+ * ```
+ */
+export type ConfigV4ServiceEntry = ConfigV4DatabaseEntry;
+
+/** A database declared in the list form of `services`. */
+export interface ConfigV4DatabaseEntry extends ConfigV4Database {
+  type: 'database';
+  /**
+   * Name of the database, unique within the config: a lowercase letter, then
+   * up to 62 lowercase letters, digits or hyphens. Defaults to `main`.
+   */
+  name?: string;
+}
+
+/**
+ * Settings for one SQLite database. Each environment has its own database for
+ * every declared name.
+ *
+ * The deployment receives `GIGADRIVE_DATABASE_<NAME>_URL` and
+ * `GIGADRIVE_DATABASE_<NAME>_TOKEN`, where `<NAME>` is the name upper-cased
+ * with `-` replaced by `_`. They are available during the build, for
+ * migrations, and at runtime. Removing a database from the config stops
+ * injecting its variables but keeps its data.
+ */
+export interface ConfigV4Database {
+  /** Database engine. `sqlite` is the only engine available and the default. */
+  engine?: 'sqlite';
+}
+
+/** Managed services accepted in the object form of the v4 `services` key. */
 export interface ConfigV4Services {
-  /** Managed Redis configuration. `null` selects provider defaults. */
+  /** @deprecated Redis is not available yet; declaring it fails validation. */
   redis?: ConfigV4ServiceRedis | null;
-  /** Managed Postgres configuration. `null` selects provider defaults. */
+  /** @deprecated Postgres is not available yet; declaring it fails validation. */
   postgres?: ConfigV4ServicePostgres | null;
+  /**
+   * SQLite databases keyed by name. `null` declares a database with default
+   * settings. Names follow the rules of {@link ConfigV4DatabaseEntry.name}.
+   *
+   * @example
+   * ```yaml
+   * services:
+   *   databases:
+   *     main: null
+   *   storage:
+   *     buckets:
+   *       uploads: null
+   * ```
+   */
+  databases?: Record<string, ConfigV4Database | null>;
   /** Declarative File Storage buckets for the deployment environment. */
   storage?: ConfigV4ServiceStorage;
   /**

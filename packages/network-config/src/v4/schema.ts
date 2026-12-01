@@ -1,4 +1,4 @@
-import { MAX_FUNCTION_DURATION_SECONDS } from '../normalized-config';
+import { DATABASE_NAME_PATTERN, MAX_FUNCTION_DURATION_SECONDS } from '../normalized-config';
 
 export const schema = {
   $schema: 'http://json-schema.org/draft-07/schema#',
@@ -399,142 +399,107 @@ export const schema = {
       },
     },
     services: {
-      type: 'object',
-      description: 'Managed services to provision for the deployment environment.',
-      additionalProperties: false,
-      properties: {
-        redis: {
-          oneOf: [
-            {
-              type: 'null',
+      description:
+        'Managed services to provision for the deployment environment. Either a list of service entries (databases only), or an object keyed by service kind. Use the object form to combine databases with storage buckets or queues.',
+      anyOf: [
+        {
+          type: 'array',
+          description: 'List form: one entry per service. Only databases can be declared this way.',
+          items: {
+            type: 'object',
+            required: ['type'],
+            additionalProperties: false,
+            properties: {
+              type: {
+                type: 'string',
+                enum: ['database'],
+                description: 'Kind of service. `database` declares a SQLite database.',
+              },
+              name: {
+                $ref: '#/$defs/databaseName',
+                description:
+                  'Name of the database, unique within the config. Defaults to `main`. The deployment receives GIGADRIVE_DATABASE_<NAME>_URL and GIGADRIVE_DATABASE_<NAME>_TOKEN, with the name upper-cased and `-` replaced by `_`.',
+              },
+              engine: { $ref: '#/$defs/databaseEngine' },
             },
-            {
+          },
+        },
+        {
+          type: 'object',
+          description: 'Object form: services keyed by kind.',
+          additionalProperties: false,
+          properties: {
+            redis: {
+              not: {},
+              description: 'Not available yet. A config file that declares it fails validation.',
+            },
+            postgres: {
+              not: {},
+              description:
+                'Not available yet. A config file that declares it fails validation. Declare a SQLite database under `databases` instead.',
+            },
+            databases: {
               type: 'object',
+              description:
+                'SQLite databases keyed by name. Use null for default settings. Each environment has its own database for every name, and the deployment receives GIGADRIVE_DATABASE_<NAME>_URL and GIGADRIVE_DATABASE_<NAME>_TOKEN, with the name upper-cased and `-` replaced by `_`. Databases you stop declaring are kept, with their data.',
+              propertyNames: { $ref: '#/$defs/databaseName' },
+              additionalProperties: {
+                oneOf: [
+                  { type: 'null' },
+                  {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      engine: { $ref: '#/$defs/databaseEngine' },
+                    },
+                  },
+                ],
+              },
+            },
+            storage: {
+              type: 'object',
+              required: ['buckets'],
+              additionalProperties: false,
+              description:
+                'File Storage buckets to provision in the deployment environment. The environment and global delivery/S3 slug are assigned by the platform.',
               properties: {
-                envBindings: {
+                buckets: {
                   type: 'object',
                   description:
-                    "Optionally, specify what environment variables the credentials will be bound to. For example: `{ url: 'REDIS_URL' }` will bind the `url` environment variable to the Redis URL. If you don't specify any bindings, they will be bound to the REDIS_URL, REDIS_HOST, REDIS_PORT, REDIS_PASSWORD, REDIS_DB, and REDIS_SSL environment variables.",
-                  additionalProperties: false,
-                  properties: {
-                    url: { type: 'string' },
-                    host: { type: 'string' },
-                    port: { type: 'string' },
-                    password: { type: 'string' },
-                    db: { type: 'string' },
-                    ssl: { type: 'string' },
+                    'Buckets keyed by immutable environment-scoped name. Use null or an empty object for the default private visibility.',
+                  propertyNames: {
+                    minLength: 3,
+                    maxLength: 63,
+                    pattern:
+                      '^(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$',
                   },
-                },
-                primaryRegion: {
-                  type: 'string',
-                  description: 'The primary region to deploy the Redis instance to.',
-                  enum: [
-                    'us-east-1',
-                    'us-east-2',
-                    'us-west-1',
-                    'us-west-2',
-                    'eu-central-1',
-                    'eu-west-1',
-                    'eu-west-2',
-                    'sa-east-1',
-                    'ap-south-1',
-                    'ap-northeast-1',
-                    'ap-southeast-1',
-                    'ap-southeast-2',
-                    'us-central1',
-                  ],
-                },
-                readRegions: {
-                  type: 'array',
-                  description: 'Optionally, add additional regions to read from. More regions will incur higher costs.',
-                  items: {
-                    type: 'string',
-                    enum: [
-                      'us-east-1',
-                      'us-east-2',
-                      'us-west-1',
-                      'us-west-2',
-                      'eu-central-1',
-                      'eu-west-1',
-                      'eu-west-2',
-                      'sa-east-1',
-                      'ap-south-1',
-                      'ap-northeast-1',
-                      'ap-southeast-1',
-                      'ap-southeast-2',
+                  additionalProperties: {
+                    oneOf: [
+                      { type: 'null' },
+                      {
+                        type: 'object',
+                        additionalProperties: false,
+                        properties: {
+                          visibility: {
+                            type: 'string',
+                            enum: ['public', 'private'],
+                            description:
+                              'Bucket access policy. Defaults to private when omitted. Public buckets can serve objects through their CDN hostname.',
+                          },
+                        },
+                      },
                     ],
                   },
                 },
-                eviction: {
-                  type: 'boolean',
-                  description:
-                    'Optionally, enable Redis eviction. This will evict the least recently used keys in order to make space for new ones.',
-                },
               },
             },
-          ],
-        },
-        postgres: {
-          oneOf: [
-            {
-              type: 'null',
-            },
-            {
-              type: 'object',
-              properties: {
-                envBindings: {
-                  type: 'object',
-                  description:
-                    "Optionally, specify what environment variables the credentials will be bound to. For example: `{ url: 'POSTGRES_URL' }` will bind the `url` environment variable to the Postgres URL. If you don't specify any bindings, they will be bound to the POSTGRES_URL, POSTGRES_HOST, POSTGRES_PORT, POSTGRES_USER, POSTGRES_PASSWORD, and POSTGRES_DATABASE environment variables.",
-                  additionalProperties: false,
-                  properties: {
-                    url: { type: 'string' },
-                    host: { type: 'string' },
-                    port: { type: 'string' },
-                    user: { type: 'string' },
-                    password: { type: 'string' },
-                    database: { type: 'string' },
-                  },
-                },
-                postgresVersion: {
-                  type: 'string',
-                  description: 'The version of Postgres to deploy.',
-                  enum: ['17', '16', '15', '14'],
-                },
-                region: {
-                  type: 'string',
-                  description: 'The region to deploy the Postgres instance to.',
-                  enum: [
-                    'us-east-1',
-                    'us-east-2',
-                    'us-west-2',
-                    'ap-southeast-1',
-                    'ap-southeast-2',
-                    'eu-central-1',
-                    'eu-west-2',
-                    'sa-east-1',
-                  ],
-                },
-              },
-            },
-          ],
-        },
-        storage: {
-          type: 'object',
-          required: ['buckets'],
-          additionalProperties: false,
-          description:
-            'File Storage buckets to provision in the deployment environment. The environment and global delivery/S3 slug are assigned by the platform.',
-          properties: {
-            buckets: {
+            queues: {
               type: 'object',
               description:
-                'Buckets keyed by immutable environment-scoped name. Use null or an empty object for the default private visibility.',
+                'Queues to provision in the deployment environment, keyed by name. Use null for a pull queue with default settings. Queues you stop declaring are kept, with their messages.',
               propertyNames: {
-                minLength: 3,
-                maxLength: 63,
-                pattern:
-                  '^(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$',
+                maxLength: 255,
+                pattern: '^[A-Za-z0-9_][A-Za-z0-9_.~:@+=-]*$',
               },
               additionalProperties: {
                 oneOf: [
@@ -543,11 +508,110 @@ export const schema = {
                     type: 'object',
                     additionalProperties: false,
                     properties: {
-                      visibility: {
-                        type: 'string',
-                        enum: ['public', 'private'],
+                      consumer: {
+                        type: ['string', 'null'],
+                        pattern: '^/(?!/)\\S*$',
+                        maxLength: 2048,
                         description:
-                          'Bucket access policy. Defaults to private when omitted. Public buckets can serve objects through their CDN hostname.',
+                          'Deployment-relative path that receives each message as a signed POST, for example /api/queues/emails. Omit it for a pull queue that you drain with receive.',
+                      },
+                      visibilityTimeout: {
+                        $ref: '#/$defs/queueDuration',
+                        description:
+                          'How long a push delivery may run, or how long a received message stays leased. Defaults to 60 seconds, at most 12 hours.',
+                      },
+                      retention: {
+                        $ref: '#/$defs/queueDuration',
+                        description: 'How long an undelivered message is kept. Defaults to 4 days, at most 14 days.',
+                      },
+                      maxAttempts: {
+                        type: 'integer',
+                        minimum: 1,
+                        maximum: 100,
+                        description: 'Deliveries per message before it moves to the dead-letter list. Defaults to 10.',
+                      },
+                      retryBackoff: {
+                        type: 'object',
+                        additionalProperties: false,
+                        description:
+                          'Exponential backoff between failed deliveries. Defaults to 5 seconds, doubling up to 15 minutes.',
+                        properties: {
+                          min: { $ref: '#/$defs/queueDuration' },
+                          max: { $ref: '#/$defs/queueDuration' },
+                        },
+                      },
+                      deduplicationWindow: {
+                        $ref: '#/$defs/queueDuration',
+                        description:
+                          'How long a deduplication key is remembered. Defaults to 24 hours, at most 7 days.',
+                      },
+                      concurrency: {
+                        type: ['integer', 'null'],
+                        minimum: 1,
+                        maximum: 1000,
+                        description: 'Most push deliveries in flight at once. Defaults to 100.',
+                      },
+                      rateLimit: {
+                        oneOf: [
+                          { type: 'null' },
+                          {
+                            type: 'object',
+                            required: ['count'],
+                            additionalProperties: false,
+                            properties: {
+                              count: { type: 'integer', minimum: 1, maximum: 1000000 },
+                              period: { $ref: '#/$defs/queueDuration' },
+                            },
+                          },
+                        ],
+                        description: 'Most deliveries started per period. The period defaults to one second.',
+                      },
+                      deadLetter: {
+                        type: 'boolean',
+                        description:
+                          'Keep messages that run out of attempts so you can inspect and redrive them. Defaults to true.',
+                      },
+                      schedules: {
+                        type: 'object',
+                        description: 'Cron schedules that send a message into this queue, keyed by schedule name.',
+                        propertyNames: {
+                          maxLength: 128,
+                          pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*$',
+                        },
+                        additionalProperties: {
+                          type: 'object',
+                          required: ['cron'],
+                          additionalProperties: false,
+                          properties: {
+                            cron: {
+                              type: 'string',
+                              minLength: 1,
+                              maxLength: 255,
+                              description: 'Five-field cron expression, or a macro such as @hourly or @daily.',
+                            },
+                            timezone: {
+                              type: 'string',
+                              description: 'IANA time zone the expression is evaluated in. Defaults to UTC.',
+                            },
+                            body: {
+                              description: 'Message body. Strings are sent as is; any other value is sent as JSON.',
+                            },
+                            contentType: {
+                              type: 'string',
+                              description:
+                                'Content type of the body. Defaults to text/plain for a string body and application/json otherwise.',
+                            },
+                            headers: {
+                              type: 'object',
+                              additionalProperties: { type: 'string' },
+                              description: 'Headers delivered with every message from this schedule.',
+                            },
+                            enabled: {
+                              type: 'boolean',
+                              description: 'Set to false to keep the schedule without sending. Defaults to true.',
+                            },
+                          },
+                        },
                       },
                     },
                   },
@@ -556,131 +620,7 @@ export const schema = {
             },
           },
         },
-        queues: {
-          type: 'object',
-          description:
-            'Queues to provision in the deployment environment, keyed by name. Use null for a pull queue with default settings. Queues you stop declaring are kept, with their messages.',
-          propertyNames: {
-            maxLength: 255,
-            pattern: '^[A-Za-z0-9_][A-Za-z0-9_.~:@+=-]*$',
-          },
-          additionalProperties: {
-            oneOf: [
-              { type: 'null' },
-              {
-                type: 'object',
-                additionalProperties: false,
-                properties: {
-                  consumer: {
-                    type: ['string', 'null'],
-                    pattern: '^/(?!/)\\S*$',
-                    maxLength: 2048,
-                    description:
-                      'Deployment-relative path that receives each message as a signed POST, for example /api/queues/emails. Omit it for a pull queue that you drain with receive.',
-                  },
-                  visibilityTimeout: {
-                    $ref: '#/$defs/queueDuration',
-                    description:
-                      'How long a push delivery may run, or how long a received message stays leased. Defaults to 60 seconds, at most 12 hours.',
-                  },
-                  retention: {
-                    $ref: '#/$defs/queueDuration',
-                    description: 'How long an undelivered message is kept. Defaults to 4 days, at most 14 days.',
-                  },
-                  maxAttempts: {
-                    type: 'integer',
-                    minimum: 1,
-                    maximum: 100,
-                    description: 'Deliveries per message before it moves to the dead-letter list. Defaults to 10.',
-                  },
-                  retryBackoff: {
-                    type: 'object',
-                    additionalProperties: false,
-                    description:
-                      'Exponential backoff between failed deliveries. Defaults to 5 seconds, doubling up to 15 minutes.',
-                    properties: {
-                      min: { $ref: '#/$defs/queueDuration' },
-                      max: { $ref: '#/$defs/queueDuration' },
-                    },
-                  },
-                  deduplicationWindow: {
-                    $ref: '#/$defs/queueDuration',
-                    description: 'How long a deduplication key is remembered. Defaults to 24 hours, at most 7 days.',
-                  },
-                  concurrency: {
-                    type: ['integer', 'null'],
-                    minimum: 1,
-                    maximum: 1000,
-                    description: 'Most push deliveries in flight at once. Defaults to 100.',
-                  },
-                  rateLimit: {
-                    oneOf: [
-                      { type: 'null' },
-                      {
-                        type: 'object',
-                        required: ['count'],
-                        additionalProperties: false,
-                        properties: {
-                          count: { type: 'integer', minimum: 1, maximum: 1000000 },
-                          period: { $ref: '#/$defs/queueDuration' },
-                        },
-                      },
-                    ],
-                    description: 'Most deliveries started per period. The period defaults to one second.',
-                  },
-                  deadLetter: {
-                    type: 'boolean',
-                    description:
-                      'Keep messages that run out of attempts so you can inspect and redrive them. Defaults to true.',
-                  },
-                  schedules: {
-                    type: 'object',
-                    description: 'Cron schedules that send a message into this queue, keyed by schedule name.',
-                    propertyNames: {
-                      maxLength: 128,
-                      pattern: '^[A-Za-z0-9_][A-Za-z0-9_.-]*$',
-                    },
-                    additionalProperties: {
-                      type: 'object',
-                      required: ['cron'],
-                      additionalProperties: false,
-                      properties: {
-                        cron: {
-                          type: 'string',
-                          minLength: 1,
-                          maxLength: 255,
-                          description: 'Five-field cron expression, or a macro such as @hourly or @daily.',
-                        },
-                        timezone: {
-                          type: 'string',
-                          description: 'IANA time zone the expression is evaluated in. Defaults to UTC.',
-                        },
-                        body: {
-                          description: 'Message body. Strings are sent as is; any other value is sent as JSON.',
-                        },
-                        contentType: {
-                          type: 'string',
-                          description:
-                            'Content type of the body. Defaults to text/plain for a string body and application/json otherwise.',
-                        },
-                        headers: {
-                          type: 'object',
-                          additionalProperties: { type: 'string' },
-                          description: 'Headers delivered with every message from this schedule.',
-                        },
-                        enabled: {
-                          type: 'boolean',
-                          description: 'Set to false to keep the schedule without sending. Defaults to true.',
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            ],
-          },
-        },
-      },
+      ],
     },
   },
   $defs: {
@@ -694,6 +634,16 @@ export const schema = {
         { type: 'string', minLength: 1, maxLength: 4096 },
         { type: 'array', maxItems: 256, items: { type: 'string', maxLength: 4096 } },
       ],
+    },
+    databaseName: {
+      type: 'string',
+      pattern: DATABASE_NAME_PATTERN,
+      description: 'A lowercase letter, then up to 62 lowercase letters, digits or hyphens.',
+    },
+    databaseEngine: {
+      type: 'string',
+      enum: ['sqlite'],
+      description: 'Database engine. `sqlite` is the only engine available and the default.',
     },
     queueDuration: {
       oneOf: [

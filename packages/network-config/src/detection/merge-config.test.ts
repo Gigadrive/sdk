@@ -113,11 +113,11 @@ describe('mergeWithFrameworkDefaults', () => {
   });
 
   it('should always use user services', async () => {
-    const user = makeConfig({ services: [{ type: 'redis' }] });
+    const user = makeConfig({ services: [{ type: 'database', name: 'main', engine: 'sqlite' }] });
     const framework = makeConfig({});
 
     const result = await Effect.runPromise(mergeWithFrameworkDefaults(user, framework));
-    expect(result.services).toEqual([{ type: 'redis' }]);
+    expect(result.services).toEqual([{ type: 'database', name: 'main', engine: 'sqlite' }]);
   });
 
   it('should concatenate warnings from both configs', async () => {
