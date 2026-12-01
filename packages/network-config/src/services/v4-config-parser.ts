@@ -178,7 +178,7 @@ const normalizeServices = (services: ConfigV4['services']): NormalizedConfigServ
     }
   }
 
-  normalized.push(...databases.sort(byName));
+  for (const database of databases.sort(byName)) normalized.push(database);
 
   return normalized.length > 0 ? normalized : undefined;
 };

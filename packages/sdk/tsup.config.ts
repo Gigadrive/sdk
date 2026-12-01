@@ -3,8 +3,12 @@ import { index, tsupDefaults } from '@local/tsup';
 const existingExternal = Array.isArray(index.external) ? index.external : [];
 
 export default [
+  // `dist` is removed once by the `build` script before tsup starts: tsup runs
+  // the entries of this array concurrently, so a per-entry `clean` could delete
+  // the other entry's freshly written declarations.
   {
     ...index,
+    clean: false,
     // Keep Node built-ins external — they are only reached via guarded dynamic
     // imports in Node, and must not be bundled into the browser (IIFE/ESM) output.
     external: [...existingExternal, 'node:fs', 'node:crypto', 'node:stream', 'node:path'],
