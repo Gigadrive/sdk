@@ -1,5 +1,27 @@
 # @gigadrive/sdk
 
+## 0.19.0
+
+### Minor Changes
+
+- Add microVM pause, resume and snapshots, and keep waiting through `202` answers: ([#660](https://github.com/Gigadrive/sdk/pull/660))
+
+  - `client.microvms.pause`, `resume` and `snapshot`, with `wait`, and `client.microvms.waitUntilSettled` to poll a microVM until its status stops changing on its own.
+  - `client.microvms.snapshots`: `list`, `listAll`, `get`, `delete` and `waitUntilSettled`; create a microVM from one with `snapshotId`.
+  - `MicroVM#pause`, `MicroVM#resume` and `MicroVM#snapshot` wait until the change finished, whether the API answered `200`/`201` or `202`.
+  - `client.microvms.commands.run` and `vm.run` handle a `202` answer for a command that runs longer than the API holds a request: they keep waiting with `POST .../wait` in 45-second slices and read the output from the command log, so callers still get the exit code and output.
+
+- Add SQLite databases: ([#662](https://github.com/Gigadrive/sdk/pull/662))
+
+  - `gigadrive.yaml` accepts databases under `services`, either as a list (`- type: database`, with an optional `name` that defaults to `main` and an optional `engine: sqlite`) or, next to storage buckets and queues, as `services.databases` keyed by name. Each declared name becomes one `{ type: 'database', name, engine: 'sqlite' }` entry in the normalized config. Names must match `^[a-z][a-z0-9-]{0,62}$` and be unique.
+  - `services.redis` and `services.postgres` now fail validation with a "not available yet" message instead of being accepted without effect. They are kept in the TypeScript types as deprecated.
+  - `@gigadrive/sdk/database` exports `database(name?)`, which returns a `@libsql/client` client from `GIGADRIVE_DATABASE_<NAME>_URL` and `GIGADRIVE_DATABASE_<NAME>_TOKEN`. Without a name it uses the `main` database and falls back to `LIBSQL_URL` and `LIBSQL_AUTH_TOKEN`. `@libsql/client` is an optional peer dependency that only this entry point needs.
+
+### Patch Changes
+
+- Updated dependencies [[`40bb1aa`](https://github.com/Gigadrive/sdk/commit/40bb1aa1125bfe399a747356bbce990e0ce7ce78)]:
+  - @gigadrive/network-config@5.9.0
+
 ## 0.18.8
 
 ### Patch Changes
