@@ -1,6 +1,6 @@
 ---
 '@gigadrive/network-config': major
-'gigadrive': minor
+'gigadrive': major
 ---
 
 Move to Effect 4.
