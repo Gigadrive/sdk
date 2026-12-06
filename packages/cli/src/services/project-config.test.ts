@@ -1,4 +1,4 @@
-import { NodePath } from '@effect/platform-node';
+import * as NodePath from '@effect/platform-node/NodePath';
 import type { DetectionResult, NormalizedConfig } from '@gigadrive/network-config';
 import { FrameworkNotDetectedError } from '@gigadrive/network-config';
 import { Effect, FileSystem, Layer, References } from 'effect';

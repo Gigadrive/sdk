@@ -1,4 +1,4 @@
-import { NodeServices } from '@effect/platform-node';
+import * as NodeServices from '@effect/platform-node/NodeServices';
 import { Effect, FileSystem, Layer, Path, References } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { PackageManagerService } from './package-manager';

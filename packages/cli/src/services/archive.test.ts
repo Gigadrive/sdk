@@ -1,4 +1,4 @@
-import { NodeServices } from '@effect/platform-node';
+import * as NodeServices from '@effect/platform-node/NodeServices';
 import { Effect, Layer, References } from 'effect';
 import * as nodeFs from 'node:fs/promises';
 import * as os from 'node:os';

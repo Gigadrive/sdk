@@ -1,4 +1,4 @@
-import { NodeServices } from '@effect/platform-node';
+import * as NodeServices from '@effect/platform-node/NodeServices';
 import type { MicroVmSnapshot } from '@gigadrive/sdk';
 import { GigadriveClient, type MicroVmInfo } from '@gigadrive/sdk';
 import { Effect, Layer, Option, References, Result } from 'effect';
