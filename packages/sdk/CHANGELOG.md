@@ -1,5 +1,12 @@
 # @gigadrive/sdk
 
+## 0.19.1
+
+### Patch Changes
+
+- Updated dependencies [[`0279bf9`](https://github.com/Gigadrive/sdk/commit/0279bf98465cd0fd6f821bf183e9dedf6b1a743d)]:
+  - @gigadrive/network-config@6.0.0
+
 ## 0.19.0
 
 ### Minor Changes
