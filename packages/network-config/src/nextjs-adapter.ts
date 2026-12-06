@@ -46,8 +46,8 @@ const HTML_CONTENT_TYPE = 'text/html; charset=utf-8';
 const DEFAULT_RSC_CONTENT_TYPE = 'text/x-component';
 const INTERNAL_STATIC_RESPONSE_HEADERS = new Set(['x-next-cache-tags', 'x-nextjs-prerender']);
 const NextStaticFileMetaSchema = Schema.Struct({
-  status: Schema.optional(Schema.Int.pipe(Schema.between(100, 599))),
-  headers: Schema.mutable(Schema.Record({ key: Schema.String, value: Schema.Unknown })),
+  status: Schema.optional(Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 100, maximum: 599 })))),
+  headers: Schema.Record(Schema.String, Schema.mutableKey(Schema.Unknown)),
 });
 const runtimeDirectory = typeof __dirname === 'string' ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 

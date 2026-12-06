@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { FrameworkLanguage } from './types';
 import { ManifestNotFoundError, ManifestParseError, ManifestReadError } from './types';
 
@@ -64,7 +63,7 @@ const parseGemfile = (content: string) => {
  */
 const readOptionalText = Effect.fn('readOptionalText')(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
-  const exists = yield* fs.exists(filePath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+  const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
   if (!exists) {
     return undefined;
   }
@@ -99,7 +98,7 @@ const readGemNames = Effect.fn('readGemNames')(function* (projectFolder: string)
 const readManifest = Effect.fn('readManifest')(function* (filePath: string) {
   const fs = yield* FileSystem.FileSystem;
 
-  const exists = yield* fs.exists(filePath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+  const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
   if (!exists) {
     return yield* Effect.fail(new ManifestNotFoundError({ message: 'Manifest not found', filePath }));
   }

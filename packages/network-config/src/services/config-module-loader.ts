@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { createJiti } from 'jiti';
 import { ConfigModuleLoadError } from '../errors';
 
@@ -13,8 +13,8 @@ const MISSING_DEFAULT_EXPORT = Symbol('MissingDefaultExport');
  */
 const STRICT_DEFAULT_EXPORT_EXTENSIONS = ['.ts', '.mts', '.mjs'];
 
-export class ConfigModuleLoader extends Effect.Service<ConfigModuleLoader>()('ConfigModuleLoader', {
-  effect: Effect.gen(function* () {
+export class ConfigModuleLoader extends Context.Service<ConfigModuleLoader>()('ConfigModuleLoader', {
+  make: Effect.gen(function* () {
     /**
      * Evaluates a TypeScript or JavaScript config module (e.g. gigadrive.ts)
      * and returns its default export (`module.exports` for CommonJS files).
@@ -81,4 +81,6 @@ export class ConfigModuleLoader extends Effect.Service<ConfigModuleLoader>()('Co
 
     return { loadConfigModule };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

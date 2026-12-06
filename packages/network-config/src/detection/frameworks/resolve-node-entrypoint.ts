@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { FrameworkDefaultConfig } from '../types';
 
 interface PackageJsonManifest {
@@ -101,12 +100,12 @@ export const resolveNodeServerEntrypoint = (
     const isFile = (relativePath: string) =>
       fs.stat(pathService.join(projectFolder, relativePath)).pipe(
         Effect.map((info) => info.type === 'File'),
-        Effect.catchAll(() => Effect.succeed(false))
+        Effect.catch(() => Effect.succeed(false))
       );
 
     const content = yield* fs
       .readFileString(pathService.join(projectFolder, 'package.json'))
-      .pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+      .pipe(Effect.catch(() => Effect.succeed(undefined)));
     const manifest = content ? parsePackageJson(content) : undefined;
 
     const startScript = typeof manifest?.scripts?.start === 'string' ? manifest.scripts.start : undefined;

@@ -1,5 +1,3 @@
-import { Args, Command, Options } from '@effect/cli';
-import { FileSystem, Path } from '@effect/platform';
 import {
   type CreatedMicroVmInfo,
   type CreateMicroVmInput,
@@ -20,7 +18,8 @@ import {
   type MicroVmVolumeAttachment,
   type MicroVmWebhookEventType,
 } from '@gigadrive/sdk';
-import { Config, Console, type Duration, Effect, Exit, Option, Schedule } from 'effect';
+import { Array as Arr, Config, Console, type Duration, Effect, Exit, FileSystem, Option, Path, Schedule } from 'effect';
+import { Argument, Command, Flag } from 'effect/cli';
 import {
   ApiRequestError,
   InvalidCopyTargetError,
@@ -72,32 +71,32 @@ const DEFAULT_SHELL = ['/bin/sh', '-c', 'if command -v bash >/dev/null 2>&1; the
 // Shared options
 // ---------------------------------------------------------------------------
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Application ID (defaults to the linked application)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Application ID (defaults to the linked application)'),
+  Flag.optional
 );
 
-const jsonOption = Options.boolean('json').pipe(Options.withDescription('Print the result as JSON'));
+const jsonOption = Flag.Boolean('json').pipe(Flag.withDescription('Print the result as JSON'), Flag.withDefault(false));
 
-const microvmIdArg = Args.text({ name: 'microvm-id' }).pipe(Args.withDescription('The microVM ID'));
+const microvmIdArg = Argument.String('microvm-id').pipe(Argument.withDescription('The microVM ID'));
 
-const envOption = Options.text('env').pipe(
-  Options.withAlias('e'),
-  Options.withDescription('Environment variable as KEY=VALUE (repeatable)'),
-  Options.repeated
+const envOption = Flag.String('env').pipe(
+  Flag.withAlias('e'),
+  Flag.withDescription('Environment variable as KEY=VALUE (repeatable)'),
+  Flag.atLeast(0)
 );
 
-const userOption = Options.text('user').pipe(
-  Options.withAlias('u'),
-  Options.withDescription('Run as this user (default: the image user)'),
-  Options.optional
+const userOption = Flag.String('user').pipe(
+  Flag.withAlias('u'),
+  Flag.withDescription('Run as this user (default: the image user)'),
+  Flag.optional
 );
 
-const cwdOption = Options.text('cwd').pipe(
-  Options.withAlias('w'),
-  Options.withDescription('Working directory inside the microVM'),
-  Options.optional
+const cwdOption = Flag.String('cwd').pipe(
+  Flag.withAlias('w'),
+  Flag.withDescription('Working directory inside the microVM'),
+  Flag.optional
 );
 
 // ---------------------------------------------------------------------------
@@ -233,7 +232,7 @@ const withClient = <A>(run: (client: GigadriveClient) => Promise<A>) =>
 const signalOnInterrupt =
   (signal: 'SIGINT' | 'SIGHUP') =>
   (command: { kill: (signal: 'SIGINT' | 'SIGHUP') => Promise<void> }, exit: Exit.Exit<unknown, unknown>) =>
-    Exit.isInterrupted(exit)
+    Exit.hasInterrupts(exit)
       ? Effect.tryPromise(() => command.kill(signal)).pipe(Effect.timeout('2 seconds'), Effect.ignore)
       : Effect.void;
 
@@ -443,9 +442,9 @@ export const createInput = (flags: CreateFlags) =>
 /** How long a command waits for a microVM or snapshot to settle by default: the API's longest capacity wait. */
 const DEFAULT_WAIT_TIMEOUT = '8m';
 
-const waitTimeoutOption = Options.text('wait-timeout').pipe(
-  Options.withDescription('Give up waiting after this long, such as 2m or 15m (default: 8m)'),
-  Options.optional
+const waitTimeoutOption = Flag.String('wait-timeout').pipe(
+  Flag.withDescription('Give up waiting after this long, such as 2m or 15m (default: 8m)'),
+  Flag.optional
 );
 
 /** The progress line for a microVM in a status that changes on its own. */
@@ -643,74 +642,81 @@ export const createMicroVm = (flags: CreateFlags, io: WaitIo = {}) =>
 /** Options of `microvms create`; `microvms fork` takes those that make sense for a snapshot. */
 const createOptions = {
   app: appOption,
-  image: Options.text('image').pipe(
-    Options.withAlias('i'),
-    Options.withDescription(
+  image: Flag.String('image').pipe(
+    Flag.withAlias('i'),
+    Flag.withDescription(
       'Image name or ID: node22, node24, python3.13, python3.12, bun1, debian12, ubuntu24.04, or a custom image (default: node22)'
     ),
-    Options.optional
+    Flag.optional
   ),
-  vcpus: Options.choice('vcpus', ['1', '2', '4'] as const).pipe(
-    Options.withDescription('Number of vCPUs (default: 1)'),
-    Options.optional
+  vcpus: Flag.Literals('vcpus', ['1', '2', '4'] as const).pipe(
+    Flag.withDescription('Number of vCPUs (default: 1)'),
+    Flag.optional
   ),
-  memory: Options.integer('memory').pipe(Options.withDescription('Memory in MiB (default: 2048)'), Options.optional),
-  disk: Options.integer('disk').pipe(Options.withDescription('Disk in MiB (default: 10240)'), Options.optional),
-  timeout: Options.text('timeout').pipe(
-    Options.withAlias('t'),
-    Options.withDescription('Lifetime before it stops automatically, such as 30m or 2h (default: 5m)'),
-    Options.optional
+  memory: Flag.Int('memory').pipe(Flag.withDescription('Memory in MiB (default: 2048)'), Flag.optional),
+  disk: Flag.Int('disk').pipe(Flag.withDescription('Disk in MiB (default: 10240)'), Flag.optional),
+  timeout: Flag.String('timeout').pipe(
+    Flag.withAlias('t'),
+    Flag.withDescription('Lifetime before it stops automatically, such as 30m or 2h (default: 5m)'),
+    Flag.optional
   ),
-  ports: Options.text('port').pipe(
-    Options.withAlias('p'),
-    Options.withDescription('Port to expose on a preview URL, 1 to 65535 (repeatable, up to 8)'),
-    Options.repeated
+  ports: Flag.String('port').pipe(
+    Flag.withAlias('p'),
+    Flag.withDescription('Port to expose on a preview URL, 1 to 65535 (repeatable, up to 8)'),
+    Flag.atLeast(0)
   ),
   env: envOption,
-  metadata: Options.text('metadata').pipe(
-    Options.withAlias('m'),
-    Options.withDescription('Metadata as KEY=VALUE (repeatable)'),
-    Options.repeated
+  metadata: Flag.String('metadata').pipe(
+    Flag.withAlias('m'),
+    Flag.withDescription('Metadata as KEY=VALUE (repeatable)'),
+    Flag.atLeast(0)
   ),
-  denyEgress: Options.boolean('deny-egress').pipe(Options.withDescription('Block all outbound network traffic')),
-  privatePreviews: Options.boolean('private-previews').pipe(
-    Options.withDescription('Answer preview URLs only to requests that carry the preview token printed at create')
+  denyEgress: Flag.Boolean('deny-egress').pipe(
+    Flag.withDescription('Block all outbound network traffic'),
+    Flag.withDefault(false)
   ),
-  allowEgress: Options.text('allow-egress').pipe(
-    Options.withDescription(
+  privatePreviews: Flag.Boolean('private-previews').pipe(
+    Flag.withDescription('Answer preview URLs only to requests that carry the preview token printed at create'),
+    Flag.withDefault(false)
+  ),
+  allowEgress: Flag.String('allow-egress').pipe(
+    Flag.withDescription(
       'Only reach this domain name (api.openai.com, *.github.com for every subdomain) or public IPv4 network (140.82.112.0/20) (repeatable, up to 32)'
     ),
-    Options.repeated
+    Flag.atLeast(0)
   ),
-  inject: Options.text('inject').pipe(
-    Options.withDescription(
+  inject: Flag.String('inject').pipe(
+    Flag.withDescription(
       'Add a header to HTTPS requests to a domain, as DOMAIN:HEADER=VALUE (repeatable, up to 8 domains); the value never enters the microVM'
     ),
-    Options.repeated
+    Flag.atLeast(0)
   ),
-  injectFile: Options.text('inject-file').pipe(
-    Options.withDescription(
+  injectFile: Flag.String('inject-file').pipe(
+    Flag.withDescription(
       'Read --inject rules from a file, one DOMAIN:HEADER=VALUE per line (/dev/stdin for a pipe), so the values stay out of the command line'
     ),
-    Options.optional
+    Flag.optional
   ),
-  pauseOnTimeout: Options.boolean('pause-on-timeout').pipe(
-    Options.withDescription('Pause the microVM when its timeout ends instead of stopping it')
+  pauseOnTimeout: Flag.Boolean('pause-on-timeout').pipe(
+    Flag.withDescription('Pause the microVM when its timeout ends instead of stopping it'),
+    Flag.withDefault(false)
   ),
-  autoResume: Options.boolean('auto-resume').pipe(
-    Options.withDescription('Resume the paused microVM when a command, file call or public preview request reaches it')
+  autoResume: Flag.Boolean('auto-resume').pipe(
+    Flag.withDescription('Resume the paused microVM when a command, file call or public preview request reaches it'),
+    Flag.withDefault(false)
   ),
-  volumes: Options.text('volume').pipe(
-    Options.withAlias('v'),
-    Options.withDescription(
+  volumes: Flag.String('volume').pipe(
+    Flag.withAlias('v'),
+    Flag.withDescription(
       'Attach a volume as VOLUME:PATH, by ID or name, such as cache:/cache (repeatable, up to 4; saved when the microVM stops)'
     ),
-    Options.repeated
+    Flag.atLeast(0)
   ),
-  region: Options.text('region').pipe(Options.withDescription('Region to place the microVM in'), Options.optional),
+  region: Flag.String('region').pipe(Flag.withDescription('Region to place the microVM in'), Flag.optional),
   json: jsonOption,
-  noWait: Options.boolean('no-wait').pipe(
-    Options.withDescription('Return as soon as the API answers, even while the microVM still waits for capacity')
+  noWait: Flag.Boolean('no-wait').pipe(
+    Flag.withDescription('Return as soon as the API answers, even while the microVM still waits for capacity'),
+    Flag.withDefault(false)
   ),
   waitTimeout: waitTimeoutOption,
 };
@@ -761,16 +767,13 @@ const listCommand = Command.make(
   'ls',
   {
     app: appOption,
-    status: Options.choice('status', MICROVM_STATUSES).pipe(
-      Options.withAlias('s'),
-      Options.withDescription('Only microVMs in this status'),
-      Options.optional
+    status: Flag.Literals('status', MICROVM_STATUSES).pipe(
+      Flag.withAlias('s'),
+      Flag.withDescription('Only microVMs in this status'),
+      Flag.optional
     ),
-    all: Options.boolean('all').pipe(Options.withDescription('Include stopped and failed microVMs')),
-    limit: Options.integer('limit').pipe(
-      Options.withDescription('Show at most this many (default: 50)'),
-      Options.withDefault(50)
-    ),
+    all: Flag.Boolean('all').pipe(Flag.withDescription('Include stopped and failed microVMs'), Flag.withDefault(false)),
+    limit: Flag.Int('limit').pipe(Flag.withDescription('Show at most this many (default: 50)'), Flag.withDefault(50)),
     json: jsonOption,
   },
   (flags) => listMicroVms(flags).pipe(reportErrors('list microVMs'))
@@ -809,9 +812,9 @@ const metricsCommand = Command.make(
   'metrics',
   {
     microvmId: microvmIdArg,
-    window: Options.integer('window').pipe(
-      Options.withDescription('Minutes of CPU history, 1 to 1440 (default: 15)'),
-      Options.optional
+    window: Flag.Int('window').pipe(
+      Flag.withDescription('Minutes of CPU history, 1 to 1440 (default: 15)'),
+      Flag.optional
     ),
     json: jsonOption,
   },
@@ -892,22 +895,30 @@ const execCommand = Command.make(
   'exec',
   {
     microvmId: microvmIdArg,
-    command: Args.text({ name: 'command' }).pipe(
-      Args.withDescription('The command and its arguments, after "--". One quoted argument runs through /bin/sh -c'),
-      Args.atLeast(1)
+    command: Argument.String('command').pipe(
+      Argument.withDescription(
+        'The command and its arguments, after "--". One quoted argument runs through /bin/sh -c'
+      ),
+      Argument.atLeast(1),
+      // `atLeast(1)` already refuses an empty list; this only narrows the type.
+      Argument.filterMap(
+        (command) => (Arr.isReadonlyArrayNonEmpty(command) ? Option.some(command) : Option.none()),
+        () => 'Expected a command after "--"'
+      )
     ),
     cwd: cwdOption,
     env: envOption,
     user: userOption,
-    sudo: Options.boolean('sudo').pipe(Options.withDescription('Run as root')),
-    timeout: Options.text('timeout').pipe(
-      Options.withAlias('t'),
-      Options.withDescription('Kill the command after this long, such as 30s or 10m'),
-      Options.optional
+    sudo: Flag.Boolean('sudo').pipe(Flag.withDescription('Run as root'), Flag.withDefault(false)),
+    timeout: Flag.String('timeout').pipe(
+      Flag.withAlias('t'),
+      Flag.withDescription('Kill the command after this long, such as 30s or 10m'),
+      Flag.optional
     ),
-    interactive: Options.boolean('interactive').pipe(
-      Options.withAlias('i'),
-      Options.withDescription('Forward local stdin to the command')
+    interactive: Flag.Boolean('interactive').pipe(
+      Flag.withAlias('i'),
+      Flag.withDescription('Forward local stdin to the command'),
+      Flag.withDefault(false)
     ),
   },
   (flags) =>
@@ -941,7 +952,7 @@ export const openShell = (flags: ShellFlags, io: SessionIo = nodeSessionIo()) =>
           'microvms shell needs an interactive terminal. Use "gigadrive microvms exec <id> -- <command>" in scripts.',
       });
     }
-    const term = yield* Config.string('TERM').pipe(Config.withDefault('xterm-256color'));
+    const term = yield* Config.String('TERM').pipe(Config.withDefault('xterm-256color'));
     const size = io.size() ?? { cols: 80, rows: 24 };
     const [cmd, ...args] = Option.match(flags.shell, { onNone: () => DEFAULT_SHELL, onSome: (shell) => [shell] });
     const options = {
@@ -974,9 +985,9 @@ const shellCommand = Command.make(
   'shell',
   {
     microvmId: microvmIdArg,
-    shell: Options.text('shell').pipe(
-      Options.withDescription('Program to run instead of the login shell, such as python3'),
-      Options.optional
+    shell: Flag.String('shell').pipe(
+      Flag.withDescription('Program to run instead of the login shell, such as python3'),
+      Flag.optional
     ),
     cwd: cwdOption,
     user: userOption,
@@ -1009,7 +1020,7 @@ export interface CopyOptions {
   /** Where the progress line goes. Default stderr. */
   readonly progress?: ProgressStream;
   /** First delay before retrying a file that failed with a transient error. Default 250 ms, doubled per retry. */
-  readonly retryDelay?: Duration.DurationInput;
+  readonly retryDelay?: Duration.Input;
 }
 
 /** Default number of files `cp` transfers at once. */
@@ -1033,10 +1044,10 @@ const retryTransient =
   <A, R>(request: Effect.Effect<A, ApiRequestError, R>) =>
     request.pipe(
       Effect.retry({
-        schedule: Schedule.exponential(options.retryDelay ?? '250 millis').pipe(
-          Schedule.jittered,
-          Schedule.intersect(Schedule.recurs(COPY_RETRIES))
-        ),
+        schedule: Schedule.max([
+          Schedule.exponential(options.retryDelay ?? '250 millis').pipe(Schedule.jittered),
+          Schedule.recurs(COPY_RETRIES),
+        ]),
         while: isTransientCopyError,
       })
     );
@@ -1227,11 +1238,11 @@ export const copyFiles = (sourceSpec: string, targetSpec: string, options: CopyO
 const copyCommand = Command.make(
   'cp',
   {
-    source: Args.text({ name: 'source' }).pipe(Args.withDescription('Local path or vm:<id>:<path>')),
-    target: Args.text({ name: 'target' }).pipe(Args.withDescription('Local path or vm:<id>:<path>')),
-    concurrency: Options.integer('concurrency').pipe(
-      Options.withDescription(`Files to copy at once, 1 to 64 (default: ${DEFAULT_COPY_CONCURRENCY})`),
-      Options.withDefault(DEFAULT_COPY_CONCURRENCY)
+    source: Argument.String('source').pipe(Argument.withDescription('Local path or vm:<id>:<path>')),
+    target: Argument.String('target').pipe(Argument.withDescription('Local path or vm:<id>:<path>')),
+    concurrency: Flag.Int('concurrency').pipe(
+      Flag.withDescription(`Files to copy at once, 1 to 64 (default: ${DEFAULT_COPY_CONCURRENCY})`),
+      Flag.withDefault(DEFAULT_COPY_CONCURRENCY)
     ),
   },
   ({ source, target, concurrency }) =>
@@ -1247,9 +1258,9 @@ const copyCommand = Command.make(
 // stop / rm / extend
 // ---------------------------------------------------------------------------
 
-const microvmIdsArg = Args.text({ name: 'microvm-id' }).pipe(
-  Args.withDescription('One or more microVM IDs'),
-  Args.atLeast(1)
+const microvmIdsArg = Argument.String('microvm-id').pipe(
+  Argument.withDescription('One or more microVM IDs'),
+  Argument.atLeast(1)
 );
 
 const stopCommand = Command.make('stop', { microvmIds: microvmIdsArg }, ({ microvmIds }) =>
@@ -1294,8 +1305,8 @@ const extendCommand = Command.make(
   'extend',
   {
     microvmId: microvmIdArg,
-    duration: Args.text({ name: 'duration' }).pipe(
-      Args.withDescription('New remaining lifetime from now, such as 30m')
+    duration: Argument.String('duration').pipe(
+      Argument.withDescription('New remaining lifetime from now, such as 30m')
     ),
   },
   ({ microvmId, duration }) =>
@@ -1366,30 +1377,35 @@ const networkCommand = Command.make(
   'network',
   {
     microvmId: microvmIdArg,
-    denyEgress: Options.boolean('deny-egress').pipe(Options.withDescription('Block all outbound network traffic')),
-    allowEgress: Options.text('allow-egress').pipe(
-      Options.withDescription(
+    denyEgress: Flag.Boolean('deny-egress').pipe(
+      Flag.withDescription('Block all outbound network traffic'),
+      Flag.withDefault(false)
+    ),
+    allowEgress: Flag.String('allow-egress').pipe(
+      Flag.withDescription(
         'Only reach this domain name (api.openai.com, *.github.com for every subdomain) or public IPv4 network (140.82.112.0/20) (repeatable, up to 32)'
       ),
-      Options.repeated
+      Flag.atLeast(0)
     ),
-    allowAllEgress: Options.boolean('allow-all-egress').pipe(
-      Options.withDescription('Reach the whole internet again (private networks stay blocked)')
+    allowAllEgress: Flag.Boolean('allow-all-egress').pipe(
+      Flag.withDescription('Reach the whole internet again (private networks stay blocked)'),
+      Flag.withDefault(false)
     ),
-    inject: Options.text('inject').pipe(
-      Options.withDescription(
+    inject: Flag.String('inject').pipe(
+      Flag.withDescription(
         'Add a header to HTTPS requests to a domain, as DOMAIN:HEADER=VALUE (repeatable, up to 8 domains); the value never enters the microVM'
       ),
-      Options.repeated
+      Flag.atLeast(0)
     ),
-    injectFile: Options.text('inject-file').pipe(
-      Options.withDescription(
+    injectFile: Flag.String('inject-file').pipe(
+      Flag.withDescription(
         'Read --inject rules from a file, one DOMAIN:HEADER=VALUE per line (/dev/stdin for a pipe), so the values stay out of the command line'
       ),
-      Options.optional
+      Flag.optional
     ),
-    clearInject: Options.boolean('clear-inject').pipe(
-      Options.withDescription('Remove every header rule added with --inject')
+    clearInject: Flag.Boolean('clear-inject').pipe(
+      Flag.withDescription('Remove every header rule added with --inject'),
+      Flag.withDefault(false)
     ),
   },
   ({ microvmId, ...flags }) =>
@@ -1528,10 +1544,10 @@ const snapshotCommand = Command.make(
   'snapshot',
   {
     microvmId: microvmIdArg,
-    name: Options.text('name').pipe(Options.withDescription('A label for the snapshot'), Options.optional),
-    expires: Options.text('expires').pipe(
-      Options.withDescription("Delete the snapshot after this long, such as 24h (default: the plan's retention)"),
-      Options.optional
+    name: Flag.String('name').pipe(Flag.withDescription('A label for the snapshot'), Flag.optional),
+    expires: Flag.String('expires').pipe(
+      Flag.withDescription("Delete the snapshot after this long, such as 24h (default: the plan's retention)"),
+      Flag.optional
     ),
     json: jsonOption,
     waitTimeout: waitTimeoutOption,
@@ -1577,16 +1593,13 @@ export const listSnapshots = (flags: ListSnapshotsFlags) =>
     for (const line of formatSnapshotTable(snapshots)) yield* Console.log(line);
   });
 
-const snapshotIdArg = Args.text({ name: 'snapshot-id' }).pipe(Args.withDescription('The snapshot ID'));
+const snapshotIdArg = Argument.String('snapshot-id').pipe(Argument.withDescription('The snapshot ID'));
 
 const snapshotsListCommand = Command.make(
   'ls',
   {
     app: appOption,
-    limit: Options.integer('limit').pipe(
-      Options.withDescription('Show at most this many (default: 50)'),
-      Options.withDefault(50)
-    ),
+    limit: Flag.Int('limit').pipe(Flag.withDescription('Show at most this many (default: 50)'), Flag.withDefault(50)),
     json: jsonOption,
   },
   (flags) => listSnapshots(flags).pipe(reportErrors('list snapshots'))
@@ -1609,9 +1622,9 @@ const snapshotsGetCommand = Command.make(
 const snapshotsRemoveCommand = Command.make(
   'rm',
   {
-    snapshotIds: Args.text({ name: 'snapshot-id' }).pipe(
-      Args.withDescription('One or more snapshot IDs'),
-      Args.atLeast(1)
+    snapshotIds: Argument.String('snapshot-id').pipe(
+      Argument.withDescription('One or more snapshot IDs'),
+      Argument.atLeast(1)
     ),
   },
   ({ snapshotIds }) =>
@@ -1772,20 +1785,20 @@ export const createImage = (flags: CreateImageFlags) =>
 const imagesCreateCommand = Command.make(
   'create',
   {
-    name: Args.text({ name: 'name' }).pipe(
-      Args.withDescription('Image name: lowercase letters, digits, ".", "_", "-"')
+    name: Argument.String('name').pipe(
+      Argument.withDescription('Image name: lowercase letters, digits, ".", "_", "-"')
     ),
     app: appOption,
-    from: Options.text('from').pipe(
-      Options.withDescription('Public linux/amd64 registry image, such as python:3.13 or ghcr.io/acme/tool:1'),
-      Options.optional
+    from: Flag.String('from').pipe(
+      Flag.withDescription('Public linux/amd64 registry image, such as python:3.13 or ghcr.io/acme/tool:1'),
+      Flag.optional
     ),
-    dockerfile: Options.text('dockerfile').pipe(
-      Options.withAlias('f'),
-      Options.withDescription('Build from this Dockerfile instead'),
-      Options.optional
+    dockerfile: Flag.String('dockerfile').pipe(
+      Flag.withAlias('f'),
+      Flag.withDescription('Build from this Dockerfile instead'),
+      Flag.optional
     ),
-    wait: Options.boolean('wait').pipe(Options.withDescription('Wait until the build finished')),
+    wait: Flag.Boolean('wait').pipe(Flag.withDescription('Wait until the build finished'), Flag.withDefault(false)),
     json: jsonOption,
   },
   (flags) => createImage(flags).pipe(Effect.asVoid, reportErrors('create the image'))
@@ -1806,7 +1819,7 @@ export const removeImage = (idOrName: string, app: Option.Option<string>) =>
 const imagesRemoveCommand = Command.make(
   'rm',
   {
-    image: Args.text({ name: 'image' }).pipe(Args.withDescription('Image ID or name')),
+    image: Argument.String('image').pipe(Argument.withDescription('Image ID or name')),
     app: appOption,
   },
   ({ image, app }) => removeImage(image, app).pipe(reportErrors('delete the image'))
@@ -1821,7 +1834,7 @@ const imagesCommand = Command.make('images', {}, () => Effect.void).pipe(
 // volumes
 // ---------------------------------------------------------------------------
 
-const volumeIdArg = Args.text({ name: 'volume-id' }).pipe(Args.withDescription('The volume ID'));
+const volumeIdArg = Argument.String('volume-id').pipe(Argument.withDescription('The volume ID'));
 
 const volumesListCommand = Command.make('ls', { app: appOption, json: jsonOption }, ({ app, json }) =>
   Effect.gen(function* () {
@@ -1867,13 +1880,10 @@ export const createVolume = (flags: CreateVolumeFlags) =>
 const volumesCreateCommand = Command.make(
   'create',
   {
-    name: Args.text({ name: 'name' }).pipe(
-      Args.withDescription('Lowercase letters, digits and -, unique per application')
+    name: Argument.String('name').pipe(
+      Argument.withDescription('Lowercase letters, digits and -, unique per application')
     ),
-    size: Options.integer('size').pipe(
-      Options.withDescription('Size in MiB, 1024 to 51200 (default: 10240)'),
-      Options.optional
-    ),
+    size: Flag.Int('size').pipe(Flag.withDescription('Size in MiB, 1024 to 51200 (default: 10240)'), Flag.optional),
     app: appOption,
     json: jsonOption,
   },
@@ -1882,7 +1892,7 @@ const volumesCreateCommand = Command.make(
 
 const volumesRenameCommand = Command.make(
   'rename',
-  { volumeId: volumeIdArg, name: Args.text({ name: 'name' }).pipe(Args.withDescription('The new name')) },
+  { volumeId: volumeIdArg, name: Argument.String('name').pipe(Argument.withDescription('The new name')) },
   ({ volumeId, name }) =>
     Effect.gen(function* () {
       const apiClient = yield* ApiClientService;
@@ -1893,7 +1903,7 @@ const volumesRenameCommand = Command.make(
 
 const volumesSaveCommand = Command.make(
   'save',
-  { microvmId: Args.text({ name: 'microvm-id' }).pipe(Args.withDescription('A running microVM with volumes')) },
+  { microvmId: Argument.String('microvm-id').pipe(Argument.withDescription('A running microVM with volumes')) },
   ({ microvmId }) =>
     Effect.gen(function* () {
       const apiClient = yield* ApiClientService;
@@ -1933,7 +1943,7 @@ const WEBHOOK_EVENTS: ReadonlyArray<MicroVmWebhookEventType> = [
   'microvm.failed',
 ];
 
-const webhookIdArg = Args.text({ name: 'webhook-id' }).pipe(Args.withDescription('The webhook ID'));
+const webhookIdArg = Argument.String('webhook-id').pipe(Argument.withDescription('The webhook ID'));
 
 const webhooksListCommand = Command.make('ls', { app: appOption, json: jsonOption }, ({ app, json }) =>
   Effect.gen(function* () {
@@ -1989,12 +1999,12 @@ export const addWebhook = (flags: AddWebhookFlags) =>
 const webhooksAddCommand = Command.make(
   'add',
   {
-    url: Args.text({ name: 'url' }).pipe(Args.withDescription('HTTPS URL on a public host')),
-    events: Options.text('event').pipe(
-      Options.withDescription(`Event to send (repeatable; default: all of ${WEBHOOK_EVENTS.join(', ')})`),
-      Options.repeated
+    url: Argument.String('url').pipe(Argument.withDescription('HTTPS URL on a public host')),
+    events: Flag.String('event').pipe(
+      Flag.withDescription(`Event to send (repeatable; default: all of ${WEBHOOK_EVENTS.join(', ')})`),
+      Flag.atLeast(0)
     ),
-    description: Options.text('description').pipe(Options.withDescription('A note for yourself'), Options.optional),
+    description: Flag.String('description').pipe(Flag.withDescription('A note for yourself'), Flag.optional),
     app: appOption,
     json: jsonOption,
   },

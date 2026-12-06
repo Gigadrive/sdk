@@ -13,7 +13,7 @@ export { VercelBuildOutputParser } from './vercel-build-output-parser';
 
 /**
  * Composed layer providing all network-config services.
- * Requires `FileSystem.FileSystem` (e.g. via `NodeContext.layer`).
+ * Requires `FileSystem.FileSystem` (e.g. via `NodeServices.layer`).
  */
 const BaseLayers = Layer.mergeAll(
   ConfigModuleLoader.Default,

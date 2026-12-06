@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option } from 'effect';
+import { Effect, FileSystem, Option, Path } from 'effect';
 import type { Runtime } from '../../runtime';
 import type { FrameworkDefaultConfig, FrameworkDefinition } from '../types';
 import { composerConstraintAllows } from './composer-constraint';
@@ -44,7 +43,7 @@ const readPhpConstraint = Effect.fn('readPhpConstraint')(
     const php = requires && typeof requires === 'object' && 'php' in requires ? requires.php : undefined;
     return typeof php === 'string' ? Option.some(php) : Option.none();
   },
-  Effect.catchAll(() => Effect.succeed(Option.none<string>()))
+  Effect.catch(() => Effect.succeed(Option.none<string>()))
 );
 
 /**
@@ -57,7 +56,7 @@ const refineComposerPhpRuntime = Effect.fn('refineComposerPhpRuntime')(function*
   projectFolder: string
 ) {
   const constraint = yield* readPhpConstraint(projectFolder);
-  const runtime = Option.getOrUndefined(Option.flatMapNullable(constraint, phpRuntimeForConstraint));
+  const runtime = Option.getOrUndefined(Option.flatMapNullishOr(constraint, phpRuntimeForConstraint));
   return runtime ? { ...defaults, runtime } : defaults;
 });
 

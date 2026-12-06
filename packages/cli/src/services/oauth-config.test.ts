@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { ConfigProvider, Effect, Layer, Logger, LogLevel } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Layer, Path, References } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_DISCOVERY_LIFETIME_MS, discoveryLifetimeMs, OAuthConfigService } from './oauth-config';
 
@@ -40,12 +39,12 @@ const makeTestLayer = (envOverrides?: Record<string, string>, files = new Map<st
     ...envOverrides,
   };
 
-  const configLayer = Layer.setConfigProvider(ConfigProvider.fromMap(new Map(Object.entries(env))));
+  const configLayer = ConfigProvider.layer(ConfigProvider.fromEnvRecord(env));
 
   // configLayer must wrap OAuthConfigService.Default so that Config.*
   // values resolved during layer construction see our overrides.
   return Layer.provide(OAuthConfigService.Default, Layer.merge(configLayer, memoryFs(files))).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
 };
 
@@ -71,7 +70,12 @@ describe('OAuthConfigService.getConfig', () => {
     });
 
     const testLayer = makeTestLayer();
-    const result = await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      )
+    );
 
     expect(result.clientId).toBe('test-client-id');
     expect(result.issuer).toBe('https://idp.example.com');
@@ -108,7 +112,12 @@ describe('OAuthConfigService.getConfig', () => {
     });
 
     const testLayer = makeTestLayer();
-    const result = await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      )
+    );
     const requestedScopes = result.scope.split(' ');
 
     expect(requestedScopes).not.toContain('network:ai_gateway:usage:read');
@@ -125,7 +134,12 @@ describe('OAuthConfigService.getConfig', () => {
     });
 
     const testLayer = makeTestLayer();
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, testLayer));
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      )
+    );
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       'https://idp.example.com/.well-known/openid-configuration',
@@ -143,7 +157,12 @@ describe('OAuthConfigService.getConfig', () => {
       GIGADRIVE_NETWORK_OAUTH_ISSUER_URL: 'https://idp.example.com/',
     });
 
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, testLayer));
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      )
+    );
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       'https://idp.example.com/.well-known/openid-configuration',
@@ -156,7 +175,10 @@ describe('OAuthConfigService.getConfig', () => {
 
     const testLayer = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(OAuthConfigService.getConfig, testLayer).pipe(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      ).pipe(
         Effect.catchTag('OAuthDiscoveryError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -175,7 +197,10 @@ describe('OAuthConfigService.getConfig', () => {
 
     const testLayer = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(OAuthConfigService.getConfig, testLayer).pipe(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      ).pipe(
         Effect.catchTag('OAuthDiscoveryError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -194,7 +219,10 @@ describe('OAuthConfigService.getConfig', () => {
 
     const testLayer = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(OAuthConfigService.getConfig, testLayer).pipe(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      ).pipe(
         Effect.catchTag('OAuthDiscoveryError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -217,7 +245,10 @@ describe('OAuthConfigService.getConfig', () => {
 
     const testLayer = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(OAuthConfigService.getConfig, testLayer).pipe(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      ).pipe(
         Effect.catchTag('OAuthDiscoveryError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -244,7 +275,12 @@ describe('OAuthConfigService.getConfig', () => {
     });
 
     const testLayer = makeTestLayer();
-    const result = await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      )
+    );
 
     expect(result.issuer).toBe('https://idp.example.com');
   });
@@ -264,7 +300,10 @@ describe('OAuthConfigService.getConfig', () => {
 
     const testLayer = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(OAuthConfigService.getConfig, testLayer).pipe(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        testLayer
+      ).pipe(
         Effect.catchTag('OAuthDiscoveryError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -296,9 +335,19 @@ describe('OAuthConfigService discovery cache', () => {
     const files = new Map<string, string>();
     globalThis.fetch = respond({ 'cache-control': 'public, max-age=300' });
 
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
     // A second run builds a new service, as a new CLI process would.
-    const second = await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
+    const second = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
 
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(second.tokenUrl).toBe('https://idp.example.com/token');
@@ -314,10 +363,15 @@ describe('OAuthConfigService discovery cache', () => {
     ]);
     globalThis.fetch = respond();
 
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
     await Effect.runPromise(
       Effect.provide(
-        OAuthConfigService.getConfig,
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
         makeTestLayer({ GIGADRIVE_NETWORK_OAUTH_ISSUER_URL: 'https://other.example.com' }, files)
       )
     );
@@ -334,7 +388,12 @@ describe('OAuthConfigService discovery cache', () => {
     ]);
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('offline'));
 
-    const config = await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
+    const config = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
 
     expect(config.userinfoUrl).toBe('https://idp.example.com/userinfo');
   });
@@ -354,17 +413,27 @@ describe('OAuthConfigService discovery cache', () => {
     globalThis.fetch = vi.fn().mockRejectedValue(new Error('offline'));
 
     const result = await Effect.runPromise(
-      Effect.either(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)))
+      Effect.result(
+        Effect.provide(
+          OAuthConfigService.use((s) => s.getConfig),
+          makeTestLayer({}, files)
+        )
+      )
     );
 
-    expect(result._tag).toBe('Left');
+    expect(result._tag).toBe('Failure');
   });
 
   it('records must-revalidate with the document', async () => {
     const files = new Map<string, string>();
     globalThis.fetch = respond({ 'cache-control': 'max-age=60, must-revalidate' });
 
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
 
     expect(JSON.parse(files.get(CACHE_FILE)!)).toMatchObject({ mustRevalidate: true });
   });
@@ -375,7 +444,12 @@ describe('OAuthConfigService discovery cache', () => {
     ]);
     globalThis.fetch = respond({ 'cache-control': 'no-store' });
 
-    await Effect.runPromise(Effect.provide(OAuthConfigService.getConfig, makeTestLayer({}, files)));
+    await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer({}, files)
+      )
+    );
 
     expect(files.has(CACHE_FILE)).toBe(false);
   });

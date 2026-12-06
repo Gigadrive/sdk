@@ -1,4 +1,4 @@
-import type { FileSystem, Path } from '@effect/platform';
+import type { FileSystem, Path } from 'effect';
 import { Effect, Schema } from 'effect';
 import type { NormalizedConfig } from '../normalized-config';
 import type { Runtime } from '../runtime';

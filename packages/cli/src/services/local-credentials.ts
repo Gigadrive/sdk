@@ -1,4 +1,4 @@
-import { Config, Effect, Option } from 'effect';
+import { Config, Context, Effect, Layer, Option } from 'effect';
 import * as os from 'node:os';
 import { parseEnv, type EnvEntry } from '../lib/dotenv';
 import { ApiClientService } from './api-client';
@@ -21,7 +21,7 @@ import { DevCredentialsStore } from './dev-credentials-store';
 /** Least-privilege default scopes for a local-dev key. */
 const DEV_KEY_SCOPES = ['network:env_vars:read'];
 
-const ApiBaseUrl = Config.string('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('https://api.gigadrive.network'));
+const ApiBaseUrl = Config.String('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('https://api.gigadrive.network'));
 
 const credentialEntries = (clientId: string, clientSecret: string, baseUrl: string): EnvEntry[] => [
   { key: 'GIGADRIVE_CLIENT_ID', value: clientId },
@@ -37,11 +37,8 @@ export interface ProvisionInput {
   existingContent?: string;
 }
 
-export class LocalCredentialsService extends Effect.Service<LocalCredentialsService>()('LocalCredentialsService', {
-  accessors: true,
-  dependencies: [ApiClientService.Default, DevCredentialsStore.Default],
-
-  effect: Effect.gen(function* () {
+export class LocalCredentialsService extends Context.Service<LocalCredentialsService>()('LocalCredentialsService', {
+  make: Effect.gen(function* () {
     const apiClient = yield* ApiClientService;
     const store = yield* DevCredentialsStore;
     const baseUrl = yield* ApiBaseUrl;
@@ -94,4 +91,9 @@ export class LocalCredentialsService extends Effect.Service<LocalCredentialsServ
 
     return { provision };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(
+    Layer.provide([ApiClientService.Default, DevCredentialsStore.Default])
+  );
+}

@@ -1,4 +1,4 @@
-import { NodeContext } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import { Effect } from 'effect';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -144,7 +144,7 @@ describe('parseConfigRaw with a gigadrive.ts config', () => {
     );
 
     const config = await Effect.runPromise(
-      parseConfigRaw(filePath, tmpDir).pipe(Effect.provide(NetworkConfigLive), Effect.provide(NodeContext.layer))
+      parseConfigRaw(filePath, tmpDir).pipe(Effect.provide(NetworkConfigLive), Effect.provide(NodeServices.layer))
     );
 
     expect(config.commands).toEqual(['npm install']);
@@ -160,7 +160,7 @@ describe('parseConfigRaw with a gigadrive.ts config', () => {
       parseConfigRaw(filePath, tmpDir).pipe(
         Effect.flip,
         Effect.provide(NetworkConfigLive),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 

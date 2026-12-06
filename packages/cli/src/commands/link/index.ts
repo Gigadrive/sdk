@@ -1,19 +1,19 @@
-import { Command, Options, Prompt } from '@effect/cli';
 import { Console, Effect, Option } from 'effect';
+import { Command, Flag, Prompt } from 'effect/cli';
 import { ApplicationNotFoundError, NoApplicationsFoundError } from '../../errors';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Application ID to link (skips the interactive picker)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Application ID to link (skips the interactive picker)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Only list applications belonging to this organization ID'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Only list applications belonging to this organization ID'),
+  Flag.optional
 );
 
 /**
@@ -58,7 +58,7 @@ export const linkCommand = Command.make('link', { app: appOption, org: orgOption
       linkedOrganizationId = apps[0].organization.id;
     } else {
       const chosen = yield* Prompt.run(
-        Prompt.select({
+        Prompt.Select({
           message: 'Select an application to link',
           choices: apps.map((a) => ({ title: `${a.name} (${a.organization.name})`, value: a })),
         })
@@ -74,7 +74,7 @@ export const linkCommand = Command.make('link', { app: appOption, org: orgOption
   }).pipe(
     Effect.catchTags({
       // Ctrl+C during the picker is a deliberate cancel — exit 0.
-      QuitException: () => Console.log('Cancelled.'),
+      QuitError: () => Console.log('Cancelled.'),
       NotAuthenticatedError: (err) =>
         Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
           Effect.andThen(Effect.fail(err))

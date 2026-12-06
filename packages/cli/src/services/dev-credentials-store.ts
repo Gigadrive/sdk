@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect';
 import * as os from 'node:os';
 import type { DevKeyEntry, DevKeyStore } from '../domain';
 import { DevKeyStore as DevKeyStoreSchema } from '../domain';
@@ -14,10 +13,8 @@ import { DevCredentialsStoreReadError, DevCredentialsStoreWriteError } from '../
 // is stored — never the secret.
 // ---------------------------------------------------------------------------
 
-export class DevCredentialsStore extends Effect.Service<DevCredentialsStore>()('DevCredentialsStore', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class DevCredentialsStore extends Context.Service<DevCredentialsStore>()('DevCredentialsStore', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -60,7 +57,7 @@ export class DevCredentialsStore extends Effect.Service<DevCredentialsStore>()('
         catch: () => new DevCredentialsStoreReadError({ message: 'dev-keys.json contains invalid JSON' }),
       });
 
-      return yield* Schema.decodeUnknown(DevKeyStoreSchema)(json).pipe(
+      return yield* Schema.decodeUnknownEffect(DevKeyStoreSchema)(json).pipe(
         Effect.mapError(() => new DevCredentialsStoreReadError({ message: 'dev-keys.json has an invalid schema' }))
       );
     });
@@ -89,4 +86,6 @@ export class DevCredentialsStore extends Effect.Service<DevCredentialsStore>()('
 
     return { get, set };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

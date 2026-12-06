@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Cache, Effect, FileSystem, Path } from 'effect';
 import { detectPackageManager } from './detect-package-manager';
 import { FRAMEWORK_DEFINITIONS } from './frameworks';
 import { generateConfig } from './generate-config';
@@ -42,7 +41,7 @@ const matchesDetectionItem = Effect.fn('matchesDetectionItem')(function* (
   // Check path existence
   if (item.path != null) {
     const filePath = pathService.join(projectFolder, item.path);
-    const exists = yield* fs.exists(filePath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+    const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
 
     if (!exists) {
       return false;
@@ -50,7 +49,7 @@ const matchesDetectionItem = Effect.fn('matchesDetectionItem')(function* (
 
     // Check matchContent (only when path is set)
     if (item.matchContent != null) {
-      const content = yield* fs.readFileString(filePath).pipe(Effect.catchAll(() => Effect.succeed('')));
+      const content = yield* fs.readFileString(filePath).pipe(Effect.catch(() => Effect.succeed('')));
 
       let regexMatch = false;
       try {
@@ -120,12 +119,16 @@ export const detectFramework = Effect.fn('detectFramework')(function* (projectFo
 
   // Memoize dependency reads so each manifest (package.json, composer.json, Gemfile.lock) is read at most once.
   // Uses \0 (null byte) as delimiter to avoid conflicts with ':' in Windows paths (e.g. C:\...)
-  const cachedReadDeps = yield* Effect.cachedFunction((key: string) => {
-    const sepIndex = key.lastIndexOf('\0');
-    const folder = key.slice(0, sepIndex);
-    const language = key.slice(sepIndex + 1) as FrameworkLanguage;
-    return readDependencies(folder, language);
+  const dependencyCache = yield* Cache.make({
+    capacity: Number.MAX_SAFE_INTEGER,
+    lookup: (key: string) => {
+      const sepIndex = key.lastIndexOf('\0');
+      const folder = key.slice(0, sepIndex);
+      const language = key.slice(sepIndex + 1) as FrameworkLanguage;
+      return readDependencies(folder, language);
+    },
   });
+  const cachedReadDeps = (key: string) => Cache.get(dependencyCache, key);
 
   for (const framework of FRAMEWORK_DEFINITIONS) {
     const matches = yield* matchesFramework(framework, projectFolder, cachedReadDeps);

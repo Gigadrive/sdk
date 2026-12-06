@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { ConfigProvider, Effect, Layer, Logger, LogLevel } from 'effect';
+import { ConfigProvider, Effect, FileSystem, Layer, Path, References } from 'effect';
 import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthService } from './auth';
@@ -53,15 +52,17 @@ const mockPath: Path.Path = {
   join: (...segments: string[]) => segments.join('/'),
 } as unknown as Path.Path;
 
-const mockAuth = Layer.succeed(AuthService, {
-  login: Effect.succeed(true as const),
-  logout: Effect.void,
-  getAccessToken: Effect.succeed('test-auth-token'),
-  getUserInfo: Effect.succeed({}),
-  refreshAccessToken: Effect.succeed(true as const),
-  inferUserName: () => 'test-user',
-  _tag: 'AuthService',
-} as unknown as AuthService);
+const mockAuth = Layer.succeed(
+  AuthService,
+  AuthService.of({
+    login: Effect.succeed(true as const),
+    logout: Effect.void,
+    getAccessToken: Effect.succeed('test-auth-token'),
+    getUserInfo: Effect.succeed({}),
+    refreshAccessToken: Effect.succeed(true as const),
+    inferUserName: () => 'test-user',
+  })
+);
 
 const makeLayer = (initialFiles: Record<string, string> = {}) => {
   const files = new Map(Object.entries(initialFiles));
@@ -69,9 +70,9 @@ const makeLayer = (initialFiles: Record<string, string> = {}) => {
     Layer.succeed(FileSystem.FileSystem, makeMockFs(files)),
     Layer.succeed(Path.Path, mockPath)
   );
-  const config = Layer.setConfigProvider(ConfigProvider.fromMap(new Map([['GIGADRIVE_API_BASE_URL', BASE_URL]])));
+  const config = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ GIGADRIVE_API_BASE_URL: BASE_URL }));
   const layer = Layer.provide(LocalCredentialsService.Default, Layer.mergeAll(config, mockAuth, platform)).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
   return { layer, files };
 };
@@ -97,7 +98,10 @@ describe('LocalCredentialsService.provision', () => {
     const { layer, files } = makeLayer();
 
     const entries = await Effect.runPromise(
-      Effect.provide(LocalCredentialsService.provision({ applicationId: 'app-1', rotate: false }), layer)
+      Effect.provide(
+        LocalCredentialsService.use((s) => s.provision({ applicationId: 'app-1', rotate: false })),
+        layer
+      )
     );
 
     expect(entries).toContainEqual({ key: 'GIGADRIVE_CLIENT_ID', value: 'newkey' });
@@ -113,7 +117,10 @@ describe('LocalCredentialsService.provision', () => {
     const { layer } = makeLayer({ [STORE_FILE]: JSON.stringify({ 'app-1': { apiKeyId: 'oldkey' } }) });
 
     await Effect.runPromise(
-      Effect.provide(LocalCredentialsService.provision({ applicationId: 'app-1', rotate: true }), layer)
+      Effect.provide(
+        LocalCredentialsService.use((s) => s.provision({ applicationId: 'app-1', rotate: true })),
+        layer
+      )
     );
 
     const calls = fetchCalls();
@@ -126,7 +133,10 @@ describe('LocalCredentialsService.provision', () => {
     const { layer } = makeLayer({ [STORE_FILE]: JSON.stringify({ 'app-1': { apiKeyId: 'oldkey' } }) });
 
     const entries = await Effect.runPromise(
-      Effect.provide(LocalCredentialsService.provision({ applicationId: 'app-1', rotate: true }), layer)
+      Effect.provide(
+        LocalCredentialsService.use((s) => s.provision({ applicationId: 'app-1', rotate: true })),
+        layer
+      )
     );
     expect(entries).toContainEqual({ key: 'GIGADRIVE_CLIENT_ID', value: 'newkey' });
   });
@@ -138,7 +148,7 @@ describe('LocalCredentialsService.provision', () => {
 
     const entries = await Effect.runPromise(
       Effect.provide(
-        LocalCredentialsService.provision({ applicationId: 'app-1', rotate: false, existingContent }),
+        LocalCredentialsService.use((s) => s.provision({ applicationId: 'app-1', rotate: false, existingContent })),
         layer
       )
     );

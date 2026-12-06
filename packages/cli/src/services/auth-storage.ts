@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect';
 import * as os from 'node:os';
 import type { StoredAuthData } from '../domain';
 import { StoredAuthData as StoredAuthDataSchema } from '../domain';
@@ -9,10 +8,8 @@ import { AuthStorageReadError, AuthStorageWriteError } from '../errors';
 // AuthStorageService
 // ---------------------------------------------------------------------------
 
-export class AuthStorageService extends Effect.Service<AuthStorageService>()('AuthStorageService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class AuthStorageService extends Context.Service<AuthStorageService>()('AuthStorageService', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -56,7 +53,7 @@ export class AuthStorageService extends Effect.Service<AuthStorageService>()('Au
         catch: () => new AuthStorageReadError({ message: 'Auth file contains invalid JSON' }),
       });
 
-      const authData = yield* Schema.decodeUnknown(StoredAuthDataSchema)(json).pipe(
+      const authData = yield* Schema.decodeUnknownEffect(StoredAuthDataSchema)(json).pipe(
         Effect.mapError(() => new AuthStorageReadError({ message: 'Auth file has invalid schema' }))
       );
 
@@ -78,21 +75,15 @@ export class AuthStorageService extends Effect.Service<AuthStorageService>()('Au
     });
 
     const remove = Effect.gen(function* () {
-      yield* fs.remove(authFile).pipe(
-        Effect.mapError((error) => {
-          const cause = error instanceof Error ? error : (error as { error?: Error }).error;
-          const code = cause && typeof cause === 'object' && 'code' in cause ? (cause as { code: string }).code : '';
-          return { isNotFound: code === 'ENOENT' || String(error).includes('ENOENT'), original: error };
-        }),
-        Effect.catchAll((mapped) =>
-          mapped.isNotFound
-            ? Effect.void
-            : Effect.fail(
-                new AuthStorageWriteError({
-                  message: 'Failed to remove auth file',
-                  cause: String(mapped.original),
-                })
-              )
+      // `force: true` makes removing a missing file a no-op; other failures
+      // (e.g. permissions) still surface.
+      yield* fs.remove(authFile, { force: true }).pipe(
+        Effect.mapError(
+          (error) =>
+            new AuthStorageWriteError({
+              message: 'Failed to remove auth file',
+              cause: String(error),
+            })
         )
       );
       yield* Effect.logDebug('Auth data removed from local storage');
@@ -100,4 +91,6 @@ export class AuthStorageService extends Effect.Service<AuthStorageService>()('Au
 
     return { load, save, remove };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

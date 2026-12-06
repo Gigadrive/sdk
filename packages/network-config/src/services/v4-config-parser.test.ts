@@ -1,8 +1,7 @@
-import { FileSystem } from '@effect/platform';
-import { NodeContext } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
-import { Effect, Layer } from 'effect';
+import { Effect, FileSystem, Layer } from 'effect';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -83,9 +82,9 @@ describe('V4ConfigParser', () => {
     const projectFolder = path.join(__dirname, '../v4');
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, projectFolder).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -109,9 +108,9 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -140,9 +139,9 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -155,9 +154,9 @@ describe('V4ConfigParser', () => {
 
   it('leaves services undefined for an empty list', async () => {
     const result = await Effect.runPromise(
-      V4ConfigParser.parse({ version: 4, services: [] }, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse({ version: 4, services: [] }, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -207,9 +206,9 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -248,9 +247,9 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
 
@@ -301,9 +300,9 @@ describe('V4ConfigParser', () => {
       },
     };
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, path.join(__dirname, '../v4')).pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, path.join(__dirname, '../v4'))).pipe(
         Effect.provide(V4ConfigParser.Default),
-        Effect.provide(NodeContext.layer)
+        Effect.provide(NodeServices.layer)
       )
     );
     expect(result.services).toEqual([
@@ -386,9 +385,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -412,9 +411,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -436,9 +435,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -461,9 +460,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -486,9 +485,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -510,9 +509,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -536,9 +535,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -562,9 +561,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -588,9 +587,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -618,9 +617,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -644,9 +643,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -670,9 +669,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -696,9 +695,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -721,9 +720,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -749,9 +748,9 @@ describe('V4ConfigParser', () => {
       };
 
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.provide(V4ConfigParser.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
 
@@ -786,7 +785,7 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, '/project').pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, '/project')).pipe(
         Effect.provide(V4ConfigParser.Default),
         Effect.provide(Layer.merge(testFs, TestPathLayer))
       )
@@ -815,7 +814,7 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, '/project').pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, '/project')).pipe(
         Effect.provide(V4ConfigParser.Default),
         Effect.provide(Layer.merge(testFs, TestPathLayer))
       )
@@ -859,7 +858,7 @@ describe('V4ConfigParser', () => {
     };
 
     const result = await Effect.runPromise(
-      V4ConfigParser.parse(config, '/project').pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, '/project')).pipe(
         Effect.provide(V4ConfigParser.Default),
         Effect.provide(Layer.merge(loopFs, TestPathLayer))
       )
@@ -879,8 +878,8 @@ describe('V4ConfigParser containers', () => {
   // route and the route warnings are decided on the final config.
   const parse = (config: ConfigV4, files: Record<string, string> = {}) =>
     Effect.runPromise(
-      Effect.either(
-        V4ConfigParser.parse(config, '/project').pipe(
+      Effect.result(
+        V4ConfigParser.use((parser) => parser.parse(config, '/project')).pipe(
           Effect.flatMap((parsed) => postProcessConfig(parsed, '/project')),
           Effect.provide(V4ConfigParser.Default),
           Effect.provide(VercelBuildOutputParser.Default),
@@ -893,8 +892,8 @@ describe('V4ConfigParser containers', () => {
   it('serves every path from a lone container function', async () => {
     const result = await parse({ version: 4, containers: { web: { image: 'nginx:1.27', port: 80 } } });
 
-    if (result._tag === 'Left') throw new Error(result.left.message);
-    expect(result.right.entrypoints).toEqual([
+    if (result._tag === 'Failure') throw new Error(result.failure.message);
+    expect(result.success.entrypoints).toEqual([
       {
         path: 'container:web',
         displayName: 'web',
@@ -905,7 +904,7 @@ describe('V4ConfigParser containers', () => {
         container: { name: 'web', source: { type: 'registry', reference: 'nginx:1.27' }, port: 80 },
       },
     ]);
-    expect(result.right.routes).toEqual([
+    expect(result.success.routes).toEqual([
       {
         path: '/*',
         destination: 'container:web',
@@ -917,8 +916,8 @@ describe('V4ConfigParser containers', () => {
         status: undefined,
       },
     ]);
-    expect(result.right.warnings).toEqual([]);
-    expect(result.right.sidecars).toBeUndefined();
+    expect(result.success.warnings).toEqual([]);
+    expect(result.success.sidecars).toBeUndefined();
   });
 
   it('routes explicitly declared destinations to container functions', async () => {
@@ -932,11 +931,11 @@ describe('V4ConfigParser containers', () => {
       routes: [{ source: '/api/*', destination: '/container:api' }],
     });
 
-    if (result._tag === 'Left') throw new Error(result.left.message);
-    expect(result.right.routes.map((route) => [route.path, route.destination, route.handler])).toEqual([
+    if (result._tag === 'Failure') throw new Error(result.failure.message);
+    expect(result.success.routes.map((route) => [route.path, route.destination, route.handler])).toEqual([
       ['/api/*', '/container:api', 'SERVERLESS_FUNCTION'],
     ]);
-    expect(result.right.warnings).toEqual([
+    expect(result.success.warnings).toEqual([
       "Container function 'admin' has no route and no schedule, so nothing reaches it. Add a route with destination 'container:admin'.",
     ]);
   });
@@ -947,21 +946,23 @@ describe('V4ConfigParser containers', () => {
       { '/project/public/index.html': '<html></html>' }
     );
 
-    if (result._tag === 'Left') throw new Error(result.left.message);
-    expect(result.right.routes).toEqual([]);
+    if (result._tag === 'Failure') throw new Error(result.failure.message);
+    expect(result.success.routes).toEqual([]);
   });
 
   it('carries sidecars next to file functions', async () => {
     await withTempFunctionProject(async (projectFolder) => {
       const result = await Effect.runPromise(
-        V4ConfigParser.parse(
-          {
-            version: 4,
-            functions: { 'dist/main.js': { runtime: 'node-22' } },
-            containers: { redis: { image: 'redis:7-alpine', sidecar: true, port: 6379 } },
-          },
-          projectFolder
-        ).pipe(Effect.provide(V4ConfigParser.Default), Effect.provide(NodeContext.layer))
+        V4ConfigParser.use((parser) =>
+          parser.parse(
+            {
+              version: 4,
+              functions: { 'dist/main.js': { runtime: 'node-22' } },
+              containers: { redis: { image: 'redis:7-alpine', sidecar: true, port: 6379 } },
+            },
+            projectFolder
+          )
+        ).pipe(Effect.provide(V4ConfigParser.Default), Effect.provide(NodeServices.layer))
       );
 
       expect(result.entrypoints.map((entrypoint) => entrypoint.path)).toEqual(['dist/main.js']);
@@ -975,19 +976,21 @@ describe('V4ConfigParser containers', () => {
   it('refuses a sidecar on the port of a managed runtime', async () => {
     await withTempFunctionProject(async (projectFolder) => {
       const result = await Effect.runPromise(
-        Effect.either(
-          V4ConfigParser.parse(
-            {
-              version: 4,
-              functions: { 'dist/main.js': { runtime: 'php-84' } },
-              containers: { fpm: { image: 'acme/fpm', sidecar: true, port: 9000 } },
-            },
-            projectFolder
-          ).pipe(Effect.provide(V4ConfigParser.Default), Effect.provide(NodeContext.layer))
+        Effect.result(
+          V4ConfigParser.use((parser) =>
+            parser.parse(
+              {
+                version: 4,
+                functions: { 'dist/main.js': { runtime: 'php-84' } },
+                containers: { fpm: { image: 'acme/fpm', sidecar: true, port: 9000 } },
+              },
+              projectFolder
+            )
+          ).pipe(Effect.provide(V4ConfigParser.Default), Effect.provide(NodeServices.layer))
         )
       );
 
-      expect(result._tag === 'Left' && result.left.message).toBe(
+      expect(result._tag === 'Failure' && result.failure.message).toBe(
         "Sidecar 'fpm' listens on port 9000, which the php-84 runtime of 'dist/main.js' uses inside the same microVM. Choose another port."
       );
     });
@@ -996,8 +999,8 @@ describe('V4ConfigParser containers', () => {
   it('warns when sidecars have no function to run next to', async () => {
     const result = await parse({ version: 4, containers: { redis: { image: 'redis', sidecar: true } } });
 
-    if (result._tag === 'Left') throw new Error(result.left.message);
-    expect(result.right.warnings).toEqual([
+    if (result._tag === 'Failure') throw new Error(result.failure.message);
+    expect(result.success.warnings).toEqual([
       'Sidecars run next to functions, and this deployment has none, so no sidecar will start.',
     ]);
   });
@@ -1015,14 +1018,14 @@ describe('V4ConfigParser containers', () => {
       }
     );
 
-    if (result._tag === 'Left') throw new Error(result.left.message);
-    expect(result.right.entrypoints.map((entrypoint) => entrypoint.container)).toEqual([
+    if (result._tag === 'Failure') throw new Error(result.failure.message);
+    expect(result.success.entrypoints.map((entrypoint) => entrypoint.container)).toEqual([
       { name: 'web', source: { type: 'dockerfile', context: '.', dockerfile: 'Dockerfile' }, port: 3000 },
     ]);
-    expect(result.right.sidecars).toEqual([
+    expect(result.success.sidecars).toEqual([
       { name: 'cache', source: { type: 'registry', reference: 'valkey/valkey:8' }, port: 6379, memory: 256 },
     ]);
-    expect(result.right.routes.map((route) => route.destination)).toEqual(['container:web']);
+    expect(result.success.routes.map((route) => route.destination)).toEqual(['container:web']);
   });
 });
 
@@ -1041,13 +1044,13 @@ describe('V4ConfigParser runtime docker functions', () => {
   };
   const parseIn = (config: ConfigV4, projectFolder: string) =>
     Effect.runPromise(
-      Effect.either(
-        V4ConfigParser.parse(config, projectFolder).pipe(
+      Effect.result(
+        V4ConfigParser.use((parser) => parser.parse(config, projectFolder)).pipe(
           Effect.flatMap((parsed) => postProcessConfig(parsed, projectFolder)),
           Effect.provide(V4ConfigParser.Default),
           Effect.provide(VercelBuildOutputParser.Default),
           Effect.provide(RawConfigReader.Default),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       )
     );
@@ -1067,8 +1070,8 @@ describe('V4ConfigParser runtime docker functions', () => {
         dir
       );
 
-      if (result._tag === 'Left') throw new Error(result.left.message);
-      expect(result.right.entrypoints).toEqual([
+      if (result._tag === 'Failure') throw new Error(result.failure.message);
+      expect(result.success.entrypoints).toEqual([
         expect.objectContaining({ path: 'dist/main.js', runtime: 'node-22', memory: 128 }),
         {
           path: 'container:app',
@@ -1084,14 +1087,14 @@ describe('V4ConfigParser runtime docker functions', () => {
           },
         },
       ]);
-      expect(result.right.routes.map((route) => [route.path, route.destination, route.handler])).toEqual([
+      expect(result.success.routes.map((route) => [route.path, route.destination, route.handler])).toEqual([
         ['/api/*', 'dist/main.js', 'SERVERLESS_FUNCTION_STREAMING'],
         ['/*', 'container:app', 'SERVERLESS_FUNCTION_STREAMING'],
       ]);
-      expect(result.right.sidecars).toEqual([
+      expect(result.success.sidecars).toEqual([
         { name: 'redis', source: { type: 'registry', reference: 'redis:7-alpine' }, port: 6379, memory: 256 },
       ]);
-      expect(result.right.warnings).toEqual([]);
+      expect(result.success.warnings).toEqual([]);
     });
   });
 
@@ -1111,8 +1114,8 @@ describe('V4ConfigParser runtime docker functions', () => {
           dir
         );
 
-        if (result._tag === 'Left') throw new Error(result.left.message);
-        expect(result.right.entrypoints).toEqual([
+        if (result._tag === 'Failure') throw new Error(result.failure.message);
+        expect(result.success.entrypoints).toEqual([
           {
             path: 'container:api',
             displayName: 'api',
@@ -1139,8 +1142,8 @@ describe('V4ConfigParser runtime docker functions', () => {
             },
           },
         ]);
-        expect(result.right.routes.map((route) => route.destination)).toEqual(['container:api']);
-        expect(result.right.warnings).toEqual([]);
+        expect(result.success.routes.map((route) => route.destination)).toEqual(['container:api']);
+        expect(result.success.warnings).toEqual([]);
       }
     );
   });
@@ -1148,13 +1151,13 @@ describe('V4ConfigParser runtime docker functions', () => {
   it('serves every path from a lone Dockerfile function and names the file in its warnings', async () => {
     await withProject({ 'app/Dockerfile': 'FROM nginx', 'cron/Dockerfile': 'FROM alpine' }, async (dir) => {
       const lone = await parseIn({ version: 4, functions: { 'app/Dockerfile': { runtime: 'docker' } } }, dir);
-      if (lone._tag === 'Left') throw new Error(lone.left.message);
-      expect(lone.right.routes.map((route) => [route.path, route.destination])).toEqual([['/*', 'container:app']]);
+      if (lone._tag === 'Failure') throw new Error(lone.failure.message);
+      expect(lone.success.routes.map((route) => [route.path, route.destination])).toEqual([['/*', 'container:app']]);
 
       const two = await parseIn({ version: 4, functions: { '*/Dockerfile': { runtime: 'docker' } } }, dir);
-      if (two._tag === 'Left') throw new Error(two.left.message);
-      expect(two.right.routes).toEqual([]);
-      expect(two.right.warnings).toEqual([
+      if (two._tag === 'Failure') throw new Error(two.failure.message);
+      expect(two.success.routes).toEqual([]);
+      expect(two.success.warnings).toEqual([
         "Container function 'app' has no route and no schedule, so nothing reaches it. Add a route with destination 'container:app'.",
         "Container function 'cron' has no route and no schedule, so nothing reaches it. Add a route with destination 'container:cron'.",
       ]);
@@ -1167,7 +1170,7 @@ describe('V4ConfigParser runtime docker functions', () => {
       async (dir) => {
         const message = async (config: ConfigV4) => {
           const result = await parseIn(config, dir);
-          return result._tag === 'Left' ? result.left.message : undefined;
+          return result._tag === 'Failure' ? result.failure.message : undefined;
         };
 
         expect(await message({ version: 4, functions: { 'main.js': { runtime: 'node-22', port: 3000 } } })).toBe(
@@ -1198,7 +1201,7 @@ describe('V4ConfigParser runtime docker functions', () => {
 describe('V4ConfigParser crons', () => {
   const parse = (config: ConfigV4, files: Record<string, string> = {}) =>
     Effect.runPromise(
-      V4ConfigParser.parse(config, '/project').pipe(
+      V4ConfigParser.use((parser) => parser.parse(config, '/project')).pipe(
         Effect.flatMap((parsed) => postProcessConfig(parsed, '/project')),
         Effect.provide(V4ConfigParser.Default),
         Effect.provide(VercelBuildOutputParser.Default),

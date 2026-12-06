@@ -1,26 +1,26 @@
-import { Args, Command, Options } from '@effect/cli';
 import { Console, Effect, Option } from 'effect';
+import { Argument, Command, Flag } from 'effect/cli';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 
 const DEPLOYMENT_STATUSES = ['PENDING', 'QUEUED', 'STARTING', 'BUILDING', 'PROVISIONING', 'ACTIVE', 'FAILED'] as const;
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Filter by application ID (defaults to the linked application)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Filter by application ID (defaults to the linked application)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Filter by organization ID'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Filter by organization ID'),
+  Flag.optional
 );
 
-const statusOption = Options.choice('status', DEPLOYMENT_STATUSES).pipe(
-  Options.withAlias('s'),
-  Options.withDescription('Filter by deployment status'),
-  Options.optional
+const statusOption = Flag.Literals('status', DEPLOYMENT_STATUSES).pipe(
+  Flag.withAlias('s'),
+  Flag.withDescription('Filter by deployment status'),
+  Flag.optional
 );
 
 /**
@@ -78,7 +78,7 @@ const deploymentsListCommand = Command.make(
     )
 );
 
-const deploymentIdArg = Args.text({ name: 'deployment-id' }).pipe(Args.withDescription('The deployment ID to inspect'));
+const deploymentIdArg = Argument.String('deployment-id').pipe(Argument.withDescription('The deployment ID to inspect'));
 
 const deploymentsInspectCommand = Command.make('inspect', { deploymentId: deploymentIdArg }, ({ deploymentId }) =>
   Effect.gen(function* () {
@@ -93,7 +93,7 @@ const deploymentsInspectCommand = Command.make('inspect', { deploymentId: deploy
 
     const hostnames = yield* apiClient
       .request((client) => client.deployments.getHostnames(deploymentId))
-      .pipe(Effect.catchAll(() => Effect.succeed({ items: [], total: 0 })));
+      .pipe(Effect.catch(() => Effect.succeed({ items: [], total: 0 })));
     if (hostnames.items.length > 0) {
       yield* Console.log('Hostnames:');
       for (const h of hostnames.items) {

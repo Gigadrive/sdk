@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Layer, Logger, LogLevel, Option } from 'effect';
+import { Effect, FileSystem, Layer, Option, Path, References } from 'effect';
 import * as os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { DevCredentialsStore } from './dev-credentials-store';
@@ -34,7 +33,7 @@ const makeLayer = (initialFiles: Record<string, string> = {}) => {
     Layer.succeed(Path.Path, mockPath)
   );
   const layer = Layer.provide(DevCredentialsStore.Default, platform).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
   return { layer, files, writeOpts };
 };
@@ -42,34 +41,71 @@ const makeLayer = (initialFiles: Record<string, string> = {}) => {
 describe('DevCredentialsStore', () => {
   it('returns None for an unknown application', async () => {
     const { layer } = makeLayer();
-    const result = await Effect.runPromise(Effect.provide(DevCredentialsStore.get('app-1'), layer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.get('app-1')),
+        layer
+      )
+    );
     expect(Option.isNone(result)).toBe(true);
   });
 
   it('persists a key ID with mode 0o600 and reads it back', async () => {
     const { layer, writeOpts } = makeLayer();
-    await Effect.runPromise(Effect.provide(DevCredentialsStore.set('app-1', { apiKeyId: 'key-1' }), layer));
+    await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.set('app-1', { apiKeyId: 'key-1' })),
+        layer
+      )
+    );
     expect(writeOpts.get(STORE_FILE)).toEqual({ mode: 0o600 });
 
-    const result = await Effect.runPromise(Effect.provide(DevCredentialsStore.get('app-1'), layer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.get('app-1')),
+        layer
+      )
+    );
     expect(Option.getOrNull(result)).toEqual({ apiKeyId: 'key-1' });
   });
 
   it('keeps other applications when setting a new one', async () => {
     const { layer } = makeLayer({ [STORE_FILE]: JSON.stringify({ 'app-1': { apiKeyId: 'key-1' } }) });
-    await Effect.runPromise(Effect.provide(DevCredentialsStore.set('app-2', { apiKeyId: 'key-2' }), layer));
-    const first = await Effect.runPromise(Effect.provide(DevCredentialsStore.get('app-1'), layer));
-    const second = await Effect.runPromise(Effect.provide(DevCredentialsStore.get('app-2'), layer));
+    await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.set('app-2', { apiKeyId: 'key-2' })),
+        layer
+      )
+    );
+    const first = await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.get('app-1')),
+        layer
+      )
+    );
+    const second = await Effect.runPromise(
+      Effect.provide(
+        DevCredentialsStore.use((s) => s.get('app-2')),
+        layer
+      )
+    );
     expect(Option.getOrNull(first)).toEqual({ apiKeyId: 'key-1' });
     expect(Option.getOrNull(second)).toEqual({ apiKeyId: 'key-2' });
   });
 
   it('fails with a read error on invalid JSON', async () => {
     const { layer } = makeLayer({ [STORE_FILE]: 'not json' });
-    const result = await Effect.runPromise(Effect.either(Effect.provide(DevCredentialsStore.get('app-1'), layer)));
-    expect(result._tag).toBe('Left');
-    if (result._tag === 'Left') {
-      expect(result.left._tag).toBe('DevCredentialsStoreReadError');
+    const result = await Effect.runPromise(
+      Effect.result(
+        Effect.provide(
+          DevCredentialsStore.use((s) => s.get('app-1')),
+          layer
+        )
+      )
+    );
+    expect(result._tag).toBe('Failure');
+    if (result._tag === 'Failure') {
+      expect(result.failure._tag).toBe('DevCredentialsStoreReadError');
     }
   });
 });

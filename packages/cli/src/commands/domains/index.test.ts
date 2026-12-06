@@ -1,5 +1,6 @@
 import type { CustomDomain, CustomDomainState, GigadriveClient } from '@gigadrive/sdk';
-import { Console, Effect, Either, Fiber, Layer, Option, TestClock, TestContext } from 'effect';
+import { Console, Effect, Fiber, Layer, Option, Result } from 'effect';
+import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiRequestError } from '../../errors';
 import { ApiClientService } from '../../services/api-client';
@@ -45,22 +46,28 @@ const domain = (state: CustomDomainState, overrides: Partial<CustomDomain> = {})
 
 /** Runs SDK calls against a stub client, mapping rejections like the real service does. */
 const apiLayer = (client: unknown) =>
-  Layer.succeed(ApiClientService, {
-    request: <A>(run: (client: GigadriveClient) => Promise<A>) =>
-      Effect.tryPromise({
-        try: () => run(client as GigadriveClient),
-        catch: (error) => (error instanceof ApiRequestError ? error : new ApiRequestError({ message: String(error) })),
-      }),
-  } as unknown as ApiClientService);
+  Layer.succeed(
+    ApiClientService,
+    ApiClientService.of({
+      getClient: Effect.succeed(client as GigadriveClient),
+      request: <A>(run: (client: GigadriveClient) => Promise<A>) =>
+        Effect.tryPromise({
+          try: () => run(client as GigadriveClient),
+          catch: (error) =>
+            error instanceof ApiRequestError ? error : new ApiRequestError({ message: String(error) }),
+        }),
+    })
+  );
 
 /** Captures stdout and stderr lines separately. */
 const captureConsole = () => {
   const stdout: string[] = [];
   const stderr: string[] = [];
-  const console = {
-    log: (...args: ReadonlyArray<unknown>) => Effect.sync(() => void stdout.push(args.join(' '))),
-    error: (...args: ReadonlyArray<unknown>) => Effect.sync(() => void stderr.push(args.join(' '))),
-  } as unknown as Console.Console;
+  const console: Console.Console = {
+    ...globalThis.console,
+    log: (...args: ReadonlyArray<unknown>) => void stdout.push(args.join(' ')),
+    error: (...args: ReadonlyArray<unknown>) => void stderr.push(args.join(' ')),
+  };
   return { stdout, stderr, console };
 };
 
@@ -73,26 +80,26 @@ const noFlags: TargetFlags = {
 };
 
 describe('targetFromFlags', () => {
-  const run = (flags: Partial<TargetFlags>) => Effect.runSync(Effect.either(targetFromFlags({ ...noFlags, ...flags })));
+  const run = (flags: Partial<TargetFlags>) => Effect.runSync(Effect.result(targetFromFlags({ ...noFlags, ...flags })));
 
   it('returns no target when no flag is given', () => {
-    expect(run({})).toEqual(Either.right(undefined));
+    expect(run({})).toEqual(Result.succeed(undefined));
   });
 
   it('builds a redirect with the chosen status and path handling', () => {
     expect(run({ redirectTo: Option.some('www.example.com'), status: Option.some('301'), dropPath: true })).toEqual(
-      Either.right({ type: 'redirect', to: 'www.example.com', statusCode: 301, preservePath: false })
+      Result.succeed({ type: 'redirect', to: 'www.example.com', statusCode: 301, preservePath: false })
     );
   });
 
   it('refuses a branch and a redirect together instead of picking one', () => {
     const result = run({ branch: Option.some('branch-1'), redirectTo: Option.some('www.example.com') });
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidDomainOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidDomainOptionsError');
   });
 
   it('refuses --status and --drop-path without --redirect-to', () => {
-    expect(Either.isLeft(run({ status: Option.some('302') }))).toBe(true);
-    expect(Either.isLeft(run({ dropPath: true }))).toBe(true);
+    expect(Result.isFailure(run({ status: Option.some('302') }))).toBe(true);
+    expect(Result.isFailure(run({ dropPath: true }))).toBe(true);
   });
 });
 
@@ -157,13 +164,13 @@ describe('addDomain', () => {
   const runWithClock = <A, E>(effect: Effect.Effect<A, E, ApiClientService>, client: unknown, advance: string) => {
     const output = captureConsole();
     const program = Effect.gen(function* () {
-      const fiber = yield* Effect.fork(Effect.either(effect));
+      const fiber = yield* Effect.forkChild(Effect.result(effect));
       yield* TestClock.adjust(advance);
       return yield* Fiber.join(fiber);
     }).pipe(
-      Effect.withConsole(output.console),
+      Effect.provideService(Console.Console, output.console),
       Effect.provide(apiLayer(client)),
-      Effect.provide(TestContext.TestContext)
+      Effect.provide(TestClock.layer())
     );
     return Effect.runPromise(program).then((result) => ({ result, ...output }));
   };
@@ -180,7 +187,7 @@ describe('addDomain', () => {
 
     const { result, stdout, stderr } = await runWithClock(addDomain(input), client, '1 minute');
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(stdout).toHaveLength(1);
     expect(JSON.parse(stdout[0])).toMatchObject({ state: 'active' });
     expect(stderr.join('\n')).toContain('Waiting for shop.example.com');
@@ -198,7 +205,7 @@ describe('addDomain', () => {
 
     const { result, stdout } = await runWithClock(addDomain(input), client, '1 minute');
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('DomainWaitError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('DomainWaitError');
     expect(stdout).toHaveLength(1);
     expect(JSON.parse(stdout[0])).toMatchObject({ state: 'failed' });
   });
@@ -218,7 +225,7 @@ describe('addDomain', () => {
 
     const { result } = await runWithClock(addDomain(input), client, '1 minute');
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(client.applications.domains.get).toHaveBeenCalledTimes(2);
   });
 
@@ -234,7 +241,7 @@ describe('addDomain', () => {
 
     const { result } = await runWithClock(addDomain({ ...input, timeout: 1 }), client, '2 minutes');
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('DomainWaitError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('DomainWaitError');
   });
 
   it('rejects a timeout below one minute before calling the API', async () => {
@@ -242,7 +249,7 @@ describe('addDomain', () => {
 
     const { result } = await runWithClock(addDomain({ ...input, timeout: 0 }), client, '1 second');
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidDomainOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidDomainOptionsError');
     expect(client.applications.domains.add).not.toHaveBeenCalled();
   });
 });
@@ -267,13 +274,13 @@ describe('removeDomain', () => {
     const stub = client();
 
     const result = await removeDomain('app-1', 'shop.example.com', false).pipe(
-      Effect.either,
-      Effect.withConsole(captureConsole().console),
+      Effect.result,
+      Effect.provideService(Console.Console, captureConsole().console),
       Effect.provide(apiLayer(stub)),
       Effect.runPromise
     );
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('ConfirmationRequiredError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('ConfirmationRequiredError');
     expect(stub.applications.domains.remove).not.toHaveBeenCalled();
   });
 
@@ -282,7 +289,7 @@ describe('removeDomain', () => {
     const stub = client();
 
     await removeDomain('app-1', 'shop.example.com', true).pipe(
-      Effect.withConsole(captureConsole().console),
+      Effect.provideService(Console.Console, captureConsole().console),
       Effect.provide(apiLayer(stub)),
       Effect.runPromise
     );

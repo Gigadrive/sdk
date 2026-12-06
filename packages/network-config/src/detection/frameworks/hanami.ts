@@ -9,7 +9,7 @@ const refineHanamiAssets = Effect.fn('refineHanamiAssets')(function* (
   projectFolder: string
 ) {
   const gems = yield* readDependencies(projectFolder, 'ruby').pipe(
-    Effect.catchAll(() => Effect.succeed(new Set<string>()))
+    Effect.catch(() => Effect.succeed(new Set<string>()))
   );
   const withPublicDirectory = yield* refineRubyPublicDirectory(defaults, projectFolder);
   return gems.has('hanami-assets')

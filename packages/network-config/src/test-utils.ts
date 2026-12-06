@@ -1,6 +1,5 @@
-import { FileSystem, Path } from '@effect/platform';
 import { NodePath } from '@effect/platform-node';
-import { Effect, Layer } from 'effect';
+import { Effect, FileSystem, Layer, Path } from 'effect';
 
 /**
  * Creates a test FileSystem layer backed by an in-memory file map.

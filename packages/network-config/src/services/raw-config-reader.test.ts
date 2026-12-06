@@ -12,7 +12,7 @@ const runWithFs = <A, E>(files: Record<string, string>, effect: Effect.Effect<A,
 
 /** Stubs the ConfigModuleLoader so .ts dispatch can be tested without real module evaluation. */
 const makeStubLoader = (result: Effect.Effect<Record<string, unknown>, ConfigModuleLoadError>) =>
-  Layer.succeed(ConfigModuleLoader, { loadConfigModule: () => result } as unknown as ConfigModuleLoader);
+  Layer.succeed(ConfigModuleLoader, ConfigModuleLoader.of({ loadConfigModule: () => result }));
 
 const runWithStubbedLoader = <A, E>(
   files: Record<string, string>,

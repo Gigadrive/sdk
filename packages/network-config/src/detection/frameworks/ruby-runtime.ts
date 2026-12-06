@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { Runtime } from '../../runtime';
 import type { FrameworkDefaultConfig, FrameworkDefinition } from '../types';
 import { compareRubyVersions, parseRubyRequirement, parseRubyVersion, rubyRequirementAllows } from './ruby-requirement';
@@ -204,7 +203,7 @@ const readProjectFile = Effect.fn('readProjectFile')(
     const pathService = yield* Path.Path;
     return yield* fs.readFileString(pathService.join(projectFolder, file));
   },
-  Effect.catchAll(() => Effect.succeed(undefined))
+  Effect.catch(() => Effect.succeed(undefined))
 );
 
 /**

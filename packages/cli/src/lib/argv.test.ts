@@ -4,21 +4,16 @@ import { isDebugLogLevel, normalizeArgv } from './argv';
 const args = (...rest: string[]) => normalizeArgv(['node', 'gigadrive', ...rest]).argv.slice(2);
 
 describe('normalizeArgv', () => {
-  it('splits --name=value and -n=value into two arguments', () => {
-    expect(args('microvms', 'create', '--port=3000', '-p=8080', '-e=A=1')).toEqual([
+  it('keeps --name=value and -n=value as one argument, which the parser reads itself', () => {
+    expect(args('microvms', 'create', '--port=3000', '-p=8080', '-e=A=1', '--env=-X=1')).toEqual([
       'microvms',
       'create',
-      '--port',
-      '3000',
-      '-p',
-      '8080',
-      '-e',
-      'A=1',
+      '--port=3000',
+      '-p=8080',
+      '-e=A=1',
+      '--env=-X=1',
     ]);
-  });
-
-  it('keeps an empty inline value as an argument', () => {
-    expect(args('env', 'set', '--env=')).toEqual(['env', 'set', '--env', '']);
+    expect(args('env', 'set', '--env=')).toEqual(['env', 'set', '--env=']);
   });
 
   it('moves --log-level before the subcommand as one argument, from anywhere', () => {
@@ -32,6 +27,7 @@ describe('normalizeArgv', () => {
     expect(args('--log-level', 'debug', 'whoami')).toEqual(['--log-level=debug', 'whoami']);
     expect(args('whoami', '--log-level=warning')).toEqual(['--log-level=warning', 'whoami']);
     expect(normalizeArgv(['node', 'gigadrive', 'whoami', '--log-level', 'debug']).logLevel).toBe('debug');
+    expect(normalizeArgv(['node', 'gigadrive', 'whoami', '--log-level=trace']).logLevel).toBe('trace');
   });
 
   it('leaves everything after -- alone', () => {

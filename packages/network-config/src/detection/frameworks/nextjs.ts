@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import { getDefaultPathMap } from '../../build-output-v3/get-default-path-map';
 import { parseVercelJsonCrons } from '../../crons';
 import { MAXIMUM_ENTRY_PAGE_PATHS } from '../../nextjs-constants';
@@ -42,9 +41,9 @@ const resolveStandaloneServer = Effect.fn('nextjs.resolveStandaloneServer')(func
   const standaloneRoot = pathService.join(projectFolder, distDir, 'standalone');
   const monorepoServer = pathService.join(standaloneRoot, repoRootToProject, 'server.js');
   const rootServer = pathService.join(standaloneRoot, 'server.js');
-  const monorepoServerExists = yield* fs.exists(monorepoServer).pipe(Effect.catchAll(() => Effect.succeed(false)));
+  const monorepoServerExists = yield* fs.exists(monorepoServer).pipe(Effect.catch(() => Effect.succeed(false)));
   const serverPath = monorepoServerExists ? monorepoServer : rootServer;
-  const serverExists = yield* fs.exists(serverPath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+  const serverExists = yield* fs.exists(serverPath).pipe(Effect.catch(() => Effect.succeed(false)));
   if (!serverExists) return undefined;
 
   const serverDirectory = pathService.dirname(serverPath);
@@ -108,7 +107,7 @@ const createStaticExportConfig = Effect.fn('nextjs.createStaticExportConfig')(fu
       outputRelativePath.endsWith('.html') &&
       (yield* fs
         .exists(pathService.join(projectFolder, 'public', outputRelativePath))
-        .pipe(Effect.catchAll(() => Effect.succeed(false))));
+        .pipe(Effect.catch(() => Effect.succeed(false))));
     const routePath =
       outputRelativePath === 'index.html'
         ? ''
@@ -150,7 +149,7 @@ const findUnmanagedStandaloneProject = Effect.fn('nextjs.findUnmanagedStandalone
   const isDirectory = (candidate: string) =>
     fs.stat(candidate).pipe(
       Effect.map((info) => info.type === 'Directory'),
-      Effect.catchAll(() => Effect.succeed(false))
+      Effect.catch(() => Effect.succeed(false))
     );
   // Breadth first, so the shallowest application wins; a monorepo nests it a
   // few levels deep (`apps/web`), never inside `node_modules`.
@@ -160,11 +159,11 @@ const findUnmanagedStandaloneProject = Effect.fn('nextjs.findUnmanagedStandalone
     for (const directory of level) {
       const hasServer = yield* fs
         .exists(pathService.join(directory, 'server.js'))
-        .pipe(Effect.catchAll(() => Effect.succeed(false)));
+        .pipe(Effect.catch(() => Effect.succeed(false)));
       if (hasServer && (yield* isDirectory(pathService.join(directory, '.next')))) {
         return toPortablePath(pathService.relative(standaloneRoot, directory)) || '.';
       }
-      const entries = yield* fs.readDirectory(directory).pipe(Effect.catchAll(() => Effect.succeed([] as string[])));
+      const entries = yield* fs.readDirectory(directory).pipe(Effect.catch(() => Effect.succeed([] as string[])));
       for (const entry of [...entries].sort()) {
         if (entry === 'node_modules' || entry === '.next') continue;
         const child = pathService.join(directory, entry);
@@ -355,7 +354,7 @@ const withVercelCrons = Effect.fn('nextjs.withVercelCrons')(function* (
   const pathService = yield* Path.Path;
   const content = yield* fs
     .readFileString(pathService.join(projectFolder, 'vercel.json'))
-    .pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+    .pipe(Effect.catch(() => Effect.succeed(undefined)));
   if (content === undefined) return config;
 
   const { crons, warnings } = parseVercelJsonCrons(content);
@@ -395,7 +394,7 @@ const refineNextjsBuild = Effect.fn('nextjs.refineBuild')(function* (
   const fs = yield* FileSystem.FileSystem;
   const manifestContent = yield* fs
     .readFileString(`${projectFolder}/.gigadrive/nextjs.json`)
-    .pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+    .pipe(Effect.catch(() => Effect.succeed(undefined)));
   const manifest = manifestContent ? parseGigadriveNextBuildManifest(manifestContent) : undefined;
   if (!manifest) {
     // Next 15.3 and older never run the adapter. The build forces a

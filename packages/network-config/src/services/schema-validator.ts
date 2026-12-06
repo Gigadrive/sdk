@@ -1,10 +1,10 @@
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { ConfigSchemaValidationError } from '../errors';
 
-export class SchemaValidator extends Effect.Service<SchemaValidator>()('SchemaValidator', {
-  effect: Effect.gen(function* () {
+export class SchemaValidator extends Context.Service<SchemaValidator>()('SchemaValidator', {
+  make: Effect.gen(function* () {
     const ajv = new Ajv();
     addFormats(ajv);
 
@@ -37,4 +37,6 @@ export class SchemaValidator extends Effect.Service<SchemaValidator>()('SchemaVa
 
     return { validate };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

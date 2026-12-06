@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { FrameworkDefaultConfig, FrameworkDefinition } from '../types';
 import { refineRubyPublicDirectory, rubyServerDefaults } from './ruby-server';
 
@@ -18,7 +17,7 @@ const refineSinatraEntrypoint = Effect.fn('refineSinatraEntrypoint')(function* (
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const entrypoint = yield* Effect.findFirst(SINATRA_ENTRYPOINTS, (file) =>
-    fs.exists(pathService.join(projectFolder, file)).pipe(Effect.catchAll(() => Effect.succeed(false)))
+    fs.exists(pathService.join(projectFolder, file)).pipe(Effect.catch(() => Effect.succeed(false)))
   );
   const withPublicDirectory = yield* refineRubyPublicDirectory(defaults, projectFolder);
   return entrypoint._tag === 'Some'

@@ -1,7 +1,7 @@
 # CLI Package — AGENTS.md
 
-This package is the `gigadrive` CLI tool, built entirely with **Effect-TS** and
-**@effect/cli**. Every side effect — HTTP requests, file I/O, OAuth flows,
+This package is the `gigadrive` CLI tool, built entirely with **Effect-TS** 4
+and its built-in **`effect/cli`** module. Every side effect — HTTP requests, file I/O, OAuth flows,
 process execution — flows through the Effect runtime for end-to-end type safety,
 structured error handling, and composable dependency injection.
 
@@ -32,7 +32,7 @@ packages/cli/
       domain-output.ts          # custom domain state labels + DNS record table (pure)
       microvm.ts                # microVM cp targets, tables, exit codes, StdinBatcher (pure)
       microvm-session.ts        # attachCommand: stream a remote command, forward stdin/resizes
-      argv.ts                   # normalizeArgv: split --opt=value, hoist --log-level (pure)
+      argv.ts                   # normalizeArgv: hoist --log-level, read its value (pure)
       progress.ts               # progress line on stderr for long waits
     commands/
       login/index.ts            # `gigadrive login`
@@ -72,13 +72,13 @@ The CLI is structured around these Effect concepts:
 
 | Concept                                 | Usage                                                                |
 | --------------------------------------- | -------------------------------------------------------------------- |
-| `Effect.Service`                        | All business logic lives in service classes with `accessors: true`   |
+| `Context.Service`                       | All business logic lives in service classes with a `Default` layer   |
 | `Schema.TaggedError`                    | Every distinct failure has its own error type in `errors.ts`         |
 | `Schema.brand`                          | Entity IDs (`DeploymentId`, `ApplicationId`, `UploadId`) are branded |
-| `Config.*`                              | Environment variables are read via `Config.string()` with defaults   |
+| `Config.*`                              | Environment variables are read via `Config.String()` with defaults   |
 | `Effect.log`                            | All logging uses structured `Effect.log` (no `console.log`)          |
 | `Layer.mergeAll` + `Layer.provideMerge` | Services are composed at the app root                                |
-| `@effect/cli` `Command`                 | CLI commands use `Command.make` with typed args/options              |
+| `effect/cli` `Command`                  | CLI commands use `Command.make` with typed arguments and flags       |
 
 ### Dependency Graph
 
@@ -95,10 +95,10 @@ PackageManagerService    (standalone — detects npm/yarn/pnpm/bun)
 ArchiveService           (standalone — zip creation with ignore rules)
 ```
 
-All layers are composed flat in `src/main.ts`. `DeploymentApiService` declares
-`dependencies: [ApiClientService.Default]`, so `ApiClientService` is already baked
-into `DeploymentApiService.Default`; both layers only need `BaseServices` for the
-transitive `AuthService` requirement:
+All layers are composed flat in `src/main.ts`. `DeploymentApiService.Default`
+already provides `ApiClientService.Default` (see "Layer Composition" below), so
+both layers only need `BaseServices` for the transitive `AuthService`
+requirement:
 
 ```ts
 const BaseServices = Layer.mergeAll(
@@ -112,21 +112,19 @@ const BaseServices = Layer.mergeAll(
 ).pipe(Layer.provideMerge(AuthService.Default));
 
 const ApiClientLive = Layer.provide(ApiClientService.Default, BaseServices);
-// ApiClientService is baked into DeploymentApiService.Default via `dependencies`,
-// so DeploymentApiLive only needs BaseServices (for AuthService).
+// DeploymentApiService.Default already provides ApiClientService, so
+// DeploymentApiLive only needs BaseServices (for AuthService).
 const DeploymentApiLive = Layer.provide(DeploymentApiService.Default, BaseServices);
 
 const ServicesLive = Layer.mergeAll(BaseServices, ApiClientLive, DeploymentApiLive);
-const AppLive = Layer.mergeAll(ServicesLive, Logger.minimumLogLevel(LogLevel.Warning)).pipe(
-  Layer.provideMerge(NodeContext.layer)
-);
+const AppLive = Layer.mergeAll(ServicesLive, PresenterLive).pipe(Layer.provideMerge(NodeServices.layer));
 ```
 
 ## Startup Time and Error Output
 
 - `src/index.ts` answers `--version` without loading anything else; every other
   command loads `src/main.ts` through a dynamic import (tsup `splitting: true`).
-- Import `@effect/platform-node` through its subpaths (`/NodeContext`,
+- Import `@effect/platform-node` through its subpaths (`/NodeServices`,
   `/NodeRuntime`). The package root also loads the HTTP server, sockets and
   workers, about half a second the CLI never uses.
 - The OIDC discovery document is cached on disk for its HTTP cache lifetime (24
@@ -136,31 +134,43 @@ const AppLive = Layer.mergeAll(ServicesLive, Logger.minimumLogLevel(LogLevel.War
 - Commands print their own one-line errors with a next step (see
   `errorMessage` in `commands/microvms`). `main.ts` prints one line only for a
   failure nobody explained, and the full cause with stack traces only at
-  `--log-level debug`. The default log level is `warning`; use `Effect.logDebug`
-  for progress chatter. `normalizeArgv` accepts `--log-level` anywhere and
-  `--opt=value` everywhere.
+  `--log-level debug`. The default log level is `Warn` (provided as
+  `References.MinimumLogLevel`; the parser's built-in `--log-level` overrides it
+  for the command); use `Effect.logDebug` for progress chatter. The parser reads
+  `--opt=value` and global flags anywhere itself; `normalizeArgv` only hoists
+  `--log-level` so `main.ts` knows the level before the command runs.
+- Parse errors print only the error and a `--help` hint on stderr (the custom
+  `PresenterLive` in `main.ts`), and `--version` prints only the version.
 
 ## Best Practices Enforced in This Package
 
-### 1. Services: Always Use `Effect.Service`
+### 1. Services: Always Use `Context.Service`
 
 ```ts
-// CORRECT — Effect.Service with accessors
-export class MyService extends Effect.Service<MyService>()('MyService', {
-  accessors: true,
-  dependencies: [OtherService.Default],
-  effect: Effect.gen(function* () {
+// CORRECT — Context.Service with a `Default` layer
+export class MyService extends Context.Service<MyService>()('MyService', {
+  make: Effect.gen(function* () {
     const other = yield* OtherService;
     const myMethod = Effect.gen(function* () {
       /* ... */
     });
     return { myMethod };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(Layer.provide([OtherService.Default]));
+}
 
 // WRONG — singleton class instance
 export const myService = new MyService();
 ```
+
+A service without dependencies only defines
+`static readonly Default = Layer.effect(this, this.make)`. Services have no
+static accessors: yield the service (`const my = yield* MyService`) or use
+`MyService.use((my) => my.myMethod)`. In tests, build a stub with
+`Layer.succeed(MyService, MyService.of({ ... }))` instead of casting an object.
+The service's shape type is `MyService['Service']`.
 
 ### 2. Errors: Always Use `Schema.TaggedError`
 
@@ -203,7 +213,7 @@ expected. All entity IDs are defined in `src/domain.ts`.
 
 ```ts
 // CORRECT — validated, typed config
-const ApiBaseUrl = Config.string('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('http://localhost:3000'));
+const ApiBaseUrl = Config.String('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('http://localhost:3000'));
 
 // WRONG — direct env access
 const url = process.env.GIGADRIVE_API_BASE_URL;
@@ -223,15 +233,26 @@ console.log('Creating deployment');
 For user-facing output in command handlers, use `Console.log` / `Console.error`
 from `effect` (these are Effect-aware).
 
-### 6. CLI Commands with `@effect/cli`
+### 6. CLI Commands with `effect/cli`
 
-Commands are defined with `Command.make` from `@effect/cli`:
+Commands are defined with `Command.make` from `effect/cli`, with `Argument.*`
+for positional arguments and `Flag.*` for options:
 
 ```ts
-import { Args, Command, Options } from '@effect/cli';
 import { Console, Effect } from 'effect';
+import { Argument, Command, Flag } from 'effect/cli';
 
-export const myCommand = Command.make('my-command', { verbose }, ({ verbose }) =>
+const name = Argument.String('name').pipe(Argument.withDescription('Name to use'));
+const verbose = Flag.Boolean('verbose').pipe(
+  Flag.withAlias('V'),
+  Flag.withDescription('Print more output'),
+  // A `Flag.Boolean` without a default fails when it is omitted.
+  Flag.withDefault(false)
+);
+const org = Flag.String('org').pipe(Flag.withAlias('o'), Flag.optional); // Option<string>
+const ports = Flag.String('port').pipe(Flag.atLeast(0)); // repeatable: ReadonlyArray<string>
+
+export const myCommand = Command.make('my-command', { name, verbose, org, ports }, ({ name, verbose }) =>
   Effect.gen(function* () {
     const service = yield* MyService;
     yield* service.doSomething;
@@ -243,6 +264,9 @@ export const myCommand = Command.make('my-command', { verbose }, ({ verbose }) =
   )
 );
 ```
+
+Prompts use `Prompt.Select` / `Prompt.Confirm` with `Prompt.run`; a cancelled
+prompt fails with `QuitError`, which commands catch to print "Cancelled.".
 
 Subcommands are composed with `Command.withSubcommands`:
 
@@ -256,15 +280,21 @@ const parentCommand = Command.make('parent', {}, () => Effect.void).pipe(
 
 - Use `Layer.mergeAll` for same-level, independent services
 - Use `Layer.provideMerge` when one layer depends on another
-- Declare `dependencies` in the service definition, not at usage sites
+- Provide a service's own dependencies in its `Default` layer, not at usage sites
 - Compose all layers at the app root in `src/main.ts`
 
 ```ts
-// CORRECT — dependencies declared in service
-export class AuthService extends Effect.Service<AuthService>()('AuthService', {
-  dependencies: [OAuthConfigService.Default, AuthStorageService.Default],
-  // ...
-}) {}
+// CORRECT — dependencies provided by the service's Default layer
+export class AuthService extends Context.Service<AuthService>()('AuthService', {
+  make: Effect.gen(function* () {
+    // ...
+  }),
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(
+    Layer.provide([OAuthConfigService.Default, AuthStorageService.Default])
+  );
+}
 
 // WRONG — providing layers at every call site
 yield * myEffect.pipe(Effect.provide(AuthService.Default));
@@ -312,12 +342,12 @@ const data = Option.getOrThrow(stored);
 | Pattern                               | Replacement                                      |
 | ------------------------------------- | ------------------------------------------------ |
 | `console.log(...)`                    | `Effect.log(...)` or `Console.log(...)`          |
-| `process.env.X`                       | `Config.string('X')`                             |
+| `process.env.X`                       | `Config.String('X')`                             |
 | `throw new Error(...)`                | `Effect.fail(new SpecificError(...))`            |
 | `Effect.runSync(...)` inside services | Keep everything in the Effect pipeline           |
 | `catchAll(() => generic)`             | `catchTag`/`catchTags` for specific handling     |
 | `null`/`undefined` in domain types    | `Option<T>`                                      |
-| Singleton class instances             | `Effect.Service` with layers                     |
+| Singleton class instances             | `Context.Service` with layers                    |
 | `process.exit(1)` in handlers         | `Effect.fail(...)` — let the runtime handle exit |
 
 ## Adding a New Command
@@ -337,16 +367,17 @@ const data = Option.getOrThrow(stored);
 ## Adding a New Service
 
 1. Create `src/services/<name>.ts`
-2. Define the service with `Effect.Service`:
+2. Define the service with `Context.Service`:
    ```ts
-   export class MyService extends Effect.Service<MyService>()('MyService', {
-     accessors: true,
-     dependencies: [/* other services */],
-     effect: Effect.gen(function* () {
+   export class MyService extends Context.Service<MyService>()('MyService', {
+     make: Effect.gen(function* () {
        // ...
        return { method1, method2 };
      }),
-   }) {}
+   }) {
+     static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+     static readonly Default = this.DefaultWithoutDependencies.pipe(Layer.provide([/* other services */]));
+   }
    ```
 3. Add any new error types to `src/errors.ts`
 4. Add any new domain types/schemas to `src/domain.ts`
@@ -372,7 +403,7 @@ const data = Option.getOrThrow(stored);
 | `GIGADRIVE_API_BASE_URL`             | `https://api.gigadrive.network` | Gigadrive Network API base URL (used by `ApiClientService`)                                       |
 | `GIGADRIVE_CACHE_DIR`                | `~/.gigadrive`                  | Where the OIDC discovery document is cached (`oidc-discovery.json`)                               |
 
-All read via `Config.string()` with defaults — never accessed via `process.env`.
+All read via `Config.String()` with defaults — never accessed via `process.env`.
 
 ## Build & Test
 

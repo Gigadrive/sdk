@@ -1,7 +1,6 @@
-import { Command, Options, Prompt } from '@effect/cli';
-import { FileSystem, Path } from '@effect/platform';
 import { formatFileSize } from '@gigadrive/commons';
-import { Console, Duration, Effect, Option, Schedule, Stream } from 'effect';
+import { Console, Duration, Effect, FileSystem, Option, Path, Schedule, Stream } from 'effect';
+import { Command, Flag, Prompt } from 'effect/cli';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DeploymentId, DeploymentLog, DeploymentStatus } from '../../../domain';
@@ -12,22 +11,22 @@ import { DeploymentApiService } from '../../../services/deployment-api';
 import { ProjectConfigService } from '../../../services/project-config';
 import { ProjectLinkService } from '../../../services/project-link';
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Application ID to deploy to (overrides the linked application)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Application ID to deploy to (overrides the linked application)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Organization ID to use when automatically creating an application'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Organization ID to use when automatically creating an application'),
+  Flag.optional
 );
 
-const nameOption = Options.text('name').pipe(
-  Options.withAlias('n'),
-  Options.withDescription('Application name to use when automatically creating an application'),
-  Options.optional
+const nameOption = Flag.String('name').pipe(
+  Flag.withAlias('n'),
+  Flag.withDescription('Application name to use when automatically creating an application'),
+  Flag.optional
 );
 
 interface DeploymentApplicationInput {
@@ -61,7 +60,7 @@ const createAndLinkDeploymentApplication = (input: DeploymentApplicationInput) =
       availableOrganizations.length === 1
         ? availableOrganizations[0]
         : yield* Prompt.run(
-            Prompt.select({
+            Prompt.Select({
               message: 'Select an organization for this application',
               choices: availableOrganizations.map((candidate) => ({
                 title: candidate.name,
@@ -165,7 +164,7 @@ export const deployCommand = Command.make(
       yield* pollDeployment(deploymentId);
     }).pipe(
       Effect.catchTags({
-        QuitException: () => Console.log('Cancelled.'),
+        QuitError: () => Console.log('Cancelled.'),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))
@@ -316,9 +315,9 @@ const pollDeployment = (deploymentId: DeploymentId) =>
           );
         }
       }),
-      Schedule.addDelay(Schedule.forever, () => Duration.seconds(1))
+      Schedule.addDelay(Schedule.forever, () => Effect.succeed(Duration.seconds(1)))
     ).pipe(
-      Effect.catchAll((err) => {
+      Effect.catch((err) => {
         if (err === 'done') return Effect.void;
         return Effect.fail(err);
       })

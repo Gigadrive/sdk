@@ -1,5 +1,4 @@
-import { FileSystem } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem } from 'effect';
 import type { FrameworkDefinition } from '../types';
 
 const isVercelBuildOutputV3 = (content: string): boolean => {
@@ -40,7 +39,7 @@ export const nuxt: FrameworkDefinition = {
       const fs = yield* FileSystem.FileSystem;
       const buildOutputConfig = yield* fs
         .readFileString(`${projectFolder}/.vercel/output/config.json`)
-        .pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+        .pipe(Effect.catch(() => Effect.succeed(undefined)));
 
       if (!buildOutputConfig || !isVercelBuildOutputV3(buildOutputConfig)) {
         return defaults;

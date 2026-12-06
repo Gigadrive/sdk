@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { PackageManager } from './types';
 
 /**
@@ -31,7 +30,7 @@ export const detectPackageManager = Effect.fn('detectPackageManager')(function* 
     for (const file of files) {
       const exists = yield* fs
         .exists(pathService.join(projectFolder, file))
-        .pipe(Effect.catchAll(() => Effect.succeed(false)));
+        .pipe(Effect.catch(() => Effect.succeed(false)));
       if (exists) {
         yield* Effect.logDebug(`Detected package manager: ${pm} (via ${file})`);
         return pm;

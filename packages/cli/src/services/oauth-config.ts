@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Config, Effect, Option, Schema } from 'effect';
+import { Config, Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect';
 import * as os from 'node:os';
 import type { OAuthClientConfig } from '../domain';
 import { OAuthDiscoveryError } from '../errors';
@@ -9,14 +8,14 @@ import { OAuthDiscoveryError } from '../errors';
 // ---------------------------------------------------------------------------
 
 const OAuthEnvConfig = Config.all({
-  issuerUrl: Config.string('GIGADRIVE_NETWORK_OAUTH_ISSUER_URL').pipe(Config.withDefault('https://idp.gigadrive.de')),
+  issuerUrl: Config.String('GIGADRIVE_NETWORK_OAUTH_ISSUER_URL').pipe(Config.withDefault('https://idp.gigadrive.de')),
   // Default is the first-party CLI's public OAuth client (seeded in the Network
   // repo). Override with GIGADRIVE_NETWORK_OAUTH_CLIENT_ID per environment.
-  clientId: Config.string('GIGADRIVE_NETWORK_OAUTH_CLIENT_ID').pipe(
+  clientId: Config.String('GIGADRIVE_NETWORK_OAUTH_CLIENT_ID').pipe(
     Config.withDefault('0195c11c-0000-7000-8000-000000000001')
   ),
   // Where the OIDC discovery document is cached between runs.
-  cacheDir: Config.string('GIGADRIVE_CACHE_DIR').pipe(Config.option),
+  cacheDir: Config.String('GIGADRIVE_CACHE_DIR').pipe(Config.option),
 });
 
 /** How long a discovery document is reused when the IDP sends no cache headers. */
@@ -131,10 +130,8 @@ const DEFAULT_SCOPE = CLI_SCOPES.join(' ');
 // OAuthConfigService
 // ---------------------------------------------------------------------------
 
-export class OAuthConfigService extends Effect.Service<OAuthConfigService>()('OAuthConfigService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class OAuthConfigService extends Context.Service<OAuthConfigService>()('OAuthConfigService', {
+  make: Effect.gen(function* () {
     const envConfig = yield* OAuthEnvConfig;
     let cached: OAuthClientConfig | null = null;
 
@@ -148,7 +145,7 @@ export class OAuthConfigService extends Effect.Service<OAuthConfigService>()('OA
     /** The cached document of this issuer, fresh or stale; none when missing or unreadable. */
     const readCache = fs.readFileString(cacheFile).pipe(
       Effect.flatMap((text) => Effect.try(() => JSON.parse(text) as unknown)),
-      Effect.flatMap(Schema.decodeUnknown(DiscoveryCacheFile)),
+      Effect.flatMap(Schema.decodeUnknownEffect(DiscoveryCacheFile)),
       Effect.map((entry) => (entry.issuer === issuerBase ? Option.some(entry) : Option.none())),
       Effect.orElseSucceed(() => Option.none<typeof DiscoveryCacheFile.Type>())
     );
@@ -177,7 +174,7 @@ export class OAuthConfigService extends Effect.Service<OAuthConfigService>()('OA
     /** Turns a discovery document into the client config, or fails when it lacks an endpoint. */
     const toConfig = (json: unknown) =>
       Effect.gen(function* () {
-        const decoded = yield* Schema.decodeUnknown(OpenIdDiscoveryDocument)(json).pipe(
+        const decoded = yield* Schema.decodeUnknownEffect(OpenIdDiscoveryDocument)(json).pipe(
           Effect.mapError(
             () =>
               new OAuthDiscoveryError({
@@ -266,7 +263,7 @@ export class OAuthConfigService extends Effect.Service<OAuthConfigService>()('OA
       }
 
       const fetched = yield* fetchDocument.pipe(
-        Effect.catchAll((error) =>
+        Effect.catch((error) =>
           Option.match(
             Option.filter(entry, (stale) => stale.mustRevalidate !== true),
             {
@@ -289,4 +286,6 @@ export class OAuthConfigService extends Effect.Service<OAuthConfigService>()('OA
 
     return { getConfig };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

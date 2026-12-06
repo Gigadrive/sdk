@@ -1,6 +1,6 @@
-import { Args, Command, Options, Prompt } from '@effect/cli';
 import type { CustomDomain, CustomDomainTargetInput } from '@gigadrive/sdk';
-import { Clock, Console, Duration, Effect, Either, Option } from 'effect';
+import { Clock, Console, Duration, Effect, Option, Result } from 'effect';
+import { Argument, Command, Flag, Prompt } from 'effect/cli';
 import {
   ConfirmationRequiredError,
   DomainNotFoundError,
@@ -16,69 +16,75 @@ const REDIRECT_STATUS_CODES = ['301', '302', '307', '308'] as const;
 const CONSOLE_URL = 'https://console.gigadrive.de';
 const POLL_INTERVAL = Duration.seconds(5);
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Operate on this application (overrides the linked application)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Operate on this application (overrides the linked application)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Operate on this organization (defaults to the linked project’s organization)'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Operate on this organization (defaults to the linked project’s organization)'),
+  Flag.optional
 );
 
-const jsonOption = Options.boolean('json').pipe(
-  Options.withDescription('Print only the result as JSON on stdout; progress goes to stderr')
+const jsonOption = Flag.Boolean('json').pipe(
+  Flag.withDescription('Print only the result as JSON on stdout; progress goes to stderr'),
+  Flag.withDefault(false)
 );
 
-const waitOption = Options.boolean('wait').pipe(
-  Options.withAlias('w'),
-  Options.withDescription('Wait until the domain serves traffic, printing each state change')
+const waitOption = Flag.Boolean('wait').pipe(
+  Flag.withAlias('w'),
+  Flag.withDescription('Wait until the domain serves traffic, printing each state change'),
+  Flag.withDefault(false)
 );
 
-const timeoutOption = Options.integer('timeout').pipe(
-  Options.withDescription('Minutes to wait with --wait, at least 1 (default: 10)'),
-  Options.withDefault(10)
+const timeoutOption = Flag.Int('timeout').pipe(
+  Flag.withDescription('Minutes to wait with --wait, at least 1 (default: 10)'),
+  Flag.withDefault(10)
 );
 
-const branchOption = Options.text('branch').pipe(
-  Options.withDescription('Serve the latest deployment of this branch ID instead of production'),
-  Options.optional
+const branchOption = Flag.String('branch').pipe(
+  Flag.withDescription('Serve the latest deployment of this branch ID instead of production'),
+  Flag.optional
 );
 
-const productionOption = Options.boolean('production').pipe(
-  Options.withDescription('Serve the production deployment (the default for new domains)')
+const productionOption = Flag.Boolean('production').pipe(
+  Flag.withDescription('Serve the production deployment (the default for new domains)'),
+  Flag.withDefault(false)
 );
 
-const redirectToOption = Options.text('redirect-to').pipe(
-  Options.withDescription('Redirect every request to this hostname instead of serving the application'),
-  Options.optional
+const redirectToOption = Flag.String('redirect-to').pipe(
+  Flag.withDescription('Redirect every request to this hostname instead of serving the application'),
+  Flag.optional
 );
 
-const statusOption = Options.choice('status', REDIRECT_STATUS_CODES).pipe(
-  Options.withDescription('Redirect status code with --redirect-to (default: 308)'),
-  Options.optional
+const statusOption = Flag.Literals('status', REDIRECT_STATUS_CODES).pipe(
+  Flag.withDescription('Redirect status code with --redirect-to (default: 308)'),
+  Flag.optional
 );
 
-const dropPathOption = Options.boolean('drop-path').pipe(
-  Options.withDescription('With --redirect-to, redirect to the root instead of keeping the path and query')
+const dropPathOption = Flag.Boolean('drop-path').pipe(
+  Flag.withDescription('With --redirect-to, redirect to the root instead of keeping the path and query'),
+  Flag.withDefault(false)
 );
 
-const primaryOption = Options.boolean('primary').pipe(
-  Options.withDescription('Make this domain the application’s primary URL')
+const primaryOption = Flag.Boolean('primary').pipe(
+  Flag.withDescription('Make this domain the application’s primary URL'),
+  Flag.withDefault(false)
 );
 
-const yesOption = Options.boolean('yes').pipe(
-  Options.withAlias('y'),
-  Options.withDescription('Skip the confirmation prompt (required when not running in a terminal)')
+const yesOption = Flag.Boolean('yes').pipe(
+  Flag.withAlias('y'),
+  Flag.withDescription('Skip the confirmation prompt (required when not running in a terminal)'),
+  Flag.withDefault(false)
 );
 
-const hostnameArg = Args.text({ name: 'hostname' }).pipe(
-  Args.withDescription('Hostname to attach, e.g. shop.example.com or example.com')
+const hostnameArg = Argument.String('hostname').pipe(
+  Argument.withDescription('Hostname to attach, e.g. shop.example.com or example.com')
 );
 
-const domainArg = Args.text({ name: 'hostname-or-id' }).pipe(Args.withDescription('Domain hostname or ID'));
+const domainArg = Argument.String('hostname-or-id').pipe(Argument.withDescription('Domain hostname or ID'));
 
 /** Target flags shared by `add` and `update`. */
 export interface TargetFlags {
@@ -145,7 +151,7 @@ const confirm = (message: string, yes: boolean) =>
         message: 'Not running in a terminal, so there is no way to confirm. Pass --yes to proceed.',
       });
     }
-    return yield* Prompt.run(Prompt.confirm({ message, initial: false }));
+    return yield* Prompt.run(Prompt.Confirm({ message, initial: false }));
   });
 
 const resolveApplication = (app: Option.Option<string>) =>
@@ -166,7 +172,7 @@ const resolveOrganization = (org: Option.Option<string>) =>
       Effect.gen(function* () {
         const projectLink = yield* ProjectLinkService;
         const link = yield* projectLink.load(process.cwd());
-        const organizationId = Option.flatMap(link, (value) => Option.fromNullable(value.organizationId));
+        const organizationId = Option.flatMap(link, (value) => Option.fromNullishOr(value.organizationId));
         if (Option.isNone(organizationId)) {
           return yield* new OrganizationRequiredError({
             message: 'Pass --org, or run the command in a linked project.',
@@ -243,18 +249,18 @@ export const waitUntilServing = (applicationId: string, initial: CustomDomain, t
         );
       }
       yield* Effect.sleep(Duration.min(POLL_INTERVAL, Duration.millis(remaining)));
-      const polled = yield* Effect.either(
+      const polled = yield* Effect.result(
         apiClient.request((client) => client.applications.domains.get(applicationId, domain.id))
       );
-      if (Either.isLeft(polled)) {
+      if (Result.isFailure(polled)) {
         // A blip (rate limit, 5xx, network) should not end a ten-minute wait; the loop retries until the deadline.
-        if (isTransient(polled.left)) continue;
-        return yield* polled.left;
+        if (isTransient(polled.failure)) continue;
+        return yield* polled.failure;
       }
-      if (polled.right.state !== domain.state) {
-        yield* progress(`  ${DOMAIN_STATE_LABELS[polled.right.state]}`);
+      if (polled.success.state !== domain.state) {
+        yield* progress(`  ${DOMAIN_STATE_LABELS[polled.success.state]}`);
       }
-      domain = polled.right;
+      domain = polled.success;
     }
 
     if (domain.state !== 'active' && domain.state !== 'degraded') {
@@ -414,7 +420,7 @@ const updateCommand = Command.make(
 const claimCommand = Command.make(
   'claim',
   {
-    hostname: hostnameArg.pipe(Args.withDescription('Hostname another organization attached')),
+    hostname: hostnameArg.pipe(Argument.withDescription('Hostname another organization attached')),
     app: appOption,
     json: jsonOption,
   },
@@ -482,7 +488,7 @@ const removeCommand = Command.make(
       yield* removeDomain(applicationId, hostnameOrId, yes);
     }).pipe(
       // Ctrl+C at the confirmation is a deliberate cancel, not a failure.
-      Effect.catchTag('QuitException', () => Console.log('Cancelled.')),
+      Effect.catchTag('QuitError', () => Console.log('Cancelled.')),
       reportErrors('remove the domain')
     )
 );
@@ -518,7 +524,7 @@ const ownersListCommand = Command.make('list', { org: orgOption, json: jsonOptio
 const ownersAddCommand = Command.make(
   'add',
   {
-    name: Args.text({ name: 'domain' }).pipe(Args.withDescription('Domain to verify, e.g. example.com')),
+    name: Argument.String('domain').pipe(Argument.withDescription('Domain to verify, e.g. example.com')),
     org: orgOption,
     json: jsonOption,
   },
@@ -540,7 +546,7 @@ const ownersAddCommand = Command.make(
 
 const ownersVerifyCommand = Command.make(
   'verify',
-  { name: Args.text({ name: 'domain' }).pipe(Args.withDescription('Domain to verify')), org: orgOption },
+  { name: Argument.String('domain').pipe(Argument.withDescription('Domain to verify')), org: orgOption },
   ({ name, org }) =>
     Effect.gen(function* () {
       const apiClient = yield* ApiClientService;
@@ -561,7 +567,7 @@ const ownersVerifyCommand = Command.make(
 const ownersRemoveCommand = Command.make(
   'rm',
   {
-    name: Args.text({ name: 'domain' }).pipe(Args.withDescription('Domain to remove')),
+    name: Argument.String('domain').pipe(Argument.withDescription('Domain to remove')),
     org: orgOption,
     yes: yesOption,
   },
@@ -578,7 +584,7 @@ const ownersRemoveCommand = Command.make(
       yield* apiClient.request((client) => client.organizations.domains.remove(organizationId, claim.id));
       yield* Console.log(`Removed ${claim.unicodeName}.`);
     }).pipe(
-      Effect.catchTag('QuitException', () => Console.log('Cancelled.')),
+      Effect.catchTag('QuitError', () => Console.log('Cancelled.')),
       reportErrors('remove the domain')
     )
 );

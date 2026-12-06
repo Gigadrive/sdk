@@ -1,10 +1,10 @@
-import { Command, ValidationError } from '@effect/cli';
 // Subpaths, not the package root: the root also loads the HTTP server, sockets
 // and workers, about half a second of startup the CLI never uses.
-import * as NodeContext from '@effect/platform-node/NodeContext';
 import * as NodeRuntime from '@effect/platform-node/NodeRuntime';
+import * as NodeServices from '@effect/platform-node/NodeServices';
 import { NetworkConfigLive } from '@gigadrive/network-config';
-import { Cause, Console, Effect, Layer, LogLevel, Logger } from 'effect';
+import { Cause, Console, Effect, Layer, References } from 'effect';
+import { CliError, CliOutput, Command } from 'effect/cli';
 import pkg from '../package.json';
 import { aiCommand } from './commands/ai';
 import { appsCommand } from './commands/apps';
@@ -65,9 +65,30 @@ const gigadrive = Command.make('gigadrive', {}, () => Effect.void).pipe(
 // CLI application
 // ---------------------------------------------------------------------------
 
-const cli = Command.run(gigadrive, {
-  name: 'Gigadrive CLI',
-  version: pkg.version,
+const cli = Command.runWith(gigadrive, { version: pkg.version });
+
+/**
+ * Presents help as the parser renders it, with two exceptions that keep the
+ * CLI's output stable for scripts: `--version` prints only the version, and a
+ * mistyped command prints what was wrong and where to find the usage, on
+ * stderr, instead of the full help on stdout.
+ */
+const PresenterLive = CliOutput.layerPresenter({
+  present: (event) => {
+    switch (event._tag) {
+      case 'Version':
+        return Console.log(event.version);
+      case 'InvalidInvocation':
+        return Console.error(
+          [
+            ...event.errors.map((error) => error.message),
+            `Run "${event.commandPath.join(' ')} --help" for usage.`,
+          ].join('\n')
+        );
+      case 'Help':
+        return CliOutput.defaultPresenter.present(event);
+    }
+  },
 });
 
 // ---------------------------------------------------------------------------
@@ -88,16 +109,13 @@ const BaseServices = Layer.mergeAll(
 
 const ApiClientLive = Layer.provide(ApiClientService.Default, BaseServices);
 const DeploymentApiLive = Layer.provide(DeploymentApiService.Default, BaseServices);
-// LocalCredentialsService bakes in ApiClientService + DevCredentialsStore via its
-// `dependencies`, so it only needs BaseServices (for the transitive AuthService).
+// LocalCredentialsService.Default already provides ApiClientService +
+// DevCredentialsStore, so it only needs BaseServices (for the transitive AuthService).
 const LocalCredentialsLive = Layer.provide(LocalCredentialsService.Default, BaseServices);
 
 const ServicesLive = Layer.mergeAll(BaseServices, ApiClientLive, DeploymentApiLive, LocalCredentialsLive);
 
-// Warnings and errors only by default; `--log-level info|debug` shows more.
-const AppLive = Layer.mergeAll(ServicesLive, Logger.minimumLogLevel(LogLevel.Warning)).pipe(
-  Layer.provideMerge(NodeContext.layer)
-);
+const AppLive = Layer.mergeAll(ServicesLive, PresenterLive).pipe(Layer.provideMerge(NodeServices.layer));
 
 // ---------------------------------------------------------------------------
 // Run
@@ -112,13 +130,15 @@ const debug = isDebugLogLevel(logLevel);
  * line for a failure nobody explained.
  */
 let printedError = false;
-const trackingConsole = Effect.map(Effect.console, (console) => ({
-  ...console,
-  error: (...args: ReadonlyArray<unknown>) => {
-    printedError = true;
-    return console.error(...args);
-  },
-}));
+const trackingConsole = Console.consoleWith((console) =>
+  Effect.succeed<Console.Console>({
+    ...console,
+    error: (...args: ReadonlyArray<unknown>) => {
+      printedError = true;
+      console.error(...args);
+    },
+  })
+);
 
 /**
  * Prints a failure in one line, with the full cause (and stack traces) only
@@ -127,10 +147,10 @@ const trackingConsole = Effect.map(Effect.console, (console) => ({
  */
 const reportFailure = (cause: Cause.Cause<unknown>) =>
   Effect.gen(function* () {
-    if (Cause.isInterruptedOnly(cause)) return;
-    const failure = Cause.failureOption(cause);
-    if (failure._tag === 'Some' && ValidationError.isValidationError(failure.value)) return;
-    if (debug) return yield* Console.error(Cause.pretty(cause, { renderErrorCause: true }));
+    if (Cause.hasInterruptsOnly(cause)) return;
+    const failure = Cause.findErrorOption(cause);
+    if (failure._tag === 'Some' && CliError.isCliError(failure.value)) return;
+    if (debug) return yield* Console.error(Cause.pretty(cause));
     if (failure._tag === 'Some' && printedError) return;
     const error = failure._tag === 'Some' ? failure.value : Cause.squash(cause);
     const message =
@@ -142,7 +162,12 @@ const reportFailure = (cause: Cause.Cause<unknown>) =>
   });
 
 const program = Effect.flatMap(trackingConsole, (console) =>
-  cli(argv).pipe(Effect.tapErrorCause(reportFailure), Effect.withConsole(console))
+  cli(argv.slice(2)).pipe(
+    Effect.tapCause(reportFailure),
+    // Warnings and errors only by default; `--log-level info|debug` shows more.
+    Effect.provideService(References.MinimumLogLevel, 'Warn'),
+    Effect.provideService(Console.Console, console)
+  )
 );
 
 NodeRuntime.runMain(Effect.provide(program, AppLive), { disableErrorReporting: true });

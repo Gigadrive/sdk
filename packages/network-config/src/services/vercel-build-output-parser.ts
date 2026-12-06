@@ -1,7 +1,6 @@
-import { Path } from '@effect/platform';
 import { getFilesForPattern } from '@gigadrive/build-utils';
 import { deepMerge } from '@gigadrive/commons';
-import { Effect } from 'effect';
+import { Context, Effect, Layer, Path } from 'effect';
 import { type Config, type ServerlessFunctionConfig } from '../build-output-v3';
 import { determineRepoRoot } from '../build-output-v3/determine-repo-root';
 import { getDefaultPathMap } from '../build-output-v3/get-default-path-map';
@@ -22,8 +21,8 @@ const CONFIG_PATH = '.vercel/output/config.json';
 const FUNCTIONS_FOLDER = '.vercel/output/functions';
 const FUNCTION_CONFIGS_PATTERN = `${FUNCTIONS_FOLDER}/**/*.func/.vc-config.json`;
 
-export class VercelBuildOutputParser extends Effect.Service<VercelBuildOutputParser>()('VercelBuildOutputParser', {
-  effect: Effect.gen(function* () {
+export class VercelBuildOutputParser extends Context.Service<VercelBuildOutputParser>()('VercelBuildOutputParser', {
+  make: Effect.gen(function* () {
     const rawConfigReader = yield* RawConfigReader;
     const pathService = yield* Path.Path;
 
@@ -192,7 +191,9 @@ export class VercelBuildOutputParser extends Effect.Service<VercelBuildOutputPar
 
     return { parse };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}
 
 const loadAssetOverrides = (config: Config, parseResult: NormalizedConfig): Partial<NormalizedConfig> => {
   return {

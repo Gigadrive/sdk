@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Layer, Logger, LogLevel } from 'effect';
+import { ConfigProvider, Effect, Layer, References } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NotAuthenticatedError } from '../errors';
 import { ApiClientService } from './api-client';
@@ -6,25 +6,27 @@ import { AuthService } from './auth';
 
 const BASE_URL = 'https://api.example.com';
 
-type AuthOverrides = { getAccessToken?: AuthService['getAccessToken'] };
+type AuthOverrides = { getAccessToken?: AuthService['Service']['getAccessToken'] };
 
 const makeTestLayer = (auth: AuthOverrides = {}, credentials: Record<string, string> = {}) => {
-  const configLayer = Layer.setConfigProvider(
-    ConfigProvider.fromMap(new Map([['GIGADRIVE_API_BASE_URL', BASE_URL], ...Object.entries(credentials)]))
+  const configLayer = ConfigProvider.layer(
+    ConfigProvider.fromEnvRecord({ GIGADRIVE_API_BASE_URL: BASE_URL, ...credentials })
   );
 
-  const mockAuthService = Layer.succeed(AuthService, {
-    login: Effect.succeed(true as const),
-    logout: Effect.void,
-    getAccessToken: auth.getAccessToken ?? Effect.succeed('test-auth-token'),
-    getUserInfo: Effect.succeed({}),
-    refreshAccessToken: Effect.succeed(true as const),
-    inferUserName: () => 'test-user',
-    _tag: 'AuthService',
-  } as unknown as AuthService);
+  const mockAuthService = Layer.succeed(
+    AuthService,
+    AuthService.of({
+      login: Effect.succeed(true as const),
+      logout: Effect.void,
+      getAccessToken: auth.getAccessToken ?? Effect.succeed('test-auth-token'),
+      getUserInfo: Effect.succeed({}),
+      refreshAccessToken: Effect.succeed(true as const),
+      inferUserName: () => 'test-user',
+    })
+  );
 
   return Layer.provide(ApiClientService.Default, Layer.mergeAll(configLayer, mockAuthService)).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
 };
 

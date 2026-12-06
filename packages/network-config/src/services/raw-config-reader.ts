@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Context, Effect, FileSystem, Layer, Path } from 'effect';
 import { parse as parseYaml } from 'yaml';
 import { ConfigFileEmptyError, ConfigFileNotFoundError, ConfigFileParseError, ConfigVersionError } from '../errors';
 import { ConfigModuleLoader } from './config-module-loader';
@@ -21,9 +20,8 @@ export const ALLOWED_CONFIG_NAMES = [
 
 const MODULE_EXTENSIONS = ['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs'];
 
-export class RawConfigReader extends Effect.Service<RawConfigReader>()('RawConfigReader', {
-  dependencies: [ConfigModuleLoader.Default],
-  effect: Effect.gen(function* () {
+export class RawConfigReader extends Context.Service<RawConfigReader>()('RawConfigReader', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
     const moduleLoader = yield* ConfigModuleLoader;
@@ -37,7 +35,7 @@ export class RawConfigReader extends Effect.Service<RawConfigReader>()('RawConfi
     const findConfig = Effect.fn('RawConfigReader.findConfig')(function* (projectFolder: string) {
       for (const name of ALLOWED_CONFIG_NAMES) {
         const filePath = pathService.join(projectFolder, name);
-        const exists = yield* fs.exists(filePath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+        const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
         if (exists) {
           return filePath;
         }
@@ -59,7 +57,7 @@ export class RawConfigReader extends Effect.Service<RawConfigReader>()('RawConfi
       filePath: string,
       options?: { disableVersionCheck?: boolean }
     ) {
-      const exists = yield* fs.exists(filePath).pipe(Effect.catchAll(() => Effect.succeed(false)));
+      const exists = yield* fs.exists(filePath).pipe(Effect.catch(() => Effect.succeed(false)));
       if (!exists) {
         return yield* Effect.fail(
           new ConfigFileNotFoundError({ message: `Config file not found at ${filePath}`, filePath })
@@ -134,4 +132,7 @@ export class RawConfigReader extends Effect.Service<RawConfigReader>()('RawConfi
 
     return { findConfig, readRawConfig, readConfigFile };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(Layer.provide([ConfigModuleLoader.Default]));
+}

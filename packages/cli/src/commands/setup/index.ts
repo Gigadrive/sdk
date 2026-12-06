@@ -1,41 +1,43 @@
-import { Args, Command, Options, Prompt } from '@effect/cli';
 import { Console, Effect, Option } from 'effect';
+import { Argument, Command, Flag, Prompt } from 'effect/cli';
 import { ApplicationNotFoundError, NoApplicationsFoundError } from '../../errors';
 import { ApiClientService } from '../../services/api-client';
 import { EnvFileService } from '../../services/env-file';
 import { LocalCredentialsService } from '../../services/local-credentials';
 import { ProjectLinkService } from '../../services/project-link';
 
-const fileArg = Args.text({ name: 'file' }).pipe(
-  Args.withDescription('Output file to write (default: .env.local)'),
-  Args.optional
+const fileArg = Argument.String('file').pipe(
+  Argument.withDescription('Output file to write (default: .env.local)'),
+  Argument.optional
 );
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Application ID to set up (skips the interactive picker)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Application ID to set up (skips the interactive picker)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Only list applications belonging to this organization ID when picking'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Only list applications belonging to this organization ID when picking'),
+  Flag.optional
 );
 
-const environmentOption = Options.text('environment').pipe(
-  Options.withAlias('e'),
-  Options.withDescription('Environment slug to resolve overrides for (e.g. preview)'),
-  Options.optional
+const environmentOption = Flag.String('environment').pipe(
+  Flag.withAlias('e'),
+  Flag.withDescription('Environment slug to resolve overrides for (e.g. preview)'),
+  Flag.optional
 );
 
-const yesOption = Options.boolean('yes').pipe(
-  Options.withAlias('y'),
-  Options.withDescription('Overwrite an existing file without confirmation')
+const yesOption = Flag.Boolean('yes').pipe(
+  Flag.withAlias('y'),
+  Flag.withDescription('Overwrite an existing file without confirmation'),
+  Flag.withDefault(false)
 );
 
-const rotateOption = Options.boolean('rotate').pipe(
-  Options.withDescription('Force a fresh API key, revoking the previous one')
+const rotateOption = Flag.Boolean('rotate').pipe(
+  Flag.withDescription('Force a fresh API key, revoking the previous one'),
+  Flag.withDefault(false)
 );
 
 /**
@@ -100,7 +102,7 @@ export const setupCommand = Command.make(
           chosen = apps[0];
         } else {
           chosen = yield* Prompt.run(
-            Prompt.select({
+            Prompt.Select({
               message: 'Select an application to set up',
               choices: apps.map((a) => ({ title: `${a.name} (${a.organization.name})`, value: a })),
             })
@@ -124,7 +126,7 @@ export const setupCommand = Command.make(
       const existing = yield* envFile.read(target);
       if (Option.isSome(existing) && !yes) {
         const overwrite = yield* Prompt.run(
-          Prompt.confirm({ message: `${target} already exists. Overwrite?`, initial: false })
+          Prompt.Confirm({ message: `${target} already exists. Overwrite?`, initial: false })
         );
         if (!overwrite) {
           return yield* Console.log('Cancelled.');
@@ -158,7 +160,7 @@ export const setupCommand = Command.make(
     }).pipe(
       Effect.catchTags({
         // Ctrl+C during a prompt is a deliberate cancel — exit 0.
-        QuitException: () => Console.log('Cancelled.'),
+        QuitError: () => Console.log('Cancelled.'),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))
