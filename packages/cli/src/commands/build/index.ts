@@ -1,7 +1,6 @@
-import { Command } from '@effect/cli';
-import { FileSystem, Path } from '@effect/platform';
 import { exec } from '@gigadrive/build-utils';
-import { Console, Effect } from 'effect';
+import { Console, Effect, FileSystem, Path } from 'effect';
+import { Command } from 'effect/cli';
 import { BuildScriptNotFoundError, ExecError, PackageJsonNotFoundError, PackageJsonParseError } from '../../errors';
 import { PackageManagerService } from '../../services/package-manager';
 

@@ -1,5 +1,5 @@
-import { Command } from '@effect/cli';
 import { Console, Effect } from 'effect';
+import { Command } from 'effect/cli';
 import { AuthService } from '../../services/auth';
 
 /** `gigadrive logout` — clear stored credentials (`~/.gigadrive/auth.json`). */

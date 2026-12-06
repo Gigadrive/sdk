@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option } from 'effect';
+import { Effect, FileSystem, Option, Path } from 'effect';
 import { posix } from 'node:path';
 import { parse as parseYaml, YAMLError } from 'yaml';
 import { ContainerConfigError } from './errors';

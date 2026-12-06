@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import type { DeploymentId, UploadId } from '../domain';
 import {
   DeploymentAuthError,
@@ -21,11 +21,8 @@ import { ApiClientService } from './api-client';
 // command's error handling and spans are unchanged.
 // ---------------------------------------------------------------------------
 
-export class DeploymentApiService extends Effect.Service<DeploymentApiService>()('DeploymentApiService', {
-  accessors: true,
-  dependencies: [ApiClientService.Default],
-
-  effect: Effect.gen(function* () {
+export class DeploymentApiService extends Context.Service<DeploymentApiService>()('DeploymentApiService', {
+  make: Effect.gen(function* () {
     const apiClient = yield* ApiClientService;
 
     const getClient = apiClient.getClient.pipe(
@@ -180,4 +177,7 @@ export class DeploymentApiService extends Effect.Service<DeploymentApiService>()
       getHostnames,
     };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(Layer.provide([ApiClientService.Default]));
+}

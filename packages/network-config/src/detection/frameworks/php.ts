@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { FrameworkDefaultConfig, FrameworkDefinition } from '../types';
 import { phpFrontControllerDefaults } from './php-front-controller';
 
@@ -20,7 +19,7 @@ const refinePhpDocumentRoot = (defaults: FrameworkDefaultConfig, projectFolder: 
     const pathService = yield* Path.Path;
     for (const documentRoot of DOCUMENT_ROOTS) {
       const frontController = pathService.join(projectFolder, documentRoot, 'index.php');
-      if (yield* fs.exists(frontController).pipe(Effect.catchAll(() => Effect.succeed(false)))) {
+      if (yield* fs.exists(frontController).pipe(Effect.catch(() => Effect.succeed(false)))) {
         return phpFrontControllerDefaults({ documentRoot, excludeFiles: COMPOSER_FILES });
       }
     }

@@ -1,7 +1,6 @@
-import { FileSystem, Path } from '@effect/platform';
 import { getFilesForPattern } from '@gigadrive/build-utils';
 import archiver from 'archiver';
-import { Effect } from 'effect';
+import { Context, Effect, FileSystem, Layer, Path } from 'effect';
 import ignore, { type Ignore } from 'ignore';
 import * as nodeFs from 'node:fs';
 import * as nodeFsPromises from 'node:fs/promises';
@@ -49,7 +48,7 @@ const DOCKER_BUILD_IGNORE_FILE = '.dockerignore';
 const readIgnoreFile = (fs: FileSystem.FileSystem, ignorePath: string): Effect.Effect<string[]> =>
   fs.readFileString(ignorePath, 'utf8').pipe(
     Effect.map((content) => content.split('\n').filter((line: string) => line.trim() !== '')),
-    Effect.catchAll(() => Effect.succeed([] as string[]))
+    Effect.catch(() => Effect.succeed([] as string[]))
   );
 
 const collectIgnorePatterns = (
@@ -94,7 +93,7 @@ const collectIgnorePatterns = (
         yield* collectIgnorePatterns(fs, pathService, fullPath, baseDir, ignoreRules, ignoreFileNames);
       }
     }
-  }).pipe(Effect.catchAll(() => Effect.void));
+  }).pipe(Effect.catch(() => Effect.void));
 
 const initializeIgnoreRules = (
   fs: FileSystem.FileSystem,
@@ -164,7 +163,7 @@ const getFilesToInclude = (
             }
           }
         }
-      }).pipe(Effect.catchAll(() => Effect.void));
+      }).pipe(Effect.catch(() => Effect.void));
 
     yield* walkDir(dir);
     return filesToInclude;
@@ -174,10 +173,8 @@ const getFilesToInclude = (
 // ArchiveService
 // ---------------------------------------------------------------------------
 
-export class ArchiveService extends Effect.Service<ArchiveService>()('ArchiveService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class ArchiveService extends Context.Service<ArchiveService>()('ArchiveService', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -229,7 +226,7 @@ export class ArchiveService extends Effect.Service<ArchiveService>()('ArchiveSer
           });
 
       // Remove existing archive if present
-      const archiveExists = yield* fs.exists(outputFile).pipe(Effect.catchAll(() => Effect.succeed(false)));
+      const archiveExists = yield* fs.exists(outputFile).pipe(Effect.catch(() => Effect.succeed(false)));
       if (archiveExists) {
         yield* fs.remove(outputFile).pipe(
           Effect.mapError(
@@ -282,4 +279,6 @@ export class ArchiveService extends Effect.Service<ArchiveService>()('ArchiveSer
 
     return { createZipArchive };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

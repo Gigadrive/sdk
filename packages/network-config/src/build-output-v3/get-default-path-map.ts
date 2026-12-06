@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 
 /**
  * Creates a mapping of absolute file paths to their relative paths
@@ -16,7 +15,7 @@ export const getDefaultPathMap = Effect.fn('getDefaultPathMap')(function* (direc
   const pathService = yield* Path.Path;
   const result: Record<string, string> = {};
 
-  const exists = yield* fs.exists(directory).pipe(Effect.catchAll(() => Effect.succeed(false)));
+  const exists = yield* fs.exists(directory).pipe(Effect.catch(() => Effect.succeed(false)));
   if (!exists) {
     return result;
   }
@@ -29,13 +28,13 @@ export const getDefaultPathMap = Effect.fn('getDefaultPathMap')(function* (direc
     Effect.gen(function* () {
       if (depth > MAX_DEPTH) return;
 
-      const entries = yield* fs.readDirectory(currentPath).pipe(Effect.catchAll(() => Effect.succeed([] as string[])));
+      const entries = yield* fs.readDirectory(currentPath).pipe(Effect.catch(() => Effect.succeed([] as string[])));
 
       for (const name of entries) {
         const fullPath = pathService.join(currentPath, name);
         const relativePath = basePath ? pathService.join(basePath, name) : name;
 
-        const stat = yield* fs.stat(fullPath).pipe(Effect.catchAll(() => Effect.succeed(null)));
+        const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)));
         if (!stat) continue;
 
         if (stat.type === 'Directory') {

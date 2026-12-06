@@ -1,4 +1,4 @@
-import { ConfigProvider, Effect, Layer, Logger, LogLevel } from 'effect';
+import { ConfigProvider, Effect, Layer, References } from 'effect';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeploymentId, UploadId } from '../domain';
 import { AuthService } from './auth';
@@ -11,21 +11,23 @@ import { DeploymentApiService } from './deployment-api';
 const BASE_URL = 'https://api.example.com';
 
 const makeTestLayer = () => {
-  const configLayer = Layer.setConfigProvider(ConfigProvider.fromMap(new Map([['GIGADRIVE_API_BASE_URL', BASE_URL]])));
+  const configLayer = ConfigProvider.layer(ConfigProvider.fromEnvRecord({ GIGADRIVE_API_BASE_URL: BASE_URL }));
 
   // Provide a mock AuthService that returns a static test token
-  const mockAuthService = Layer.succeed(AuthService, {
-    login: Effect.succeed(true as const),
-    logout: Effect.void,
-    getAccessToken: Effect.succeed('test-auth-token'),
-    getUserInfo: Effect.succeed({}),
-    refreshAccessToken: Effect.succeed(true as const),
-    inferUserName: () => 'test-user',
-    _tag: 'AuthService',
-  });
+  const mockAuthService = Layer.succeed(
+    AuthService,
+    AuthService.of({
+      login: Effect.succeed(true as const),
+      logout: Effect.void,
+      getAccessToken: Effect.succeed('test-auth-token'),
+      getUserInfo: Effect.succeed({}),
+      refreshAccessToken: Effect.succeed(true as const),
+      inferUserName: () => 'test-user',
+    })
+  );
 
   return Layer.provide(DeploymentApiService.Default, Layer.mergeAll(configLayer, mockAuthService)).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
 };
 
@@ -78,7 +80,12 @@ describe('DeploymentApiService', () => {
       );
 
       const testLayer = makeTestLayer();
-      const result = await Effect.runPromise(Effect.provide(DeploymentApiService.createDeployment('app-1'), testLayer));
+      const result = await Effect.runPromise(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.createDeployment('app-1')),
+          testLayer
+        )
+      );
 
       expect(result).toBe('new-dep-id');
 
@@ -96,7 +103,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.createDeployment('app-1'), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.createDeployment('app-1')),
+          testLayer
+        ).pipe(
           Effect.catchTag('DeploymentCreateError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )
@@ -111,7 +121,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.createDeployment('app-1'), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.createDeployment('app-1')),
+          testLayer
+        ).pipe(
           Effect.catchTag('DeploymentCreateError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )
@@ -135,7 +148,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.startMultipartUpload(depId), testLayer)
+        Effect.provide(
+          DeploymentApiService.use((s) => s.startMultipartUpload(depId)),
+          testLayer
+        )
       );
 
       expect(result).toBe('new-upload-id');
@@ -152,7 +168,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.startMultipartUpload(depId), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.startMultipartUpload(depId)),
+          testLayer
+        ).pipe(
           Effect.catchTag('UploadStartError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )
@@ -175,7 +194,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getPresignedUrl(depId, uploadId, 1), testLayer)
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getPresignedUrl(depId, uploadId, 1)),
+          testLayer
+        )
       );
 
       expect(result).toBe('https://s3.example.com/presigned');
@@ -193,7 +215,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getPresignedUrl(depId, uploadId, 3), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getPresignedUrl(depId, uploadId, 3)),
+          testLayer
+        ).pipe(
           Effect.catchTag('PresignedUrlError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, partNumber: err.partNumber })
           )
@@ -215,7 +240,10 @@ describe('DeploymentApiService', () => {
       const testLayer = makeTestLayer();
       const data = Buffer.from('test data');
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.uploadPart('https://s3.example.com/part', data, 1), testLayer)
+        Effect.provide(
+          DeploymentApiService.use((s) => s.uploadPart('https://s3.example.com/part', data, 1)),
+          testLayer
+        )
       );
 
       expect(result).toEqual({ partNumber: 1, etag: '"abc123"' });
@@ -234,7 +262,7 @@ describe('DeploymentApiService', () => {
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
         Effect.provide(
-          DeploymentApiService.uploadPart('https://s3.example.com/part', Buffer.from('data'), 2),
+          DeploymentApiService.use((s) => s.uploadPart('https://s3.example.com/part', Buffer.from('data'), 2)),
           testLayer
         ).pipe(
           Effect.catchTag('UploadPartError', (err) =>
@@ -252,7 +280,7 @@ describe('DeploymentApiService', () => {
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
         Effect.provide(
-          DeploymentApiService.uploadPart('https://s3.example.com/part', Buffer.from('data'), 1),
+          DeploymentApiService.use((s) => s.uploadPart('https://s3.example.com/part', Buffer.from('data'), 1)),
           testLayer
         ).pipe(
           Effect.catchTag('UploadPartError', (err) => Effect.succeed({ _tag: 'caught' as const, message: err.message }))
@@ -278,7 +306,12 @@ describe('DeploymentApiService', () => {
       ];
 
       const testLayer = makeTestLayer();
-      await Effect.runPromise(Effect.provide(DeploymentApiService.completeUpload(depId, uploadId, parts), testLayer));
+      await Effect.runPromise(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.completeUpload(depId, uploadId, parts)),
+          testLayer
+        )
+      );
 
       const call = lastFetchCall();
       expect(call.url).toBe(`${BASE_URL}/deployments/${depId}/upload/complete`);
@@ -293,7 +326,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.completeUpload(depId, uploadId, []), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.completeUpload(depId, uploadId, [])),
+          testLayer
+        ).pipe(
           Effect.catchTag('UploadCompleteError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )
@@ -325,7 +361,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getDeploymentStatus(depId), testLayer)
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getDeploymentStatus(depId)),
+          testLayer
+        )
       );
 
       expect(result).toBe('ACTIVE');
@@ -342,7 +381,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getDeploymentStatus(depId), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getDeploymentStatus(depId)),
+          testLayer
+        ).pipe(
           Effect.catchTag('DeploymentStatusError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )
@@ -370,7 +412,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getLogs(depId, { offset: 0, limit: 10 }), testLayer)
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getLogs(depId, { offset: 0, limit: 10 })),
+          testLayer
+        )
       );
 
       expect(result.totalItems).toBe(1);
@@ -389,7 +434,10 @@ describe('DeploymentApiService', () => {
 
       const testLayer = makeTestLayer();
       const result = await Effect.runPromise(
-        Effect.provide(DeploymentApiService.getLogs(depId, { offset: 0, limit: 10 }), testLayer).pipe(
+        Effect.provide(
+          DeploymentApiService.use((s) => s.getLogs(depId, { offset: 0, limit: 10 })),
+          testLayer
+        ).pipe(
           Effect.catchTag('DeploymentLogsFetchError', (err) =>
             Effect.succeed({ _tag: 'caught' as const, message: err.message })
           )

@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import { COMPOSE_FILE_NAMES, composeDeclaresApp, normalizeContainers, readComposeContainers } from '../containers';
 import type { NormalizedConfig } from '../normalized-config';
 import { AVAILABLE_REGIONS } from '../regions';
@@ -34,7 +33,7 @@ export const detectContainerProject = Effect.fn('detectContainerProject')(functi
   const fs = yield* FileSystem.FileSystem;
   const pathSvc = yield* Path.Path;
   const exists = (file: string) =>
-    fs.exists(pathSvc.join(projectFolder, file)).pipe(Effect.catchAll(() => Effect.succeed(false)));
+    fs.exists(pathSvc.join(projectFolder, file)).pipe(Effect.catch(() => Effect.succeed(false)));
 
   let detection: {
     kind: ContainerProjectDetection['kind'];

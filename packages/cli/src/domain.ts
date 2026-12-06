@@ -23,7 +23,7 @@ export type UploadId = Schema.Schema.Type<typeof UploadId>;
 // CLI-specific domain schemas
 // ---------------------------------------------------------------------------
 
-export const PackageManager = Schema.Literal('npm', 'yarn', 'pnpm', 'bun');
+export const PackageManager = Schema.Literals(['npm', 'yarn', 'pnpm', 'bun']);
 export type PackageManager = Schema.Schema.Type<typeof PackageManager>;
 
 // ---------------------------------------------------------------------------
@@ -92,5 +92,5 @@ export const DevKeyEntry = Schema.Struct({
 });
 export type DevKeyEntry = Schema.Schema.Type<typeof DevKeyEntry>;
 
-export const DevKeyStore = Schema.Record({ key: Schema.String, value: DevKeyEntry });
+export const DevKeyStore = Schema.Record(Schema.String, DevKeyEntry);
 export type DevKeyStore = Schema.Schema.Type<typeof DevKeyStore>;

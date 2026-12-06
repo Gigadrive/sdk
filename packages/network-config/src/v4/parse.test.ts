@@ -1,4 +1,4 @@
-import { NodeContext } from '@effect/platform-node';
+import { NodeServices } from '@effect/platform-node';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import { Effect } from 'effect';
@@ -98,7 +98,10 @@ describe('parse config v4', function () {
     const projectFolder = path.dirname(exampleFile);
 
     const config = await Effect.runPromise(
-      parseConfig(exampleFile, projectFolder).pipe(Effect.provide(NetworkConfigLive), Effect.provide(NodeContext.layer))
+      parseConfig(exampleFile, projectFolder).pipe(
+        Effect.provide(NetworkConfigLive),
+        Effect.provide(NodeServices.layer)
+      )
     );
 
     expect(config).toMatchObject({
@@ -337,7 +340,7 @@ describe('parse config v4 services', function () {
           Effect.map((config) => ({ ok: true as const, config })),
           Effect.catchTag('ConfigSchemaValidationError', (error) => Effect.succeed({ ok: false as const, error })),
           Effect.provide(NetworkConfigLive),
-          Effect.provide(NodeContext.layer)
+          Effect.provide(NodeServices.layer)
         )
       );
     } finally {

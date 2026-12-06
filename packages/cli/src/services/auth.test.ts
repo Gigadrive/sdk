@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Layer, Logger, LogLevel, Option } from 'effect';
+import { Effect, FileSystem, Layer, Option, Path, References } from 'effect';
 import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { OAuthClientConfig, StoredAuthData } from '../domain';
@@ -75,7 +74,9 @@ const makeAuthTestLayer = (stored: Option.Option<StoredAuthData>) => {
   // the (in-memory) file system too.
   const depsLayer = Layer.mergeAll(mockOAuthConfig, authStorageLive, platformLayer);
 
-  return Layer.provide(AuthService.Default, depsLayer).pipe(Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None)));
+  return Layer.provide(AuthService.Default, depsLayer).pipe(
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
+  );
 };
 
 // ---------------------------------------------------------------------------
@@ -193,7 +194,10 @@ describe('AuthService.getAccessToken', () => {
     const testLayer = makeAuthTestLayer(Option.none());
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthService.getAccessToken, testLayer).pipe(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      ).pipe(
         Effect.catchTag('NotAuthenticatedError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -214,7 +218,12 @@ describe('AuthService.getAccessToken', () => {
       })
     );
 
-    const token = await Effect.runPromise(Effect.provide(AuthService.getAccessToken, testLayer));
+    const token = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      )
+    );
     expect(token).toBe('stored-access-token');
   });
 });
@@ -330,7 +339,10 @@ describe('AuthService.login (device flow)', () => {
     const testLayer = makeAuthTestLayer(Option.none());
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthService.login, testLayer).pipe(
+      Effect.provide(
+        AuthService.use((s) => s.login),
+        testLayer
+      ).pipe(
         Effect.catchTag('AuthorizationDeniedError', (err) =>
           Effect.succeed({ _tag: 'denied' as const, message: err.message })
         )
@@ -346,7 +358,10 @@ describe('AuthService.login (device flow)', () => {
     const testLayer = makeAuthTestLayer(Option.none());
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthService.login, testLayer).pipe(
+      Effect.provide(
+        AuthService.use((s) => s.login),
+        testLayer
+      ).pipe(
         Effect.catchTag('DeviceCodeExpiredError', (err) =>
           Effect.succeed({ _tag: 'expired' as const, message: err.message })
         )
@@ -362,7 +377,10 @@ describe('AuthService.login (device flow)', () => {
     const testLayer = makeAuthTestLayer(Option.none());
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthService.login, testLayer).pipe(
+      Effect.provide(
+        AuthService.use((s) => s.login),
+        testLayer
+      ).pipe(
         Effect.catchTag('TokenExchangeError', (err) =>
           Effect.succeed({ _tag: 'no-refresh' as const, message: err.message })
         )
@@ -396,9 +414,10 @@ describe('AuthService.login (device flow)', () => {
     try {
       const testLayer = makeAuthTestLayer(Option.none());
       const result = await Effect.runPromise(
-        Effect.provide(AuthService.login, testLayer).pipe(
-          Effect.catchTag('AuthorizationDeniedError', () => Effect.succeed({ _tag: 'denied' as const }))
-        )
+        Effect.provide(
+          AuthService.use((s) => s.login),
+          testLayer
+        ).pipe(Effect.catchTag('AuthorizationDeniedError', () => Effect.succeed({ _tag: 'denied' as const })))
       );
       expect(result).toMatchObject({ _tag: 'denied' });
     } finally {
@@ -422,7 +441,12 @@ describe('AuthService.getAccessToken refresh margin', () => {
       })
     );
 
-    const token = await Effect.runPromise(Effect.provide(AuthService.getAccessToken, testLayer));
+    const token = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      )
+    );
 
     expect(token).toBe('fresh-token');
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(1);
@@ -438,7 +462,12 @@ describe('AuthService.getAccessToken refresh margin', () => {
       })
     );
 
-    const token = await Effect.runPromise(Effect.provide(AuthService.getAccessToken, testLayer));
+    const token = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      )
+    );
 
     expect(token).toBe('valid-token');
     expect(fetchMock).not.toHaveBeenCalled();
@@ -461,7 +490,7 @@ describe('AuthService.getAccessToken concurrency', () => {
     const tokens = await Effect.runPromise(
       Effect.provide(
         Effect.all(
-          Array.from({ length: 8 }, () => AuthService.getAccessToken),
+          Array.from({ length: 8 }, () => AuthService.use((s) => s.getAccessToken)),
           { concurrency: 'unbounded' }
         ),
         testLayer

@@ -1,7 +1,6 @@
-import { Args, Command, Options } from '@effect/cli';
-import { FileSystem } from '@effect/platform';
 import type { AiGatewayBudgetInput, AiGatewayPolicyInput } from '@gigadrive/sdk';
-import { Console, Effect, Option } from 'effect';
+import { Console, Effect, FileSystem, Option } from 'effect';
+import { Argument, Command, Flag } from 'effect/cli';
 import { ApiRequestError, NotAuthenticatedError, ProjectLinkReadError, ProjectNotLinkedError } from '../../errors';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
@@ -10,32 +9,32 @@ import { ProjectLinkService } from '../../services/project-link';
 // Shared options / helpers
 // ---------------------------------------------------------------------------
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Organization ID (defaults to the linked organization)'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Organization ID (defaults to the linked organization)'),
+  Flag.optional
 );
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Restrict to this application ID'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Restrict to this application ID'),
+  Flag.optional
 );
 
-const fromOption = Options.text('from').pipe(
-  Options.withDescription('Include usage at or after this ISO 8601 timestamp'),
-  Options.optional
+const fromOption = Flag.String('from').pipe(
+  Flag.withDescription('Include usage at or after this ISO 8601 timestamp'),
+  Flag.optional
 );
 
-const toOption = Options.text('to').pipe(
-  Options.withDescription('Include usage before or at this ISO 8601 timestamp'),
-  Options.optional
+const toOption = Flag.String('to').pipe(
+  Flag.withDescription('Include usage before or at this ISO 8601 timestamp'),
+  Flag.optional
 );
 
-const fileOption = Options.text('file').pipe(
-  Options.withAlias('f'),
-  Options.withDescription('Path to a JSON file, or "-" for stdin (default: stdin)'),
-  Options.optional
+const fileOption = Flag.String('file').pipe(
+  Flag.withAlias('f'),
+  Flag.withDescription('Path to a JSON file, or "-" for stdin (default: stdin)'),
+  Flag.optional
 );
 
 /** Resolve the organization ID from `--org` or the linked project. */
@@ -56,7 +55,7 @@ const resolveOrgId = (org: Option.Option<string>) =>
   });
 
 /** Read all of stdin as a UTF-8 string. */
-const readStdin = Effect.async<string, ApiRequestError>((resume) => {
+const readStdin = Effect.callback<string, ApiRequestError>((resume) => {
   let data = '';
   const stdin = process.stdin;
   stdin.setEncoding('utf8');
@@ -163,9 +162,9 @@ const usageRequestsCommand = Command.make(
     }).pipe(Effect.catchTags(governanceErrorHandlers))
 );
 
-const outOption = Options.text('out').pipe(
-  Options.withDescription('Write the CSV to this file instead of stdout'),
-  Options.optional
+const outOption = Flag.String('out').pipe(
+  Flag.withDescription('Write the CSV to this file instead of stdout'),
+  Flag.optional
 );
 
 const usageExportCommand = Command.make(
@@ -289,7 +288,7 @@ const modelsListCommand = Command.make('list', {}, () =>
   }).pipe(Effect.catchTags(inferenceErrorHandlers))
 );
 
-const modelIdArg = Args.text({ name: 'model-id' }).pipe(Args.withDescription('The model ID, e.g. openai/gpt-4o'));
+const modelIdArg = Argument.String('model-id').pipe(Argument.withDescription('The model ID, e.g. openai/gpt-4o'));
 
 const modelsGetCommand = Command.make('get', { modelId: modelIdArg }, ({ modelId }) =>
   Effect.gen(function* () {
@@ -307,15 +306,18 @@ const modelsCommand = Command.make('models', {}, () => Effect.void).pipe(
 // ai chat
 // ---------------------------------------------------------------------------
 
-const modelOption = Options.text('model').pipe(
-  Options.withAlias('m'),
-  Options.withDescription('The model ID to use, e.g. openai/gpt-4o')
+const modelOption = Flag.String('model').pipe(
+  Flag.withAlias('m'),
+  Flag.withDescription('The model ID to use, e.g. openai/gpt-4o')
 );
 
-const streamOption = Options.boolean('stream').pipe(Options.withDescription('Stream the response token by token'));
+const streamOption = Flag.Boolean('stream').pipe(
+  Flag.withDescription('Stream the response token by token'),
+  Flag.withDefault(false)
+);
 
-const promptArg = Args.text({ name: 'prompt' }).pipe(
-  Args.withDescription('The prompt text, or "-" to read from stdin')
+const promptArg = Argument.String('prompt').pipe(
+  Argument.withDescription('The prompt text, or "-" to read from stdin')
 );
 
 const chatCommand = Command.make(

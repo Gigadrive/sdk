@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 
 /**
  * Maximum directory nesting depth for asset collection.
@@ -27,13 +26,13 @@ const collectFilesRecursively: (
 
     const currentPath = relativePath ? pathSvc.join(basePath, relativePath) : basePath;
 
-    const entries = yield* fs.readDirectory(currentPath).pipe(Effect.catchAll(() => Effect.succeed([] as string[])));
+    const entries = yield* fs.readDirectory(currentPath).pipe(Effect.catch(() => Effect.succeed([] as string[])));
     const result: string[] = [];
 
     for (const name of entries) {
       const fullPath = pathSvc.join(currentPath, name);
       const entryRelative = relativePath ? pathSvc.join(relativePath, name) : name;
-      const stat = yield* fs.stat(fullPath).pipe(Effect.catchAll(() => Effect.succeed(null)));
+      const stat = yield* fs.stat(fullPath).pipe(Effect.catch(() => Effect.succeed(null)));
 
       if (!stat) continue;
 
@@ -67,7 +66,7 @@ export const collectAssetFiles = Effect.fn('collectAssetFiles')(function* (proje
   const pathService = yield* Path.Path;
 
   const assetsPath = pathService.join(projectFolder, assetsDir);
-  const stat = yield* fs.stat(assetsPath).pipe(Effect.catchAll(() => Effect.succeed(null)));
+  const stat = yield* fs.stat(assetsPath).pipe(Effect.catch(() => Effect.succeed(null)));
   if (!stat || stat.type !== 'Directory') return [] as string[];
 
   const files = yield* collectFilesRecursively(assetsPath);

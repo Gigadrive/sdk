@@ -1,8 +1,7 @@
-import { FileSystem } from '@effect/platform';
-import { NodePath } from '@effect/platform-node';
+import * as NodePath from '@effect/platform-node/NodePath';
 import type { DetectionResult, NormalizedConfig } from '@gigadrive/network-config';
 import { FrameworkNotDetectedError } from '@gigadrive/network-config';
-import { Effect, Layer, Logger, LogLevel } from 'effect';
+import { Effect, FileSystem, Layer, References } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectConfigService } from './project-config';
 
@@ -72,10 +71,10 @@ const StubFileSystem = Layer.succeed(FileSystem.FileSystem, {
 const TestLayer = Layer.mergeAll(
   ProjectConfigService.Default,
   NetworkConfigLive,
-  Logger.minimumLogLevel(LogLevel.None)
+  Layer.succeed(References.MinimumLogLevel, 'None')
 ).pipe(Layer.provideMerge(Layer.mergeAll(StubFileSystem, NodePath.layer)));
 
-const runEffect = <A, E>(effect: Effect.Effect<A, E, Layer.Layer.Success<typeof TestLayer>>) =>
+const runEffect = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof TestLayer>>) =>
   Effect.runPromise(Effect.provide(effect, TestLayer));
 
 // Helper: make detectFramework return a "not detected" Effect
@@ -124,7 +123,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigNotFoundError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message, directory: err.directory })
         )
@@ -142,7 +141,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
     mockedPostProcessConfig.mockImplementation((config) => Effect.succeed(config) as never);
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result.configPath).toBeNull();
     expect(result.framework).toBeUndefined();
@@ -157,7 +156,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigParseError', (err) => Effect.succeed({ caught: err.message, cause: err.cause }))
       )
     );
@@ -176,7 +175,7 @@ describe('ProjectConfigService.resolve', () => {
     );
     mockNoFrameworkDetected();
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result).toMatchObject({
       config: { warnings: [], errors: [] },
@@ -190,7 +189,7 @@ describe('ProjectConfigService.resolve', () => {
     mockedParseConfig.mockReturnValue(Effect.succeed(makeNormalizedConfig()) as never);
     mockNoFrameworkDetected();
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result.configPath).toBe('/project/gigadrive.ts');
   });
@@ -208,7 +207,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigParseError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message, cause: err.cause })
         )
@@ -235,7 +234,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigParseError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message, cause: err.cause })
         )
@@ -261,7 +260,7 @@ describe('ProjectConfigService.resolve', () => {
     mockNoFrameworkDetected();
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigValidationError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, errors: err.errors })
         )
@@ -285,7 +284,7 @@ describe('ProjectConfigService.resolve', () => {
     );
     mockNoFrameworkDetected();
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result.config.warnings).toEqual(['Deprecated option used']);
   });
@@ -303,7 +302,7 @@ describe('ProjectConfigService.resolve', () => {
       ) as never
     );
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result.configPath).toBeNull();
     expect(result.framework).toEqual({ name: 'Next.js', slug: 'nextjs' });
@@ -333,7 +332,7 @@ describe('ProjectConfigService.resolve', () => {
     mockedMergeWithFrameworkDefaults.mockReturnValue(Effect.succeed(mergedConfig) as never);
     mockedPostProcessConfig.mockReturnValue(Effect.succeed(postProcessedConfig) as never);
 
-    const result = await runEffect(ProjectConfigService.resolve('/project'));
+    const result = await runEffect(ProjectConfigService.use((s) => s.resolve('/project')));
 
     expect(result.configPath).toBe('/project/gigadrive.yaml');
     expect(result.framework).toEqual({ name: 'Next.js', slug: 'nextjs' });
@@ -353,7 +352,7 @@ describe('ProjectConfigService.resolve', () => {
     );
 
     const result = await runEffect(
-      ProjectConfigService.resolve('/project').pipe(
+      ProjectConfigService.use((s) => s.resolve('/project')).pipe(
         Effect.catchTag('ConfigParseError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message, cause: err.cause })
         )

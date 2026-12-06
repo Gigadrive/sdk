@@ -1,6 +1,5 @@
-import { FileSystem, Path } from '@effect/platform';
-import { NodeContext } from '@effect/platform-node';
-import { Effect, Layer, Logger, LogLevel } from 'effect';
+import * as NodeServices from '@effect/platform-node/NodeServices';
+import { Effect, FileSystem, Layer, Path, References } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { PackageManagerService } from './package-manager';
 
@@ -9,9 +8,10 @@ import { PackageManagerService } from './package-manager';
 // ---------------------------------------------------------------------------
 
 describe('PackageManagerService.installCommand', () => {
-  const TestLayer = Layer.mergeAll(PackageManagerService.Default, Logger.minimumLogLevel(LogLevel.None)).pipe(
-    Layer.provideMerge(NodeContext.layer)
-  );
+  const TestLayer = Layer.mergeAll(
+    PackageManagerService.Default,
+    Layer.succeed(References.MinimumLogLevel, 'None')
+  ).pipe(Layer.provideMerge(NodeServices.layer));
 
   const runEffect = <A, E>(effect: Effect.Effect<A, E, PackageManagerService>) =>
     Effect.runPromise(Effect.provide(effect, TestLayer));
@@ -58,9 +58,10 @@ describe('PackageManagerService.installCommand', () => {
 });
 
 describe('PackageManagerService.buildCommand', () => {
-  const TestLayer = Layer.mergeAll(PackageManagerService.Default, Logger.minimumLogLevel(LogLevel.None)).pipe(
-    Layer.provideMerge(NodeContext.layer)
-  );
+  const TestLayer = Layer.mergeAll(
+    PackageManagerService.Default,
+    Layer.succeed(References.MinimumLogLevel, 'None')
+  ).pipe(Layer.provideMerge(NodeServices.layer));
 
   const runEffect = <A, E>(effect: Effect.Effect<A, E, PackageManagerService>) =>
     Effect.runPromise(Effect.provide(effect, TestLayer));
@@ -127,7 +128,7 @@ describe('PackageManagerService.detect', () => {
     );
 
     return Layer.provide(PackageManagerService.Default, platformLayer).pipe(
-      Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+      Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
     );
   };
 
@@ -135,7 +136,10 @@ describe('PackageManagerService.detect', () => {
     const testLayer = makeTestLayer(new Set());
 
     const result = await Effect.runPromise(
-      Effect.provide(PackageManagerService.detect('/project'), testLayer).pipe(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      ).pipe(
         Effect.catchTag('PackageManagerNotFoundError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -148,7 +152,12 @@ describe('PackageManagerService.detect', () => {
   it('should detect yarn from yarn.lock', async () => {
     const testLayer = makeTestLayer(new Set(['/project/package.json', '/project/yarn.lock']));
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('yarn');
   });
@@ -156,7 +165,12 @@ describe('PackageManagerService.detect', () => {
   it('should detect pnpm from pnpm-lock.yaml', async () => {
     const testLayer = makeTestLayer(new Set(['/project/package.json', '/project/pnpm-lock.yaml']));
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('pnpm');
   });
@@ -164,7 +178,12 @@ describe('PackageManagerService.detect', () => {
   it('should detect bun from bun.lockb', async () => {
     const testLayer = makeTestLayer(new Set(['/project/package.json', '/project/bun.lockb']));
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('bun');
   });
@@ -172,7 +191,12 @@ describe('PackageManagerService.detect', () => {
   it('should detect npm from package-lock.json', async () => {
     const testLayer = makeTestLayer(new Set(['/project/package.json', '/project/package-lock.json']));
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('npm');
   });
@@ -182,7 +206,12 @@ describe('PackageManagerService.detect', () => {
       new Set(['/project/package.json', '/project/yarn.lock', '/project/pnpm-lock.yaml', '/project/package-lock.json'])
     );
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('yarn');
   });
@@ -192,7 +221,12 @@ describe('PackageManagerService.detect', () => {
       new Set(['/project/package.json', '/project/pnpm-lock.yaml', '/project/bun.lockb', '/project/package-lock.json'])
     );
 
-    const result = await Effect.runPromise(Effect.provide(PackageManagerService.detect('/project'), testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        PackageManagerService.use((s) => s.detect('/project')),
+        testLayer
+      )
+    );
 
     expect(result).toBe('pnpm');
   });

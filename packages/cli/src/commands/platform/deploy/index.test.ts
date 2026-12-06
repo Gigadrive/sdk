@@ -38,18 +38,27 @@ const makeLayer = (options?: { organizations?: (typeof organization)[]; existing
   } as unknown as GigadriveClient;
   const save = vi.fn(() => Effect.void);
 
-  const apiClient = Layer.succeed(ApiClientService, {
-    request: <A>(run: (client: GigadriveClient) => Promise<A>) => Effect.promise(() => run(client)),
-  } as unknown as ApiClientService);
-  const projectLink = Layer.succeed(ProjectLinkService, {
-    load: () =>
-      Effect.succeed(
-        options?.existingApplicationId
-          ? Option.some({ applicationId: options.existingApplicationId, organizationId: organization.id })
-          : Option.none()
-      ),
-    save,
-  } as unknown as ProjectLinkService);
+  const apiClient = Layer.succeed(
+    ApiClientService,
+    ApiClientService.of({
+      getClient: Effect.succeed(client),
+      request: <A>(run: (client: GigadriveClient) => Promise<A>) => Effect.promise(() => run(client)),
+    })
+  );
+  const projectLink = Layer.succeed(
+    ProjectLinkService,
+    ProjectLinkService.of({
+      load: () =>
+        Effect.succeed(
+          options?.existingApplicationId
+            ? Option.some({ applicationId: options.existingApplicationId, organizationId: organization.id })
+            : Option.none()
+        ),
+      resolve: () => Effect.die('ProjectLinkService.resolve is not used by these tests'),
+      save,
+      remove: () => Effect.die('ProjectLinkService.remove is not used by these tests'),
+    })
+  );
 
   return {
     layer: Layer.merge(apiClient, projectLink),
@@ -138,11 +147,11 @@ describe('resolveDeploymentApplication', () => {
       org: Option.some('missing-organization'),
       name: Option.none(),
       cwd: '/workspace/nextjs-demo',
-    }).pipe(Effect.provide(services.layer), Effect.either, Effect.runPromise);
+    }).pipe(Effect.provide(services.layer), Effect.result, Effect.runPromise);
 
     expect(result).toMatchObject({
-      _tag: 'Left',
-      left: { _tag: 'NoOrganizationsFoundError' },
+      _tag: 'Failure',
+      failure: { _tag: 'NoOrganizationsFoundError' },
     });
     expect(services.createApplication).not.toHaveBeenCalled();
     expect(services.save).not.toHaveBeenCalled();

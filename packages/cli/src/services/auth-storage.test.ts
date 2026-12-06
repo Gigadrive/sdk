@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Layer, Logger, LogLevel, Option } from 'effect';
+import { Effect, FileSystem, Layer, Option, Path, References } from 'effect';
 import * as os from 'node:os';
 import { describe, expect, it } from 'vitest';
 import type { StoredAuthData } from '../domain';
@@ -40,8 +39,8 @@ const makeMockFileSystem = (state: {
             files.set(path, content);
           }),
 
-    remove: (path: string) =>
-      state.failOnRemove
+    remove: (path: string, options?: { readonly force?: boolean }) =>
+      state.failOnRemove || (!files.has(path) && !options?.force)
         ? Effect.fail({ _tag: 'SystemError' as const, message: 'Remove failed' })
         : Effect.sync(() => {
             files.delete(path);
@@ -66,7 +65,7 @@ const makeTestLayer = (fsState: Parameters<typeof makeMockFileSystem>[0]) => {
   );
 
   return Layer.provide(AuthStorageService.Default, platformLayer).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
 };
 
@@ -78,7 +77,12 @@ describe('AuthStorageService.load', () => {
   it('should return None when auth file does not exist', async () => {
     const testLayer = makeTestLayer({ files: {} });
 
-    const result = await Effect.runPromise(Effect.provide(AuthStorageService.load, testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      )
+    );
 
     expect(Option.isNone(result)).toBe(true);
   });
@@ -91,7 +95,12 @@ describe('AuthStorageService.load', () => {
       files: { [authFilePath]: JSON.stringify(authData) },
     });
 
-    const result = await Effect.runPromise(Effect.provide(AuthStorageService.load, testLayer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      )
+    );
 
     expect(Option.isSome(result)).toBe(true);
     if (Option.isSome(result)) {
@@ -109,7 +118,10 @@ describe('AuthStorageService.load', () => {
     });
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthStorageService.load, testLayer).pipe(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      ).pipe(
         Effect.catchTag('AuthStorageReadError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -127,7 +139,10 @@ describe('AuthStorageService.load', () => {
     });
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthStorageService.load, testLayer).pipe(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      ).pipe(
         Effect.catchTag('AuthStorageReadError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -141,7 +156,10 @@ describe('AuthStorageService.load', () => {
     const testLayer = makeTestLayer({ failOnExists: true });
 
     const result = await Effect.runPromise(
-      Effect.provide(AuthStorageService.load, testLayer).pipe(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      ).pipe(
         Effect.catchTag('AuthStorageReadError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -202,12 +220,24 @@ describe('AuthStorageService.save', () => {
 // ---------------------------------------------------------------------------
 
 describe('AuthStorageService.remove', () => {
+  it('should succeed when the file does not exist', async () => {
+    await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.remove),
+        makeTestLayer({})
+      )
+    );
+  });
+
   it('should fail with AuthStorageWriteError when remove fails with non-ENOENT error', async () => {
     const testLayer = makeTestLayer({ failOnRemove: true });
 
-    // remove only suppresses ENOENT, other errors should propagate
+    // remove only ignores a missing file, other errors should propagate
     const result = await Effect.runPromise(
-      Effect.provide(AuthStorageService.remove, testLayer).pipe(
+      Effect.provide(
+        AuthStorageService.use((s) => s.remove),
+        testLayer
+      ).pipe(
         Effect.catchTag('AuthStorageWriteError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, message: err.message })
         )
@@ -224,6 +254,11 @@ describe('AuthStorageService.remove', () => {
       files: { [authFilePath]: JSON.stringify({ refreshToken: 'rt' }) },
     });
 
-    await Effect.runPromise(Effect.provide(AuthStorageService.remove, testLayer));
+    await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.remove),
+        testLayer
+      )
+    );
   });
 });

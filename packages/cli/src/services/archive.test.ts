@@ -1,13 +1,13 @@
-import { NodeContext } from '@effect/platform-node';
-import { Effect, Layer, Logger, LogLevel } from 'effect';
+import * as NodeServices from '@effect/platform-node/NodeServices';
+import { Effect, Layer, References } from 'effect';
 import * as nodeFs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ArchiveService } from './archive';
 
-const TestLayer = Layer.mergeAll(ArchiveService.Default, Logger.minimumLogLevel(LogLevel.None)).pipe(
-  Layer.provideMerge(NodeContext.layer)
+const TestLayer = Layer.mergeAll(ArchiveService.Default, Layer.succeed(References.MinimumLogLevel, 'None')).pipe(
+  Layer.provideMerge(NodeServices.layer)
 );
 
 const temporaryDirectories: string[] = [];
@@ -66,7 +66,12 @@ const createArchive = async (
   options?: { useIgnoreFiles?: boolean; useManagedIgnore?: boolean; buildsContainerImages?: boolean }
 ) => {
   const archivePath = path.join(directory, 'project.zip');
-  await Effect.runPromise(Effect.provide(ArchiveService.createZipArchive(directory, archivePath, options), TestLayer));
+  await Effect.runPromise(
+    Effect.provide(
+      ArchiveService.use((s) => s.createZipArchive(directory, archivePath, options)),
+      TestLayer
+    )
+  );
   return readZipEntries(archivePath);
 };
 

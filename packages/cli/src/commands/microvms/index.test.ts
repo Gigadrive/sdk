@@ -1,8 +1,8 @@
-import { Command } from '@effect/cli';
-import { NodeContext } from '@effect/platform-node';
+import * as NodeServices from '@effect/platform-node/NodeServices';
 import type { MicroVmSnapshot } from '@gigadrive/sdk';
 import { GigadriveClient, type MicroVmInfo } from '@gigadrive/sdk';
-import { Effect, Either, Layer, Logger, LogLevel, Option } from 'effect';
+import { Effect, Layer, Option, References, Result } from 'effect';
+import { Command } from 'effect/cli';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,16 +120,25 @@ const fakeApi = (...routes: Route[]) => {
   });
   const client = new GigadriveClient({ bearerToken: 'token', baseUrl: 'https://api.test', fetch });
   const layer = Layer.mergeAll(
-    Layer.succeed(ApiClientService, {
-      getClient: Effect.succeed(client),
-      request: <A>(run: (client: GigadriveClient) => Promise<A>) =>
-        Effect.tryPromise({ try: () => run(client), catch: toApiRequestError }),
-    } as unknown as ApiClientService),
-    Layer.succeed(ProjectLinkService, {
-      load: () => Effect.succeed(Option.some({ applicationId: 'app-linked' })),
-    } as unknown as ProjectLinkService),
-    NodeContext.layer,
-    Logger.minimumLogLevel(LogLevel.None)
+    Layer.succeed(
+      ApiClientService,
+      ApiClientService.of({
+        getClient: Effect.succeed(client),
+        request: <A>(run: (client: GigadriveClient) => Promise<A>) =>
+          Effect.tryPromise({ try: () => run(client), catch: toApiRequestError }),
+      })
+    ),
+    Layer.succeed(
+      ProjectLinkService,
+      ProjectLinkService.of({
+        load: () => Effect.succeed(Option.some({ applicationId: 'app-linked' })),
+        resolve: () => Effect.die('ProjectLinkService.resolve is not used by these tests'),
+        save: () => Effect.die('ProjectLinkService.save is not used by these tests'),
+        remove: () => Effect.die('ProjectLinkService.remove is not used by these tests'),
+      })
+    ),
+    NodeServices.layer,
+    Layer.succeed(References.MinimumLogLevel, 'None')
   );
   return { calls, fetch, layer };
 };
@@ -142,9 +151,9 @@ const route =
       : undefined;
 
 const run = <A, E>(
-  effect: Effect.Effect<A, E, ApiClientService | ProjectLinkService | NodeContext.NodeContext>,
-  layer: Layer.Layer<ApiClientService | ProjectLinkService | NodeContext.NodeContext>
-) => Effect.runPromise(Effect.either(effect.pipe(Effect.provide(layer))));
+  effect: Effect.Effect<A, E, ApiClientService | ProjectLinkService | NodeServices.NodeServices>,
+  layer: Layer.Layer<ApiClientService | ProjectLinkService | NodeServices.NodeServices>
+) => Effect.runPromise(Effect.result(effect.pipe(Effect.provide(layer))));
 
 const createFlags = (overrides: Partial<CreateFlags> = {}): CreateFlags => ({
   app: Option.none(),
@@ -228,8 +237,8 @@ describe('parseDuration', () => {
     expect(Effect.runSync(parseDuration('--timeout', '10m'))).toBe(600_000);
     expect(Effect.runSync(parseDuration('--timeout', '90s'))).toBe(90_000);
     for (const bad of ['600', '1.5', 'soon', '-5m']) {
-      const result = Effect.runSync(Effect.either(parseDuration('--timeout', bad)));
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      const result = Effect.runSync(Effect.result(parseDuration('--timeout', bad)));
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
   });
 });
@@ -270,7 +279,7 @@ describe('createInput', () => {
     );
 
     expect(result).toEqual(
-      Either.right({
+      Result.succeed({
         applicationId: 'app-x',
         image: 'python3.13',
         vcpus: 4,
@@ -290,10 +299,10 @@ describe('createInput', () => {
     const { layer } = fakeApi();
 
     await expect(run(createInput(createFlags({ privatePreviews: true })), layer)).resolves.toEqual(
-      Either.right({ applicationId: 'app-linked', network: { egress: 'allow', previews: 'private' } })
+      Result.succeed({ applicationId: 'app-linked', network: { egress: 'allow', previews: 'private' } })
     );
     await expect(run(createInput(createFlags({ privatePreviews: true, denyEgress: true })), layer)).resolves.toEqual(
-      Either.right({ applicationId: 'app-linked', network: { egress: 'deny', previews: 'private' } })
+      Result.succeed({ applicationId: 'app-linked', network: { egress: 'deny', previews: 'private' } })
     );
   });
 
@@ -303,7 +312,7 @@ describe('createInput', () => {
     await expect(
       run(createInput(createFlags({ allowEgress: ['140.82.112.0/20', 'api.openai.com', '*.github.com'] })), layer)
     ).resolves.toEqual(
-      Either.right({
+      Result.succeed({
         applicationId: 'app-linked',
         network: { egress: 'allow', allow: ['140.82.112.0/20', 'api.openai.com', '*.github.com'] },
       })
@@ -318,7 +327,7 @@ describe('createInput', () => {
       createFlags({ allowEgress: ['140.82.112.0'] }),
       createFlags({ allowEgress: Array.from({ length: 33 }, (_, i) => `203.0.113.${i}/32`) }),
     ]) {
-      expect(Either.isLeft(await run(createInput(flags), layer))).toBe(true);
+      expect(Result.isFailure(await run(createInput(flags), layer))).toBe(true);
     }
   });
 
@@ -326,10 +335,10 @@ describe('createInput', () => {
     const { layer } = fakeApi();
 
     await expect(run(createInput(createFlags({ pauseOnTimeout: true })), layer)).resolves.toEqual(
-      Either.right({ applicationId: 'app-linked', onTimeout: 'pause' })
+      Result.succeed({ applicationId: 'app-linked', onTimeout: 'pause' })
     );
     await expect(run(createInput(createFlags({ pauseOnTimeout: true, autoResume: true })), layer)).resolves.toEqual(
-      Either.right({ applicationId: 'app-linked', onTimeout: 'pause', autoResume: true })
+      Result.succeed({ applicationId: 'app-linked', onTimeout: 'pause', autoResume: true })
     );
   });
 
@@ -337,7 +346,7 @@ describe('createInput', () => {
     const { layer } = fakeApi();
 
     await expect(run(createInput(createFlags()), layer)).resolves.toEqual(
-      Either.right({ applicationId: 'app-linked' })
+      Result.succeed({ applicationId: 'app-linked' })
     );
   });
 
@@ -355,7 +364,7 @@ describe('createInput', () => {
       createFlags({ timeout: Option.some('25h') }),
     ]) {
       const result = await run(createInput(flags), layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
   });
 });
@@ -370,7 +379,7 @@ describe('createMicroVm', () => {
 
     const result = await run(createMicroVm(createFlags({ image: Option.some('bun1') })), api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(api.calls[0]?.body).toEqual({ applicationId: 'app-linked', image: 'bun1' });
     expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({ id: 'vm-1' });
   });
@@ -393,7 +402,10 @@ describe('createMicroVm', () => {
 
     const result = await run(createMicroVm(createFlags()), api.layer);
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'ApiRequestError', code: 'quota_exceeded' });
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
+      _tag: 'ApiRequestError',
+      code: 'quota_exceeded',
+    });
   });
 });
 
@@ -474,7 +486,7 @@ describe('extendMicroVm', () => {
 
     const result = await run(extendMicroVm('vm-1', '2d' as string), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls).toHaveLength(0);
   });
 
@@ -483,7 +495,7 @@ describe('extendMicroVm', () => {
 
     const result = await run(extendMicroVm('vm-1', '30'), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls).toHaveLength(0);
   });
 });
@@ -501,7 +513,7 @@ describe('parseInjectFlags', () => {
     );
 
     expect(result).toEqual(
-      Either.right([
+      Result.succeed([
         { domain: 'api.openai.com', headers: { Authorization: 'Bearer sk-a=b', 'OpenAI-Organization': 'org-1' } },
         { domain: '*.github.com', headers: { Authorization: 'token ghp_1' } },
       ])
@@ -518,8 +530,8 @@ describe('parseInjectFlags', () => {
       Array.from({ length: 9 }, (_, i) => `api${i}.example.com:X-Key=v`),
     ]) {
       const result = await run(parseInjectFlags(values), layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
-      expect(Either.isLeft(result) && result.left.message).not.toContain('sk-secret');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure.message).not.toContain('sk-secret');
     }
   });
 
@@ -527,7 +539,7 @@ describe('parseInjectFlags', () => {
     const { layer } = fakeApi();
     const created = await run(createInput(createFlags({ inject: ['api.openai.com:Authorization=Bearer k'] })), layer);
     expect(created).toEqual(
-      Either.right({
+      Result.succeed({
         applicationId: 'app-linked',
         network: { egress: 'allow', inject: [{ domain: 'api.openai.com', headers: { Authorization: 'Bearer k' } }] },
       })
@@ -537,7 +549,7 @@ describe('parseInjectFlags', () => {
       createInput(createFlags({ denyEgress: true, inject: ['api.openai.com:Authorization=Bearer k'] })),
       layer
     );
-    expect(Either.isLeft(denied) && denied.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(denied) && denied.failure._tag).toBe('InvalidMicroVmOptionsError');
   });
 
   describe('--inject-file', () => {
@@ -562,7 +574,7 @@ describe('parseInjectFlags', () => {
         layer
       );
 
-      expect(Either.isRight(created) && created.right.network?.inject).toEqual([
+      expect(Result.isSuccess(created) && created.success.network?.inject).toEqual([
         { domain: 'api.anthropic.com', headers: { 'x-api-key': 'sk-ant' } },
         { domain: 'api.openai.com', headers: { Authorization: 'Bearer sk-file' } },
         { domain: '*.github.com', headers: { Authorization: 'token ghp-file' } },
@@ -577,9 +589,9 @@ describe('parseInjectFlags', () => {
       const missing = await run(createInput(createFlags({ injectFile: Option.some(join(dir, 'none')) })), layer);
       const bad = await run(createInput(createFlags({ injectFile: Option.some(malformed) })), layer);
 
-      expect(Either.isLeft(missing) && missing.left.message).toContain('Could not read --inject-file');
-      expect(Either.isLeft(bad) && bad.left._tag).toBe('InvalidMicroVmOptionsError');
-      expect(Either.isLeft(bad) && bad.left.message).not.toContain('sk-secret');
+      expect(Result.isFailure(missing) && missing.failure.message).toContain('Could not read --inject-file');
+      expect(Result.isFailure(bad) && bad.failure._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(bad) && bad.failure.message).not.toContain('sk-secret');
     });
 
     it('sends the file rules on a network update', async () => {
@@ -679,7 +691,7 @@ describe('updateMicroVmNetwork', () => {
       flags({ denyEgress: true, clearInject: true }),
     ]) {
       const result = await run(updateMicroVmNetwork('vm-1', choice), api.layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
     expect(api.calls).toHaveLength(0);
   });
@@ -745,7 +757,7 @@ describe('execInMicroVm', () => {
       api.layer
     );
 
-    expect(result).toEqual(Either.right(3));
+    expect(result).toEqual(Result.succeed(3));
     expect(local.written).toEqual([
       { text: 'file.txt\n', stream: 'stdout' },
       { text: 'warning\n', stream: 'stderr' },
@@ -767,7 +779,7 @@ describe('execInMicroVm', () => {
 
     const result = await run(execInMicroVm(execFlags({ command: ['ls -la | wc -l'] }), silentIo().io), api.layer);
 
-    expect(result).toEqual(Either.right(137));
+    expect(result).toEqual(Result.succeed(137));
     const start = api.calls.find((call) => call.method === 'POST' && call.url.pathname === '/microvms/vm-1/commands');
     expect(start?.body).toEqual({ cmd: 'ls -la | wc -l', wait: false });
   });
@@ -808,7 +820,7 @@ describe('execInMicroVm', () => {
     });
     release();
 
-    await expect(pending).resolves.toEqual(Either.right(0));
+    await expect(pending).resolves.toEqual(Result.succeed(0));
     const start = api.calls.find((call) => call.method === 'POST' && call.url.pathname === '/microvms/vm-1/commands');
     expect(start?.body).toMatchObject({ cmd: 'cat', stdin: true });
   });
@@ -823,11 +835,11 @@ describe('execInMicroVm', () => {
 
     const result = await run(execInMicroVm(execFlags(), silentIo().io), api.layer);
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
       _tag: 'ApiRequestError',
       code: 'microvm_not_running',
     });
-    expect(Either.isLeft(result) && errorMessage('run the command', result.left)).toContain(
+    expect(Result.isFailure(result) && errorMessage('run the command', result.failure)).toContain(
       'gigadrive microvms create'
     );
   });
@@ -861,7 +873,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles(join(dir, 'a.txt'), 'vm:vm-1:/app/b.txt'), api.layer);
 
-    expect(result).toEqual(Either.right({ files: 1, bytes: 5 }));
+    expect(result).toEqual(Result.succeed({ files: 1, bytes: 5 }));
     const put = api.calls.find((call) => call.method === 'PUT');
     expect(put?.url.searchParams.get('path')).toBe('/app/b.txt');
     expect(Buffer.from(put?.body as Uint8Array).toString()).toBe('hello');
@@ -892,7 +904,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles(join(dir, 'site'), 'vm:vm-1:/srv/www'), api.layer);
 
-    expect(result).toEqual(Either.right({ files: 2, bytes: 10 }));
+    expect(result).toEqual(Result.succeed({ files: 2, bytes: 10 }));
     const paths = api.calls
       .filter((call) => call.method === 'PUT')
       .map((call) => call.url.searchParams.get('path'))
@@ -910,7 +922,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles('vm:vm-1:/app/out.log', dir), api.layer);
 
-    expect(result).toEqual(Either.right({ files: 1, bytes: 3 }));
+    expect(result).toEqual(Result.succeed({ files: 1, bytes: 3 }));
     await expect(readFile(join(dir, 'out.log'), 'utf8')).resolves.toBe('log');
   });
 
@@ -934,7 +946,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles('vm:vm-1:/app/dist', join(dir, 'out')), api.layer);
 
-    expect(Either.isRight(result) && result.right.files).toBe(2);
+    expect(Result.isSuccess(result) && result.success.files).toBe(2);
     await expect(readFile(join(dir, 'out', 'lib', 'util.js'), 'utf8')).resolves.toBe('// /app/dist/lib/util.js');
     await expect(readFile(join(dir, 'out', 'index.js'), 'utf8')).resolves.toBe('// /app/dist/index.js');
   });
@@ -954,7 +966,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles('vm:vm-1:/app/dist', join(dir, 'nested', 'out')), api.layer);
 
-    expect(Either.isRight(result) && result.right.files).toBe(1);
+    expect(Result.isSuccess(result) && result.success.files).toBe(1);
     await expect(readFile(join(dir, 'nested', 'out', 'ok.js'), 'utf8')).resolves.toBe('// /app/dist/ok.js');
     await expect(readFile(join(dir, 'escape.js'), 'utf8')).rejects.toThrow();
   });
@@ -967,7 +979,7 @@ describe('copyFiles', () => {
       ['vm:oops', 'b'],
     ] as const) {
       const result = await run(copyFiles(source, target), api.layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidCopyTargetError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidCopyTargetError');
     }
     expect(api.calls).toHaveLength(0);
   });
@@ -977,7 +989,7 @@ describe('copyFiles', () => {
 
     const result = await run(copyFiles(join(dir, 'missing'), 'vm:vm-1:/a'), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('LocalFileError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('LocalFileError');
   });
 });
 
@@ -1040,7 +1052,7 @@ describe('images', () => {
         }),
         api.layer
       );
-      expect(Either.isRight(result) && result.right.status).toBe('ready');
+      expect(Result.isSuccess(result) && result.success.status).toBe('ready');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -1062,7 +1074,7 @@ describe('images', () => {
         createImage({ name: 'x', app: Option.none(), from, dockerfile, wait: false, json: true }),
         api.layer
       );
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
   });
 
@@ -1076,7 +1088,7 @@ describe('images', () => {
 
     const result = await run(removeImage('py-ml', Option.none()), api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(api.calls.map((call) => `${call.method} ${call.url.pathname}`)).toEqual([
       'GET /microvm-images',
       'DELETE /microvm-images/img-9',
@@ -1115,7 +1127,7 @@ describe('webhooks', () => {
       api.layer
     );
 
-    expect(Either.isRight(result) && result.right.secret).toBe('whsec_c2VjcmV0');
+    expect(Result.isSuccess(result) && result.success.secret).toBe('whsec_c2VjcmV0');
     expect(api.calls[0]?.body).toEqual({
       applicationId: 'app-linked',
       url: 'https://example.com/hooks',
@@ -1159,7 +1171,7 @@ describe('webhooks', () => {
       api.layer
     );
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls).toHaveLength(0);
   });
 });
@@ -1229,15 +1241,15 @@ describe('volumes', () => {
     );
 
     const unknown = await run(createMicroVm(createFlags({ volumes: ['nope:/data'] })), api.layer);
-    expect(Either.isLeft(unknown) && unknown.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(unknown) && unknown.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls.some((call) => call.method === 'POST')).toBe(false);
 
     for (const volumes of [['cache'], ['cache:data'], [':/data'], ['a:/a', 'b:/b', 'c:/c', 'd:/d', 'e:/e']]) {
       const result = await run(createInput(createFlags({ volumes })), api.layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
     const paused = await run(createInput(createFlags({ volumes: ['a:/a'], pauseOnTimeout: true })), api.layer);
-    expect(Either.isLeft(paused) && paused.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(paused) && paused.failure._tag).toBe('InvalidMicroVmOptionsError');
   });
 
   it('creates a volume for the linked application', async () => {
@@ -1258,12 +1270,11 @@ const SNAPSHOT_ID = '0197b2f1-2f4a-7a0b-8a2d-000000000002';
 
 /** Runs `gigadrive <args>` with the real parser and the argv rewrites of the entry point. */
 const runCli = (args: string[], layer: ReturnType<typeof fakeApi>['layer']) => {
-  const cli = Command.run(Command.make('gigadrive').pipe(Command.withSubcommands([microvmsCommand])), {
-    name: 'gigadrive',
+  const cli = Command.runWith(Command.make('gigadrive').pipe(Command.withSubcommands([microvmsCommand])), {
     version: '0.0.0',
   });
   return Effect.runPromise(
-    Effect.either(cli(normalizeArgv(['node', 'gigadrive', ...args]).argv).pipe(Effect.provide(layer)))
+    Effect.result(cli(normalizeArgv(['node', 'gigadrive', ...args]).argv.slice(2)).pipe(Effect.provide(layer)))
   );
 };
 
@@ -1293,8 +1304,17 @@ describe('microvms create --port', () => {
 
     const result = await runCli(['microvms', 'create', '-a', 'app-x', ...portArgs, '--json'], api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(createdBodies(api)).toEqual([{ applicationId: 'app-x', ports }]);
+  });
+
+  it('reads an inline value that starts with a dash', async () => {
+    const api = fakeApi(route('POST', '/microvms', () => json(vmInfo(), 201)));
+
+    const result = await runCli(['microvms', 'create', '-a', 'app-x', '--env=-X=1', '--json'], api.layer);
+
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(createdBodies(api)).toEqual([{ applicationId: 'app-x', env: { '-X': '1' } }]);
   });
 
   it.each([['abc'], ['0'], ['65536'], ['80.5']])('refuses --port %s before sending anything', async (value) => {
@@ -1302,7 +1322,7 @@ describe('microvms create --port', () => {
 
     const result = await runCli(['microvms', 'create', '-p', value, '--json'], api.layer);
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'InvalidMicroVmOptionsError' });
+    expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: 'InvalidMicroVmOptionsError' });
     expect(String(errorSpy.mock.calls.at(-1)?.[0])).toContain(`--port must be a whole number from 1 to 65535`);
     expect(createdBodies(api)).toEqual([]);
   });
@@ -1328,7 +1348,7 @@ describe('createMicroVm waiting', () => {
 
     const result = await run(createMicroVm(createFlags(), { stream, pollInterval: 1 }), api.layer);
 
-    expect(Either.isRight(result) && result.right.status).toBe('running');
+    expect(Result.isSuccess(result) && result.success.status).toBe('running');
     expect(logSpy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({ id: 'vm-1', status: 'running' });
     expect(writes.join('')).toContain('Waiting for capacity...');
@@ -1348,7 +1368,7 @@ describe('createMicroVm waiting', () => {
 
     const result = await run(createMicroVm(createFlags({ noWait: true })), api.layer);
 
-    expect(Either.isRight(result) && result.right.status).toBe('pending');
+    expect(Result.isSuccess(result) && result.success.status).toBe('pending');
     expect(api.calls).toHaveLength(1);
   });
 
@@ -1360,8 +1380,8 @@ describe('createMicroVm waiting', () => {
 
     const result = await run(createMicroVm(createFlags(), { stream: fakeStream().stream, pollInterval: 1 }), api.layer);
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'MicroVmStateError', status: 'failed' });
-    expect(Either.isLeft(result) && result.left.message).toContain('no_capacity');
+    expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: 'MicroVmStateError', status: 'failed' });
+    expect(Result.isFailure(result) && result.failure.message).toContain('no_capacity');
     expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({ status: 'failed' });
   });
 
@@ -1379,8 +1399,8 @@ describe('createMicroVm waiting', () => {
       api.layer
     );
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'MicroVmStateError', status: 'pending' });
-    expect(Either.isLeft(result) && result.left.message).toContain('gigadrive microvms rm vm-1');
+    expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: 'MicroVmStateError', status: 'pending' });
+    expect(Result.isFailure(result) && result.failure.message).toContain('gigadrive microvms rm vm-1');
   });
 
   it('still prints the one-time preview token when the wait fails', async () => {
@@ -1397,7 +1417,7 @@ describe('createMicroVm waiting', () => {
       api.layer
     );
 
-    expect(Either.isLeft(result)).toBe(true);
+    expect(Result.isFailure(result)).toBe(true);
     expect(logSpy.mock.calls.map((call) => String(call[0])).join('\n')).toContain('tok_123');
   });
 
@@ -1406,7 +1426,7 @@ describe('createMicroVm waiting', () => {
 
     const result = await run(createMicroVm(createFlags({ waitTimeout: Option.some('10') })), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     // Checked before the create request, so no microVM is left behind.
     expect(api.calls).toHaveLength(0);
   });
@@ -1447,7 +1467,7 @@ describe('pause and resume', () => {
 
     const result = await run(pauseMicroVm(VM_ID, lifecycle, io()), api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(api.calls[0]?.url.searchParams.get('wait')).toBe('false');
     expect(String(logSpy.mock.calls[0]?.[0])).toContain(`gigadrive microvms resume ${VM_ID}`);
   });
@@ -1457,7 +1477,7 @@ describe('pause and resume', () => {
 
     const result = await run(pauseMicroVm(VM_ID, { ...lifecycle, json: true }, io()), api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(api.calls).toHaveLength(1);
     expect(JSON.parse(String(logSpy.mock.calls[0]?.[0]))).toMatchObject({ status: 'paused' });
   });
@@ -1470,7 +1490,7 @@ describe('pause and resume', () => {
 
     const result = await run(pauseMicroVm(VM_ID, lifecycle, io()), api.layer);
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'MicroVmStateError', status: 'running' });
+    expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: 'MicroVmStateError', status: 'running' });
   });
 
   it('resumes through a 202 and fails when it stays paused', async () => {
@@ -1483,9 +1503,9 @@ describe('pause and resume', () => {
       route('GET', `/microvms/${VM_ID}`, () => json(vmInfo({ id: VM_ID, status: 'paused' })))
     );
 
-    expect(Either.isRight(await run(resumeMicroVm(VM_ID, lifecycle, io()), ok.layer))).toBe(true);
+    expect(Result.isSuccess(await run(resumeMicroVm(VM_ID, lifecycle, io()), ok.layer))).toBe(true);
     const failed = await run(resumeMicroVm(VM_ID, lifecycle, io()), stuck.layer);
-    expect(Either.isLeft(failed) && failed.left).toMatchObject({ _tag: 'MicroVmStateError', status: 'paused' });
+    expect(Result.isFailure(failed) && failed.failure).toMatchObject({ _tag: 'MicroVmStateError', status: 'paused' });
   });
 
   it('maps a paused microVM to a resume hint', () => {
@@ -1517,7 +1537,7 @@ describe('snapshot', () => {
 
     const result = await run(snapshotMicroVm(VM_ID, flags, io()), api.layer);
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(api.calls[0]?.body).toEqual({ name: 'after-install', expiresInMs: 86_400_000 });
     expect(api.calls[0]?.url.searchParams.get('wait')).toBe('false');
     const output = logSpy.mock.calls.map((call) => String(call[0])).join('\n');
@@ -1543,7 +1563,7 @@ describe('snapshot', () => {
 
     const result = await run(snapshotMicroVm(VM_ID, flags, io()), api.layer);
 
-    expect(Either.isLeft(result) && result.left.message).toContain('capture failed');
+    expect(Result.isFailure(result) && result.failure.message).toContain('capture failed');
   });
 
   it('refuses a bad --wait-timeout before pausing', async () => {
@@ -1551,7 +1571,7 @@ describe('snapshot', () => {
 
     const result = await run(pauseMicroVm(VM_ID, { json: false, waitTimeout: Option.some('soon') }, io()), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls).toHaveLength(0);
   });
 
@@ -1560,7 +1580,7 @@ describe('snapshot', () => {
 
     const result = await run(listSnapshots({ app: Option.none(), limit: 0, json: false }), api.layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     expect(api.calls).toHaveLength(0);
   });
 
@@ -1568,7 +1588,7 @@ describe('snapshot', () => {
     const api = fakeApi();
     for (const expires of ['30s', '5']) {
       const result = await run(snapshotMicroVm(VM_ID, { ...flags, expires: Option.some(expires) }, io()), api.layer);
-      expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+      expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
     }
     expect(api.calls).toHaveLength(0);
   });
@@ -1619,7 +1639,7 @@ describe('snapshot', () => {
       api.layer
     );
 
-    expect(Either.isRight(result) && result.right.status).toBe('running');
+    expect(Result.isSuccess(result) && result.success.status).toBe('running');
     expect(api.calls[0]?.body).toEqual({
       applicationId: 'app-linked',
       snapshotId: SNAPSHOT_ID,
@@ -1629,13 +1649,13 @@ describe('snapshot', () => {
   });
 
   it('refuses IDs that cannot be a microVM or snapshot', async () => {
-    const microvm = await Effect.runPromise(Effect.either(requireId('microVM', 'nope')));
-    const snapshot = await Effect.runPromise(Effect.either(requireId('snapshot', 'nope')));
-    expect(Either.isLeft(microvm) && microvm.left.message).toBe(
+    const microvm = await Effect.runPromise(Effect.result(requireId('microVM', 'nope')));
+    const snapshot = await Effect.runPromise(Effect.result(requireId('snapshot', 'nope')));
+    expect(Result.isFailure(microvm) && microvm.failure.message).toBe(
       'nope is not a microVM ID. List your microVMs with "gigadrive microvms ls".'
     );
-    expect(Either.isLeft(snapshot) && snapshot.left.message).toContain('gigadrive microvms snapshots ls');
-    expect(Either.isRight(await Effect.runPromise(Effect.either(requireId('microVM', VM_ID))))).toBe(true);
+    expect(Result.isFailure(snapshot) && snapshot.failure.message).toContain('gigadrive microvms snapshots ls');
+    expect(Result.isSuccess(await Effect.runPromise(Effect.result(requireId('microVM', VM_ID))))).toBe(true);
   });
 
   it('rejects a malformed ID on the command line without calling the API', async () => {
@@ -1643,7 +1663,7 @@ describe('snapshot', () => {
 
     const result = await runCli(['microvms', 'pause', 'nope'], api.layer);
 
-    expect(Either.isLeft(result)).toBe(true);
+    expect(Result.isFailure(result)).toBe(true);
     expect(String(errorSpy.mock.calls.at(-1)?.[0])).toBe(
       'nope is not a microVM ID. List your microVMs with "gigadrive microvms ls".'
     );
@@ -1720,7 +1740,7 @@ describe('copyFiles concurrency', () => {
       api.layer
     );
 
-    expect(Either.isRight(result) && result.right.files).toBe(12);
+    expect(Result.isSuccess(result) && result.success.files).toBe(12);
     expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(3);
     expect(writes.join('')).toContain('Uploaded 12/12 files');
@@ -1746,7 +1766,7 @@ describe('copyFiles concurrency', () => {
       api.layer
     );
 
-    expect(Either.isRight(result)).toBe(true);
+    expect(Result.isSuccess(result)).toBe(true);
     expect(attempts.get('/srv/f1.txt')).toBe(2);
     expect(attempts.get('/srv/f2.txt')).toBe(2);
     expect(isTransientCopyError(toApiRequestError(new Error('fetch failed')))).toBe(true);
@@ -1767,14 +1787,14 @@ describe('copyFiles concurrency', () => {
       api.layer
     );
 
-    expect(Either.isLeft(result) && result.left).toMatchObject({ _tag: 'ApiRequestError', statusCode: 403 });
+    expect(Result.isFailure(result) && result.failure).toMatchObject({ _tag: 'ApiRequestError', statusCode: 403 });
     expect(puts).toBe(1);
   });
 
   it('refuses a concurrency outside 1 to 64', async () => {
     const result = await run(copyFiles(join(dir, 'site'), 'vm:vm-1:/srv', { concurrency: 0 }), fakeApi().layer);
 
-    expect(Either.isLeft(result) && result.left._tag).toBe('InvalidMicroVmOptionsError');
+    expect(Result.isFailure(result) && result.failure._tag).toBe('InvalidMicroVmOptionsError');
   });
 
   it('downloads a directory with bounded concurrency', async () => {
@@ -1808,7 +1828,7 @@ describe('copyFiles concurrency', () => {
       api.layer
     );
 
-    expect(Either.isRight(result) && result.right.files).toBe(10);
+    expect(Result.isSuccess(result) && result.success.files).toBe(10);
     expect(peak).toBeGreaterThan(1);
     expect(peak).toBeLessThanOrEqual(4);
     expect(await readFile(join(dir, 'out', 'f9.js'), 'utf8')).toBe('x');

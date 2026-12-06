@@ -1,6 +1,5 @@
-import { FileSystem, Path } from '@effect/platform';
 import { exec } from '@gigadrive/build-utils';
-import { Effect } from 'effect';
+import { Context, Effect, FileSystem, Layer, Path } from 'effect';
 import type { PackageManager } from '../domain';
 import { ExecError, PackageManagerNotFoundError } from '../errors';
 
@@ -8,10 +7,8 @@ import { ExecError, PackageManagerNotFoundError } from '../errors';
 // PackageManagerService
 // ---------------------------------------------------------------------------
 
-export class PackageManagerService extends Effect.Service<PackageManagerService>()('PackageManagerService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class PackageManagerService extends Context.Service<PackageManagerService>()('PackageManagerService', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -46,7 +43,7 @@ export class PackageManagerService extends Effect.Service<PackageManagerService>
       for (const { file, pm } of lockChecks) {
         const lockExists = yield* fs
           .exists(pathService.join(cwd, file))
-          .pipe(Effect.catchAll(() => Effect.succeed(false)));
+          .pipe(Effect.catch(() => Effect.succeed(false)));
         if (lockExists) {
           yield* Effect.log('Package manager detected from lock file', { packageManager: pm, lockFile: file });
           return pm;
@@ -85,4 +82,6 @@ export class PackageManagerService extends Effect.Service<PackageManagerService>
 
     return { detect, installCommand, buildCommand };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

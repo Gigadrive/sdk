@@ -1,5 +1,5 @@
-import { Command } from '@effect/cli';
 import { Console, Effect } from 'effect';
+import { Command } from 'effect/cli';
 import { ProjectConfigService } from '../../../services/project-config';
 
 export const debugConfigCommand = Command.make('config', {}, () =>

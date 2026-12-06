@@ -1,6 +1,5 @@
-import { FileSystem, Path } from '@effect/platform';
-import { NodeContext } from '@effect/platform-node';
-import { Effect, Either, Layer } from 'effect';
+import { NodeServices } from '@effect/platform-node';
+import { Effect, FileSystem, Layer, Path, Result } from 'effect';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,9 +15,9 @@ import { makeTestFs, TestPathLayer } from './test-utils';
 import type { ConfigV4Container } from './v4';
 
 const run = <A, E>(
-  effect: Effect.Effect<A, E, Effect.Effect.Context<ReturnType<typeof normalizeContainers>>>,
+  effect: Effect.Effect<A, E, Effect.Services<ReturnType<typeof normalizeContainers>>>,
   files: Record<string, string>
-) => Effect.runPromise(Effect.either(effect.pipe(Effect.provide(Layer.merge(makeTestFs(files), TestPathLayer)))));
+) => Effect.runPromise(Effect.result(effect.pipe(Effect.provide(Layer.merge(makeTestFs(files), TestPathLayer)))));
 
 const normalize = (containers: Record<string, ConfigV4Container>, files: Record<string, string> = {}) =>
   run(normalizeContainers(containers, '/project'), files);
@@ -57,7 +56,7 @@ describe('normalizeContainers', () => {
     const result = await normalize({ web: { image: 'nginx:1.27' } });
 
     expect(result).toEqual(
-      Either.right({
+      Result.succeed({
         entrypoints: [
           {
             path: 'container:web',
@@ -100,7 +99,7 @@ describe('normalizeContainers', () => {
       { '/project/services/api/docker/Prod.Dockerfile': 'FROM node:22' }
     );
 
-    expect(Either.getOrThrow(result).entrypoints).toEqual([
+    expect(Result.getOrThrow(result).entrypoints).toEqual([
       {
         path: 'container:api',
         displayName: 'api',
@@ -132,7 +131,7 @@ describe('normalizeContainers', () => {
   it('accepts a string build context and defaults the Dockerfile name', async () => {
     const result = await normalize({ app: { build: '.' } }, { '/project/Dockerfile': 'FROM scratch' });
 
-    expect(Either.getOrThrow(result).entrypoints[0].container?.source).toEqual({
+    expect(Result.getOrThrow(result).entrypoints[0].container?.source).toEqual({
       type: 'dockerfile',
       context: '.',
       dockerfile: 'Dockerfile',
@@ -142,7 +141,7 @@ describe('normalizeContainers', () => {
   it('fails when the Dockerfile is missing', async () => {
     const result = await normalize({ app: { build: 'backend' } });
 
-    expect(Either.getLeft(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(
+    expect(Result.getFailure(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(
       "Container 'app' builds 'backend/Dockerfile', which does not exist."
     );
   });
@@ -150,7 +149,7 @@ describe('normalizeContainers', () => {
   it.each(['../outside', '/etc'])('refuses a build context outside the project: %s', async (context) => {
     const result = await normalize({ app: { build: context } });
 
-    expect(Either.isLeft(result)).toBe(true);
+    expect(Result.isFailure(result)).toBe(true);
     expect(JSON.stringify(result)).toContain('outside the project');
   });
 
@@ -172,17 +171,17 @@ describe('normalizeContainers', () => {
   ])('refuses the name %j and suggests %j', async (name, suggestion) => {
     const result = await normalize({ [name]: { image: 'nginx' } });
 
-    expect(Either.getLeft(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(
+    expect(Result.getFailure(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(
       `Container name '${name}' is invalid. The name is also the hostname the function reaches the container by, so it must be 1 to 63 lowercase letters, digits, '-' or '_', starting with a letter, and not 'localhost'. Try '${suggestion}'.`
     );
   });
 
   it.each(['a', 'web-1', 'my_app', `a${'0'.repeat(62)}`])('accepts the name %j', async (name) => {
-    expect(Either.isRight(await normalize({ [name]: { image: 'nginx' } }))).toBe(true);
+    expect(Result.isSuccess(await normalize({ [name]: { image: 'nginx' } }))).toBe(true);
   });
 
   it('normalizes a numeric user to a string', async () => {
-    const result = Either.getOrThrow(await normalize({ web: { image: 'nginx', user: 1000 } }));
+    const result = Result.getOrThrow(await normalize({ web: { image: 'nginx', user: 1000 } }));
 
     expect(result.entrypoints[0].container?.user).toBe('1000');
   });
@@ -209,7 +208,7 @@ describe('normalizeContainers', () => {
   ])('refuses a container with %s', async (_label, overrides, message) => {
     const result = await normalize({ web: { image: 'nginx', ...overrides } });
 
-    expect(Either.getLeft(result).pipe((left) => left._tag === 'Some' && left.value.message)).toContain(
+    expect(Result.getFailure(result).pipe((left) => left._tag === 'Some' && left.value.message)).toContain(
       `Container 'web' ${message}`
     );
   });
@@ -236,7 +235,7 @@ describe('normalizeContainers', () => {
   });
 
   it('collects sidecars with their memory and warns about function-only settings', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await normalize({
         redis: { image: 'redis:7-alpine', sidecar: true, port: 6379, max_duration: 10, schedule: 'rate(1 hour)' },
         search: { image: 'getmeili/meilisearch:v1.9', sidecar: true, memory: 512 },
@@ -312,7 +311,7 @@ services:
 volumes:
   db-data: {}
 `;
-    const result = Either.getOrThrow(await readCompose(compose));
+    const result = Result.getOrThrow(await readCompose(compose));
 
     expect(result.publicService).toBe('web');
     expect(result.containers).toEqual({
@@ -354,7 +353,7 @@ services:
       SECRET: \${MISSING}
       OTHER: $ALSO_MISSING
 `;
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readCompose(compose, { '/project/.env': 'TAG=1.4.2 # pinned\n# comment\n' })
     );
 
@@ -387,7 +386,7 @@ services:
     x-gigadrive:
       skip: true
 `;
-    const result = Either.getOrThrow(await readCompose(compose, { '/project/site.env': 'MODE=prod\n' }));
+    const result = Result.getOrThrow(await readCompose(compose, { '/project/site.env': 'MODE=prod\n' }));
 
     expect(result.publicService).toBe('site');
     expect(result.containers).toEqual({
@@ -409,7 +408,7 @@ services:
       target: prod
       args: [VERSION=2, EMPTY]
 `;
-    const result = Either.getOrThrow(await readCompose(compose, {}, 'deploy/compose.yaml'));
+    const result = Result.getOrThrow(await readCompose(compose, {}, 'deploy/compose.yaml'));
 
     expect(result.containers.api).toEqual({
       build: { context: 'deploy/api', dockerfile: 'Dockerfile.prod', target: 'prod', args: { VERSION: '2' } },
@@ -428,7 +427,7 @@ services:
       - { target: 53, published: "5353", protocol: udp }
       - { target: "\${WEB_PORT:-3000}", published: "8080" }
 `;
-    const result = Either.getOrThrow(await readCompose(compose));
+    const result = Result.getOrThrow(await readCompose(compose));
 
     expect(result.publicService).toBe('web');
     expect(result.containers.web).toEqual({ image: 'nginx', port: 3000 });
@@ -442,7 +441,7 @@ services:
     ports: ["80"]
     mem_limit: 8g
 `;
-    const result = Either.getOrThrow(await readCompose(compose));
+    const result = Result.getOrThrow(await readCompose(compose));
 
     expect(result.containers.web).toEqual({ build: { context: '.' }, port: 80 });
     expect(result.warnings).toEqual([
@@ -496,13 +495,13 @@ describe('dockerFunctionContainerName', () => {
 describe('readComposeContainers public service', () => {
   it('uses the only service that builds from source', async () => {
     const compose = 'services:\n  db:\n    image: postgres\n    ports: ["5432"]\n  web:\n    build: .\n';
-    expect(Either.getOrThrow(await readCompose(compose)).publicService).toBe('web');
+    expect(Result.getOrThrow(await readCompose(compose)).publicService).toBe('web');
   });
 
   it('prefers the service marked public over the one that builds', async () => {
     const compose =
       'services:\n  worker:\n    build: ./worker\n  site:\n    image: acme/site\n    x-gigadrive: { public: true }\n';
-    const result = Either.getOrThrow(await readCompose(compose));
+    const result = Result.getOrThrow(await readCompose(compose));
 
     expect(result.publicService).toBe('site');
     expect(result.containers.worker).toEqual({ build: { context: 'worker' }, sidecar: true });
@@ -511,7 +510,7 @@ describe('readComposeContainers public service', () => {
   it('does not count a build service marked as a sidecar', async () => {
     const compose =
       'services:\n  proxy:\n    build: ./proxy\n    x-gigadrive: { sidecar: true }\n  web:\n    build: .\n';
-    expect(Either.getOrThrow(await readCompose(compose)).publicService).toBe('web');
+    expect(Result.getOrThrow(await readCompose(compose)).publicService).toBe('web');
   });
 
   it.each([
@@ -533,7 +532,7 @@ describe('readComposeContainers public service', () => {
   ])('fails for %s', async (_label, compose, message) => {
     const result = await readCompose(compose);
 
-    expect(Either.getLeft(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(message);
+    expect(Result.getFailure(result).pipe((left) => left._tag === 'Some' && left.value.message)).toBe(message);
   });
 });
 
@@ -549,7 +548,7 @@ describe('readComposeContainers translation', () => {
     );
 
   const message = (result: Awaited<ReturnType<typeof readService>>) =>
-    Either.getLeft(result).pipe((left) => (left._tag === 'Some' ? left.value.message : undefined));
+    Result.getFailure(result).pipe((left) => (left._tag === 'Some' ? left.value.message : undefined));
 
   it('refuses build.dockerfile_inline instead of building ./Dockerfile', async () => {
     const compose = 'services:\n  web:\n    build:\n      dockerfile_inline: |\n        FROM alpine\n';
@@ -578,7 +577,7 @@ describe('readComposeContainers translation', () => {
     const dotEnv = Object.entries(variables)
       .map(([key, value]) => `${key}=${value}`)
       .join('\n');
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService(`environment:\n  VALUE: '${expression}'`, { '/project/.env': dotEnv })
     );
 
@@ -617,7 +616,7 @@ describe('readComposeContainers translation', () => {
   it('skips interpolation of services that are not deployed', async () => {
     const compose =
       "services:\n  web:\n    build: .\n  tools:\n    image: '${REQUIRED:?only for tools}'\n    profiles: [tools]\n";
-    expect(Either.isRight(await readCompose(compose))).toBe(true);
+    expect(Result.isSuccess(await readCompose(compose))).toBe(true);
   });
 
   it('reads .env values the way Compose does', async () => {
@@ -634,7 +633,7 @@ describe('readComposeContainers translation', () => {
       '# COMMENTED=1',
       'not a variable line',
     ].join('\n');
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService(
         [
           'environment:',
@@ -677,14 +676,14 @@ describe('readComposeContainers translation', () => {
     ['536870912', 512],
     ['536870912b', 512],
   ])('reads the memory limit %j as %i MB', async (limit, megabytes) => {
-    const result = Either.getOrThrow(await readService(`mem_limit: '${limit}'`));
+    const result = Result.getOrThrow(await readService(`mem_limit: '${limit}'`));
 
     expect(result.containers.web.memory).toBe(megabytes);
     expect(result.warnings).toEqual([]);
   });
 
   it('reads a numeric memory limit as bytes and prefers deploy limits', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService('mem_limit: 1073741824\ndeploy:\n  resources:\n    limits:\n      memory: 256M')
     );
 
@@ -692,7 +691,7 @@ describe('readComposeContainers translation', () => {
   });
 
   it('warns about a memory limit it cannot read', async () => {
-    const result = Either.getOrThrow(await readService("mem_limit: 'lots'"));
+    const result = Result.getOrThrow(await readService("mem_limit: 'lots'"));
 
     expect(result.containers.web.memory).toBeUndefined();
     expect(result.warnings).toEqual([
@@ -701,14 +700,14 @@ describe('readComposeContainers translation', () => {
   });
 
   it('treats a zero memory limit as no limit', async () => {
-    const result = Either.getOrThrow(await readService('mem_limit: 0'));
+    const result = Result.getOrThrow(await readService('mem_limit: 0'));
 
     expect(result.containers.web.memory).toBeUndefined();
     expect(result.warnings).toEqual([]);
   });
 
   it('reads long-syntax env_file entries', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService(
         'env_file:\n  - path: ./base.env\n  - path: ./local.env\n    required: false\n  - path: ./other.env',
         { '/project/base.env': 'A=1\nB=2\n' }
@@ -730,7 +729,7 @@ describe('readComposeContainers translation', () => {
   });
 
   it('does not read an absolute env_file as a project path', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService('env_file: /etc/app.env', { '/project/etc/app.env': 'LEAK=1\n' })
     );
 
@@ -741,7 +740,7 @@ describe('readComposeContainers translation', () => {
   });
 
   it('warns about extends and about a default override file next to the Compose file', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readService('extends:\n  file: common.yml\n  service: base', {
         '/project/docker-compose.override.yml': 'services: {}\n',
         '/project/compose.override.yaml': 'services: {}\n',
@@ -756,7 +755,7 @@ describe('readComposeContainers translation', () => {
   });
 
   it('does not look for override files next to a custom-named Compose file', async () => {
-    const result = Either.getOrThrow(
+    const result = Result.getOrThrow(
       await readCompose(
         'services:\n  web:\n    build: .\n',
         { '/project/deploy/compose.override.yaml': 'services: {}\n' },
@@ -768,7 +767,7 @@ describe('readComposeContainers translation', () => {
   });
 
   it('normalizes a numeric user to a string', async () => {
-    expect(Either.getOrThrow(await readService('user: 1000')).containers.web.user).toBe('1000');
+    expect(Result.getOrThrow(await readService('user: 1000')).containers.web.user).toBe('1000');
   });
 
   it.each([
@@ -776,7 +775,7 @@ describe('readComposeContainers translation', () => {
     ["user: ''", "Container 'web' sets an empty or overlong user"],
     ["user: '${RUN_AS}'", "Container 'web' sets an empty or overlong user"],
   ])('fails in normalizeContainers for %j, as gigadrive.yaml would', async (line, expected) => {
-    const imported = Either.getOrThrow(await readService(line));
+    const imported = Result.getOrThrow(await readService(line));
     const result = await normalize(imported.containers);
 
     expect(message(result)).toContain(expected);
@@ -821,15 +820,15 @@ describe('symbolic links', () => {
   });
 
   const runNode = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
-    Effect.runPromise(Effect.either(effect.pipe(Effect.provide(NodeContext.layer))));
+    Effect.runPromise(Effect.result(effect.pipe(Effect.provide(NodeServices.layer))));
 
   const write = (file: string, content: string) => {
     mkdirSync(join(projectFolder, file, '..'), { recursive: true });
     writeFileSync(join(projectFolder, file), content);
   };
 
-  const failure = (result: Either.Either<unknown, { message: string }>) =>
-    Either.getLeft(result).pipe((left) => (left._tag === 'Some' ? left.value.message : undefined));
+  const failure = (result: Result.Result<unknown, { message: string }>) =>
+    Result.getFailure(result).pipe((left) => (left._tag === 'Some' ? left.value.message : undefined));
 
   it('refuses an env_file that links outside the project', async () => {
     write('compose.yaml', 'services:\n  web:\n    build: .\n    env_file: app.env\n');
@@ -900,13 +899,13 @@ describe('symbolic links', () => {
     symlinkSync(join(projectFolder, 'docker/Dockerfile'), join(projectFolder, 'Dockerfile'));
     symlinkSync(join(outside, 'does-not-exist.env'), join(projectFolder, 'gone.env'));
 
-    const imported = Either.getOrThrow(await runNode(readComposeContainers('compose.yaml', projectFolder)));
+    const imported = Result.getOrThrow(await runNode(readComposeContainers('compose.yaml', projectFolder)));
     expect(imported.containers.web.env).toEqual({ MODE: 'prod' });
     expect(imported.warnings).toEqual([
       "Compose service 'web' reads env_file 'gone.env', which is not in the deployed source. Set those variables in the console instead.",
     ]);
 
-    const normalized = Either.getOrThrow(await runNode(normalizeContainers(imported.containers, projectFolder)));
+    const normalized = Result.getOrThrow(await runNode(normalizeContainers(imported.containers, projectFolder)));
     expect(normalized.entrypoints[0].container?.source).toEqual({
       type: 'dockerfile',
       context: '.',
@@ -919,6 +918,6 @@ describe('symbolic links', () => {
     const alias = join(projectFolder, '..', 'alias');
     symlinkSync(projectFolder, alias);
 
-    expect(Either.isRight(await runNode(normalizeContainers({ app: { build: '.' } }, alias)))).toBe(true);
+    expect(Result.isSuccess(await runNode(normalizeContainers({ app: { build: '.' } }, alias)))).toBe(true);
   });
 });

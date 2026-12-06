@@ -1,5 +1,5 @@
-import { Command } from '@effect/cli';
 import { Console, Effect } from 'effect';
+import { Command } from 'effect/cli';
 import { AuthService } from '../../services/auth';
 
 export const loginCommand = Command.make('login', {}, () =>
@@ -9,7 +9,7 @@ export const loginCommand = Command.make('login', {}, () =>
     const auth = yield* AuthService;
     yield* auth.login;
 
-    const info = yield* auth.getUserInfo.pipe(Effect.catchAll(() => Effect.succeed({})));
+    const info = yield* auth.getUserInfo.pipe(Effect.catch(() => Effect.succeed({})));
 
     const name = auth.inferUserName(info);
     yield* Console.log(`You are now logged in as ${name}.`);

@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Layer, Logger, LogLevel, Option } from 'effect';
+import { Effect, FileSystem, Layer, Option, Path, References } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { ProjectLinkService } from './project-link';
 
@@ -36,7 +35,7 @@ const makeTestLayer = (initialFiles: Record<string, string> = {}) => {
     Layer.succeed(Path.Path, mockPath)
   );
   const layer = Layer.provide(ProjectLinkService.Default, platformLayer).pipe(
-    Layer.provideMerge(Logger.minimumLogLevel(LogLevel.None))
+    Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, 'None'))
   );
   return { layer, files };
 };
@@ -51,7 +50,12 @@ const LINK_PATH = `${PROJECT}/.gigadrive/project.json`;
 describe('ProjectLinkService.load', () => {
   it('returns None when the directory is not linked', async () => {
     const { layer } = makeTestLayer();
-    const result = await Effect.runPromise(Effect.provide(ProjectLinkService.load(PROJECT), layer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        ProjectLinkService.use((s) => s.load(PROJECT)),
+        layer
+      )
+    );
     expect(Option.isNone(result)).toBe(true);
   });
 
@@ -59,7 +63,12 @@ describe('ProjectLinkService.load', () => {
     const { layer } = makeTestLayer({
       [LINK_PATH]: JSON.stringify({ applicationId: 'app-1', organizationId: 'org-1' }),
     });
-    const result = await Effect.runPromise(Effect.provide(ProjectLinkService.load(PROJECT), layer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        ProjectLinkService.use((s) => s.load(PROJECT)),
+        layer
+      )
+    );
     expect(Option.isSome(result)).toBe(true);
     if (Option.isSome(result)) {
       expect(result.value.applicationId).toBe('app-1');
@@ -70,9 +79,10 @@ describe('ProjectLinkService.load', () => {
   it('fails with ProjectLinkReadError on invalid JSON', async () => {
     const { layer } = makeTestLayer({ [LINK_PATH]: 'not-json' });
     const result = await Effect.runPromise(
-      Effect.provide(ProjectLinkService.load(PROJECT), layer).pipe(
-        Effect.catchTag('ProjectLinkReadError', (err) => Effect.succeed({ message: err.message }))
-      )
+      Effect.provide(
+        ProjectLinkService.use((s) => s.load(PROJECT)),
+        layer
+      ).pipe(Effect.catchTag('ProjectLinkReadError', (err) => Effect.succeed({ message: err.message })))
     );
     expect(result).toMatchObject({ message: expect.stringContaining('invalid JSON') });
   });
@@ -80,9 +90,10 @@ describe('ProjectLinkService.load', () => {
   it('fails with ProjectLinkReadError on invalid schema', async () => {
     const { layer } = makeTestLayer({ [LINK_PATH]: JSON.stringify({ nope: true }) });
     const result = await Effect.runPromise(
-      Effect.provide(ProjectLinkService.load(PROJECT), layer).pipe(
-        Effect.catchTag('ProjectLinkReadError', (err) => Effect.succeed({ message: err.message }))
-      )
+      Effect.provide(
+        ProjectLinkService.use((s) => s.load(PROJECT)),
+        layer
+      ).pipe(Effect.catchTag('ProjectLinkReadError', (err) => Effect.succeed({ message: err.message })))
     );
     expect(result).toMatchObject({ message: expect.stringContaining('invalid schema') });
   });
@@ -92,7 +103,10 @@ describe('ProjectLinkService.resolve', () => {
   it('fails with ProjectNotLinkedError when not linked', async () => {
     const { layer } = makeTestLayer();
     const result = await Effect.runPromise(
-      Effect.provide(ProjectLinkService.resolve(PROJECT), layer).pipe(
+      Effect.provide(
+        ProjectLinkService.use((s) => s.resolve(PROJECT)),
+        layer
+      ).pipe(
         Effect.catchTag('ProjectNotLinkedError', (err) =>
           Effect.succeed({ _tag: 'caught' as const, dir: err.directory })
         )
@@ -103,7 +117,12 @@ describe('ProjectLinkService.resolve', () => {
 
   it('returns the link when linked', async () => {
     const { layer } = makeTestLayer({ [LINK_PATH]: JSON.stringify({ applicationId: 'app-9' }) });
-    const result = await Effect.runPromise(Effect.provide(ProjectLinkService.resolve(PROJECT), layer));
+    const result = await Effect.runPromise(
+      Effect.provide(
+        ProjectLinkService.use((s) => s.resolve(PROJECT)),
+        layer
+      )
+    );
     expect(result.applicationId).toBe('app-9');
   });
 });
@@ -116,7 +135,10 @@ describe('ProjectLinkService.save', () => {
   it('writes project.json with the application and organization', async () => {
     const { layer, files } = makeTestLayer();
     await Effect.runPromise(
-      Effect.provide(ProjectLinkService.save(PROJECT, { applicationId: 'app-2', organizationId: 'org-2' }), layer)
+      Effect.provide(
+        ProjectLinkService.use((s) => s.save(PROJECT, { applicationId: 'app-2', organizationId: 'org-2' })),
+        layer
+      )
     );
     expect(files.has(LINK_PATH)).toBe(true);
     expect(JSON.parse(files.get(LINK_PATH)!)).toEqual({ applicationId: 'app-2', organizationId: 'org-2' });
@@ -126,7 +148,12 @@ describe('ProjectLinkService.save', () => {
 describe('ProjectLinkService.remove', () => {
   it('removes an existing link file', async () => {
     const { layer, files } = makeTestLayer({ [LINK_PATH]: JSON.stringify({ applicationId: 'app-3' }) });
-    await Effect.runPromise(Effect.provide(ProjectLinkService.remove(PROJECT), layer));
+    await Effect.runPromise(
+      Effect.provide(
+        ProjectLinkService.use((s) => s.remove(PROJECT)),
+        layer
+      )
+    );
     expect(files.has(LINK_PATH)).toBe(false);
   });
 });

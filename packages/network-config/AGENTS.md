@@ -13,7 +13,7 @@ must default-export the config object (`module.exports` for CommonJS files),
 optionally wrapped in the `defineConfig` helper for type inference. User
 configs should import the helper from the dependency-free
 `@gigadrive/network-config/define-config` subpath — the package root eagerly
-imports the `effect` / `@effect/platform` peer dependencies, which package
+imports the `effect` peer dependency, which package
 managers that don't auto-install peers won't have present. Note that this
 executes user code at config-read time — the same trust model as
 `build_commands`. The loaded object still goes through the same AJV schema

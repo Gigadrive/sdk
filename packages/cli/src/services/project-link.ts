@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option, Schema } from 'effect';
+import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from 'effect';
 import type { ProjectLink } from '../domain';
 import { ProjectLink as ProjectLinkSchema } from '../domain';
 import { ProjectLinkReadError, ProjectLinkWriteError, ProjectNotLinkedError } from '../errors';
@@ -15,10 +14,8 @@ import { ProjectLinkReadError, ProjectLinkWriteError, ProjectNotLinkedError } fr
 const LINK_DIR = '.gigadrive';
 const LINK_FILE = 'project.json';
 
-export class ProjectLinkService extends Effect.Service<ProjectLinkService>()('ProjectLinkService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class ProjectLinkService extends Context.Service<ProjectLinkService>()('ProjectLinkService', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -43,7 +40,7 @@ export class ProjectLinkService extends Effect.Service<ProjectLinkService>()('Pr
         catch: () => new ProjectLinkReadError({ message: `${LINK_DIR}/${LINK_FILE} contains invalid JSON` }),
       });
 
-      const link = yield* Schema.decodeUnknown(ProjectLinkSchema)(json).pipe(
+      const link = yield* Schema.decodeUnknownEffect(ProjectLinkSchema)(json).pipe(
         Effect.mapError(() => new ProjectLinkReadError({ message: `${LINK_DIR}/${LINK_FILE} has an invalid schema` }))
       );
 
@@ -87,8 +84,8 @@ export class ProjectLinkService extends Effect.Service<ProjectLinkService>()('Pr
 
     /** Remove the project link file, treating a missing file as success. */
     const remove = Effect.fn('ProjectLinkService.remove')(function* (projectFolder: string) {
-      // `force: true` makes removing a missing file a no-op (@effect/platform swallows the
-      // NotFound SystemError); genuine failures (e.g. permissions) still surface below.
+      // `force: true` makes removing a missing file a no-op; genuine failures (e.g.
+      // permissions) still surface below.
       yield* fs
         .remove(linkFile(projectFolder), { force: true })
         .pipe(
@@ -101,4 +98,6 @@ export class ProjectLinkService extends Effect.Service<ProjectLinkService>()('Pr
 
     return { load, resolve, save, remove };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

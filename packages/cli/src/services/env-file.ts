@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect, Option } from 'effect';
+import { Context, Effect, FileSystem, Layer, Option, Path } from 'effect';
 import { EnvFileReadError, EnvFileWriteError } from '../errors';
 import { serializeEnv, type EnvEntry } from '../lib/dotenv';
 
@@ -11,10 +10,8 @@ import { serializeEnv, type EnvEntry } from '../lib/dotenv';
 // mode 0o600, mirroring AuthStorageService.
 // ---------------------------------------------------------------------------
 
-export class EnvFileService extends Effect.Service<EnvFileService>()('EnvFileService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class EnvFileService extends Context.Service<EnvFileService>()('EnvFileService', {
+  make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
 
@@ -95,4 +92,6 @@ export class EnvFileService extends Effect.Service<EnvFileService>()('EnvFileSer
 
     return { exists, read, write, ensureGitignored };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

@@ -1,31 +1,25 @@
-import { Command, Options } from '@effect/cli';
 import { Console, Effect, Option } from 'effect';
+import { Command, Flag } from 'effect/cli';
 import { ApiClientService } from '../../services/api-client';
 
-const listOrgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Only list applications belonging to this organization ID'),
-  Options.optional
+const listOrgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Only list applications belonging to this organization ID'),
+  Flag.optional
 );
 
-const createOrgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Organization ID that will own the application')
+const createOrgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Organization ID that will own the application')
 );
 
-const nameOption = Options.text('name').pipe(
-  Options.withAlias('n'),
-  Options.withDescription('Application display name')
-);
+const nameOption = Flag.String('name').pipe(Flag.withAlias('n'), Flag.withDescription('Application display name'));
 
-const slugOption = Options.text('slug').pipe(
-  Options.withDescription('Optional lowercase application slug'),
-  Options.optional
-);
+const slugOption = Flag.String('slug').pipe(Flag.withDescription('Optional lowercase application slug'), Flag.optional);
 
-const rootDirectoryOption = Options.text('root-directory').pipe(
-  Options.withDescription('Optional project directory relative to the repository root'),
-  Options.optional
+const rootDirectoryOption = Flag.String('root-directory').pipe(
+  Flag.withDescription('Optional project directory relative to the repository root'),
+  Flag.optional
 );
 
 const appsListCommand = Command.make('list', { org: listOrgOption }, ({ org }) =>

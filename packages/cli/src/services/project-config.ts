@@ -19,7 +19,7 @@ import {
   postProcessConfig,
   RawConfigReader,
 } from '@gigadrive/network-config';
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { ConfigNotFoundError, ConfigParseError, ConfigValidationError } from '../errors';
 
 // ---------------------------------------------------------------------------
@@ -60,11 +60,8 @@ const wrapParseErrors = <A, R>(effect: Effect.Effect<A, ParseConfigErrors, R>) =
 // ProjectConfigService
 // ---------------------------------------------------------------------------
 
-export class ProjectConfigService extends Effect.Service<ProjectConfigService>()('ProjectConfigService', {
-  accessors: true,
-  dependencies: [NetworkConfigLive],
-
-  effect: Effect.gen(function* () {
+export class ProjectConfigService extends Context.Service<ProjectConfigService>()('ProjectConfigService', {
+  make: Effect.gen(function* () {
     const rawReader = yield* RawConfigReader;
 
     const resolve = Effect.fn('ProjectConfigService.resolve')(function* (cwd: string) {
@@ -161,4 +158,7 @@ export class ProjectConfigService extends Effect.Service<ProjectConfigService>()
 
     return { resolve };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(Layer.provide([NetworkConfigLive]));
+}

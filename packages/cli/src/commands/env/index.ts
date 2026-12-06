@@ -1,61 +1,65 @@
-import { Args, Command, Options, Prompt } from '@effect/cli';
 import { Console, Effect, Option } from 'effect';
+import { Argument, Command, Flag, Prompt } from 'effect/cli';
 import { EnvVarNotFoundError, InvalidEnvVarFormatError } from '../../errors';
 import { ApiClientService } from '../../services/api-client';
 import { EnvFileService } from '../../services/env-file';
 import { LocalCredentialsService } from '../../services/local-credentials';
 import { ProjectLinkService } from '../../services/project-link';
 
-const appOption = Options.text('app').pipe(
-  Options.withAlias('a'),
-  Options.withDescription('Operate on this application (overrides the linked application)'),
-  Options.optional
+const appOption = Flag.String('app').pipe(
+  Flag.withAlias('a'),
+  Flag.withDescription('Operate on this application (overrides the linked application)'),
+  Flag.optional
 );
 
-const orgOption = Options.text('org').pipe(
-  Options.withAlias('o'),
-  Options.withDescription('Operate on this organization instead of an application'),
-  Options.optional
+const orgOption = Flag.String('org').pipe(
+  Flag.withAlias('o'),
+  Flag.withDescription('Operate on this organization instead of an application'),
+  Flag.optional
 );
 
-const sensitiveOption = Options.boolean('sensitive').pipe(
-  Options.withDescription('Store the value as sensitive (hidden in API responses)')
+const sensitiveOption = Flag.Boolean('sensitive').pipe(
+  Flag.withDescription('Store the value as sensitive (hidden in API responses)'),
+  Flag.withDefault(false)
 );
 
-const envIdOption = Options.text('env').pipe(
-  Options.withAlias('e'),
-  Options.withDescription('Environment ID for an environment-scoped variable (application scope only)'),
-  Options.optional
+const envIdOption = Flag.String('env').pipe(
+  Flag.withAlias('e'),
+  Flag.withDescription('Environment ID for an environment-scoped variable (application scope only)'),
+  Flag.optional
 );
 
-const keyValueArg = Args.text({ name: 'key=value' }).pipe(
-  Args.withDescription('Variable assignment, e.g. DATABASE_URL=postgres://user:pass@host/db')
+const keyValueArg = Argument.String('key=value').pipe(
+  Argument.withDescription('Variable assignment, e.g. DATABASE_URL=postgres://user:pass@host/db')
 );
 
-const keyOrIdArg = Args.text({ name: 'key-or-id' }).pipe(Args.withDescription('Variable key or ID to remove'));
+const keyOrIdArg = Argument.String('key-or-id').pipe(Argument.withDescription('Variable key or ID to remove'));
 
-const fileArg = Args.text({ name: 'file' }).pipe(
-  Args.withDescription('Output file to write (default: .env.local)'),
-  Args.optional
+const fileArg = Argument.String('file').pipe(
+  Argument.withDescription('Output file to write (default: .env.local)'),
+  Argument.optional
 );
 
-const environmentOption = Options.text('environment').pipe(
-  Options.withAlias('e'),
-  Options.withDescription('Environment slug to resolve overrides for (e.g. preview). Omit for the local baseline'),
-  Options.optional
+const environmentOption = Flag.String('environment').pipe(
+  Flag.withAlias('e'),
+  Flag.withDescription('Environment slug to resolve overrides for (e.g. preview). Omit for the local baseline'),
+  Flag.optional
 );
 
-const yesOption = Options.boolean('yes').pipe(
-  Options.withAlias('y'),
-  Options.withDescription('Overwrite an existing file without confirmation')
+const yesOption = Flag.Boolean('yes').pipe(
+  Flag.withAlias('y'),
+  Flag.withDescription('Overwrite an existing file without confirmation'),
+  Flag.withDefault(false)
 );
 
-const withCredentialsOption = Options.boolean('with-credentials').pipe(
-  Options.withDescription('Also provision API-key credentials so the local app can call the API as this application')
+const withCredentialsOption = Flag.Boolean('with-credentials').pipe(
+  Flag.withDescription('Also provision API-key credentials so the local app can call the API as this application'),
+  Flag.withDefault(false)
 );
 
-const rotateOption = Options.boolean('rotate').pipe(
-  Options.withDescription('Force a fresh API key when provisioning credentials, revoking the previous one')
+const rotateOption = Flag.Boolean('rotate').pipe(
+  Flag.withDescription('Force a fresh API key when provisioning credentials, revoking the previous one'),
+  Flag.withDefault(false)
 );
 
 /**
@@ -222,7 +226,7 @@ const envPullCommand = Command.make(
       const existing = yield* envFile.read(target);
       if (Option.isSome(existing) && !yes) {
         const overwrite = yield* Prompt.run(
-          Prompt.confirm({ message: `${target} already exists. Overwrite?`, initial: false })
+          Prompt.Confirm({ message: `${target} already exists. Overwrite?`, initial: false })
         );
         if (!overwrite) {
           return yield* Console.log('Cancelled.');
@@ -257,7 +261,7 @@ const envPullCommand = Command.make(
     }).pipe(
       Effect.catchTags({
         // Ctrl+C during the overwrite prompt is a deliberate cancel — exit 0.
-        QuitException: () => Console.log('Cancelled.'),
+        QuitError: () => Console.log('Cancelled.'),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))

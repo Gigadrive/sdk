@@ -9,7 +9,7 @@ import type { ConfigV4 } from './v4';
  *
  * Prefer importing from the `@gigadrive/network-config/define-config` subpath:
  * it is dependency-free, whereas the package root eagerly imports peer
- * dependencies (`effect`, `@effect/platform`) that package managers which do
+ * dependencies (`effect`) that package managers which do
  * not auto-install peers (e.g. Yarn) will not have installed.
  *
  * Note that a `gigadrive.ts` config is executed as code when the config is

@@ -1,5 +1,4 @@
-import { FileSystem, Path } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem, Path } from 'effect';
 import type { FrameworkDefaultConfig } from '../types';
 import { DEFAULT_RUBY_RUNTIME } from './ruby-runtime';
 
@@ -66,7 +65,7 @@ export const refineRubyPublicDirectory = Effect.fn('refineRubyPublicDirectory')(
   const pathService = yield* Path.Path;
   const exists = yield* fs
     .exists(pathService.join(projectFolder, defaults.assetsDir))
-    .pipe(Effect.catchAll(() => Effect.succeed(false)));
+    .pipe(Effect.catch(() => Effect.succeed(false)));
   if (exists) {
     return defaults;
   }

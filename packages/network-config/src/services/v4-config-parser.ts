@@ -1,5 +1,5 @@
 import { getFilesForPattern } from '@gigadrive/build-utils';
-import { Effect } from 'effect';
+import { Context, Effect, Layer } from 'effect';
 import { minimatch } from 'minimatch';
 import { posix } from 'node:path';
 import safeRegex from 'safe-regex2';
@@ -474,10 +474,8 @@ const parseContainers = Effect.fn('parseContainers')(function* (
 
 // -- Service ----------------------------------------------------------------------------------
 
-export class V4ConfigParser extends Effect.Service<V4ConfigParser>()('V4ConfigParser', {
-  accessors: true,
-
-  effect: Effect.succeed({
+export class V4ConfigParser extends Context.Service<V4ConfigParser>()('V4ConfigParser', {
+  make: Effect.succeed({
     /**
      * Parses a ConfigV4 into a NormalizedConfig.
      *
@@ -528,4 +526,6 @@ export class V4ConfigParser extends Effect.Service<V4ConfigParser>()('V4ConfigPa
       };
     }),
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

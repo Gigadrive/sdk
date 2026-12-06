@@ -18,7 +18,7 @@ const refineRailsAssets = Effect.fn('refineRailsAssets')(function* (
   projectFolder: string
 ) {
   const gems = yield* readDependencies(projectFolder, 'ruby').pipe(
-    Effect.catchAll(() => Effect.succeed(new Set<string>()))
+    Effect.catch(() => Effect.succeed(new Set<string>()))
   );
   const withPublicDirectory = yield* refineRubyPublicDirectory(defaults, projectFolder);
   return ASSET_PIPELINE_GEMS.some((gem) => gems.has(gem))

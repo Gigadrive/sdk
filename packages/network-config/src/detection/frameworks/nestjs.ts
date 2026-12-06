@@ -1,5 +1,4 @@
-import { FileSystem } from '@effect/platform';
-import { Effect } from 'effect';
+import { Effect, FileSystem } from 'effect';
 import type { FrameworkDefaultConfig, FrameworkDefinition } from '../types';
 
 interface NestCliJson {
@@ -87,7 +86,7 @@ export const nestjs: FrameworkDefinition = {
       const fs = yield* FileSystem.FileSystem;
       const content = yield* fs
         .readFileString(`${projectFolder}/nest-cli.json`)
-        .pipe(Effect.catchAll(() => Effect.succeed(undefined)));
+        .pipe(Effect.catch(() => Effect.succeed(undefined)));
 
       if (!content) return defaults;
 

@@ -1,5 +1,5 @@
 import { ApiError, GigadriveClient } from '@gigadrive/sdk';
-import { Config, Effect, Option, Redacted, Runtime } from 'effect';
+import { Config, Context, Effect, Layer, Option, Redacted } from 'effect';
 import { ApiRequestError } from '../errors';
 import { AuthService } from './auth';
 
@@ -12,12 +12,12 @@ import { AuthService } from './auth';
 // exactly one place.
 // ---------------------------------------------------------------------------
 
-const ApiBaseUrl = Config.string('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('https://api.gigadrive.network'));
+const ApiBaseUrl = Config.String('GIGADRIVE_API_BASE_URL').pipe(Config.withDefault('https://api.gigadrive.network'));
 const ServiceCredentials = Config.all({
-  bearerToken: Config.redacted('GIGADRIVE_BEARER_TOKEN').pipe(Config.option),
-  clientId: Config.string('GIGADRIVE_CLIENT_ID').pipe(Config.option),
-  clientSecret: Config.redacted('GIGADRIVE_CLIENT_SECRET').pipe(Config.option),
-  refreshToken: Config.redacted('GIGADRIVE_REFRESH_TOKEN').pipe(Config.option),
+  bearerToken: Config.Redacted('GIGADRIVE_BEARER_TOKEN').pipe(Config.option),
+  clientId: Config.String('GIGADRIVE_CLIENT_ID').pipe(Config.option),
+  clientSecret: Config.Redacted('GIGADRIVE_CLIENT_SECRET').pipe(Config.option),
+  refreshToken: Config.Redacted('GIGADRIVE_REFRESH_TOKEN').pipe(Config.option),
 });
 
 /** Map any error thrown by an SDK call into a tagged {@link ApiRequestError}. */
@@ -33,14 +33,12 @@ export const toApiRequestError = (error: unknown): ApiRequestError => {
   return new ApiRequestError({ message: error instanceof Error ? error.message : String(error) });
 };
 
-export class ApiClientService extends Effect.Service<ApiClientService>()('ApiClientService', {
-  accessors: true,
-
-  effect: Effect.gen(function* () {
+export class ApiClientService extends Context.Service<ApiClientService>()('ApiClientService', {
+  make: Effect.gen(function* () {
     const baseUrl = yield* ApiBaseUrl;
     const serviceCredentials = yield* ServiceCredentials;
     const authService = yield* AuthService;
-    const runPromise = Runtime.runPromise(yield* Effect.runtime<never>());
+    const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
 
     /**
      * Sends every request with a current access token. A long command (a
@@ -109,4 +107,6 @@ export class ApiClientService extends Effect.Service<ApiClientService>()('ApiCli
 
     return { getClient, request };
   }),
-}) {}
+}) {
+  static readonly Default = Layer.effect(this, this.make);
+}

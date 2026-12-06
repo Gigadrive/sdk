@@ -1,4 +1,4 @@
-import { Console, Duration, Effect, Option, Schema } from 'effect';
+import { Console, Context, Duration, Effect, Layer, Option, Schema, Semaphore } from 'effect';
 import process from 'node:process';
 import open from 'open';
 import { DeviceAuthorizationResponse, type OAuthClientConfig, type StoredAuthData } from '../domain';
@@ -43,11 +43,8 @@ const usable = (expiresAt: number) => Date.now() < expiresAt - TOKEN_REFRESH_MAR
 // AuthService
 // ---------------------------------------------------------------------------
 
-export class AuthService extends Effect.Service<AuthService>()('AuthService', {
-  accessors: true,
-  dependencies: [OAuthConfigService.Default, AuthStorageService.Default],
-
-  effect: Effect.gen(function* () {
+export class AuthService extends Context.Service<AuthService>()('AuthService', {
+  make: Effect.gen(function* () {
     const oauthConfig = yield* OAuthConfigService;
     const storage = yield* AuthStorageService;
 
@@ -56,7 +53,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
     let tokenExpirationTime = 0;
     // One refresh at a time: parallel requests (a concurrent `cp`) would
     // otherwise each spend the same refresh token, and the IDP rotates it.
-    const refreshLock = yield* Effect.makeSemaphore(1);
+    const refreshLock = yield* Semaphore.make(1);
 
     const logout = Effect.gen(function* () {
       accessToken = null;
@@ -100,15 +97,16 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
           catch: () => new DeviceAuthorizationError({ message: 'Failed to parse device authorization response' }),
         });
 
-        return yield* Schema.decodeUnknown(DeviceAuthorizationResponse)(json).pipe(
+        return yield* Schema.decodeUnknownEffect(DeviceAuthorizationResponse)(json).pipe(
           Effect.mapError(
             () => new DeviceAuthorizationError({ message: 'Invalid device authorization response schema' })
           )
         );
       }).pipe(
-        Effect.timeoutFail({
+        Effect.timeoutOrElse({
           duration: Duration.seconds(REQUEST_TIMEOUT_SECONDS),
-          onTimeout: () => new DeviceAuthorizationError({ message: 'Device authorization request timed out' }),
+          orElse: () =>
+            Effect.fail(new DeviceAuthorizationError({ message: 'Device authorization request timed out' })),
         })
       );
 
@@ -187,10 +185,9 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
           const result = yield* pollTokenOnce(config, device.device_code).pipe(
             // A hung poll must not stall the loop: on timeout treat it as pending so
             // the next iteration re-checks the expiry deadline.
-            Effect.timeoutTo({
+            Effect.timeoutOrElse({
               duration: Duration.seconds(REQUEST_TIMEOUT_SECONDS),
-              onSuccess: (value) => value,
-              onTimeout: () => ({ kind: 'pending' }) as const,
+              orElse: () => Effect.succeed({ kind: 'pending' } as const),
             })
           );
           switch (result.kind) {
@@ -218,7 +215,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
     // (Claude-Code style) and Ctrl+C to cancel. Never completes on its own — the
     // poll loop wins the race and interrupts this, restoring the terminal.
     const watchCopyKey = (url: string) =>
-      Effect.async<never, LoginFlowError>((resume) => {
+      Effect.callback<never, LoginFlowError>((resume) => {
         const stdin = process.stdin;
         if (!stdin.isTTY) {
           // Not interactive: nothing to listen for; wait to be interrupted.
@@ -266,7 +263,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
       if (interactive) {
         // Best-effort: the URL is printed above regardless. Route through the Effect
         // runtime so a spawn/DISPLAY failure can't become an unhandled rejection.
-        yield* Effect.tryPromise(() => open(verificationUriComplete)).pipe(Effect.catchAll(() => Effect.void));
+        yield* Effect.tryPromise(() => open(verificationUriComplete)).pipe(Effect.catch(() => Effect.void));
         yield* Console.log('We tried to open your browser automatically. If it did not open, use the URL above.');
         yield* Console.log('Press "c" to copy the URL to your clipboard, or Ctrl+C to cancel.');
       }
@@ -337,7 +334,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
           // CLI process may have refreshed first).
           const current = yield* storage.load.pipe(Effect.orElseSucceed(() => Option.none<StoredAuthData>()));
           if (Option.isSome(current) && current.value.refreshToken === authData.refreshToken) {
-            yield* logout.pipe(Effect.catchAll(() => Effect.void));
+            yield* logout.pipe(Effect.catch(() => Effect.void));
           }
           return yield* Effect.fail(
             new TokenRefreshError({
@@ -373,7 +370,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
           accessToken,
           tokenExpirationTime,
         })
-        .pipe(Effect.catchAll(() => Effect.void));
+        .pipe(Effect.catch(() => Effect.void));
 
       yield* Effect.logDebug('Access token refreshed');
       return true as const;
@@ -389,7 +386,7 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
 
       // Try to load from storage
       const stored: Option.Option<StoredAuthData> = yield* storage.load.pipe(
-        Effect.catchAll(() => Effect.succeed(Option.none<StoredAuthData>()))
+        Effect.catch(() => Effect.succeed(Option.none<StoredAuthData>()))
       );
       Option.match(stored, {
         onNone: () => {},
@@ -499,4 +496,9 @@ export class AuthService extends Effect.Service<AuthService>()('AuthService', {
 
     return { login, logout, getAccessToken, getUserInfo, refreshAccessToken, inferUserName };
   }),
-}) {}
+}) {
+  static readonly DefaultWithoutDependencies = Layer.effect(this, this.make);
+  static readonly Default = this.DefaultWithoutDependencies.pipe(
+    Layer.provide([OAuthConfigService.Default, AuthStorageService.Default])
+  );
+}
