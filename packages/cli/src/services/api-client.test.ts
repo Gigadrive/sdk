@@ -153,15 +153,11 @@ describe('ApiClientService', () => {
     expect(result).toMatchObject({ status: 500, message: 'boom' });
   });
 
-  it('tells a user whose sign-in lacks a scope to sign in again', async () => {
-    globalThis.fetch = vi
-      .fn()
-      .mockResolvedValue(
-        new Response(
-          JSON.stringify({ error: "Insufficient scope: This operation requires the 'network:domains:read' scope" }),
-          { status: 403 }
-        )
-      );
+  it.each([
+    "Insufficient scope: This operation requires the 'network:domains:read' scope",
+    'Insufficient scope: requires network:storage_s3_credentials:write',
+  ])('tells a user whose sign-in lacks a scope to sign in again (%s)', async (error) => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error }), { status: 403 }));
 
     const message = await Effect.runPromise(
       Effect.provide(listApps, makeTestLayer()).pipe(
@@ -170,9 +166,7 @@ describe('ApiClientService', () => {
       )
     );
 
-    expect(message).toBe(
-      'Insufficient scope: This operation requires the \'network:domains:read\' scope. Run "gigadrive login" again to grant the CLI this permission.'
-    );
+    expect(message).toBe(`${error}. Run "gigadrive login" again to grant the CLI this permission.`);
   });
 
   it('does not suggest signing in again for a scope the login never requests', async () => {

@@ -35,7 +35,7 @@ export const toApiRequestError = (error: unknown): ApiRequestError => {
 };
 
 // The API words it "requires 'x' scope" or "requires x".
-const MISSING_SCOPE = /^Insufficient scope: (?:This operation )?requires (?:the )?'?([a-z_:]+)'?/;
+const MISSING_SCOPE = /^Insufficient scope: (?:This operation )?requires (?:the )?'?([a-z0-9_:]+)'?/;
 
 /**
  * A sign-in from an older CLI holds fewer scopes than the CLI now requests,
