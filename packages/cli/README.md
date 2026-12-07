@@ -35,8 +35,9 @@ gigadrive env pull                                      # write non-sensitive va
 ```
 
 `env set` updates the variable in place when the key already exists in that
-scope and environment (`Updated KEY.` instead of `Set KEY.`). A sensitive
-variable stays sensitive.
+scope and environment (`Updated KEY.` instead of `Set KEY.`, or
+`Updated KEY in Production.` with `--env`). A sensitive variable stays
+sensitive.
 
 ## Logs
 
@@ -51,7 +52,8 @@ gigadrive logs --env preview --search timeout --json
 ```
 
 It shows 50 entries (`--limit`, up to 200); the line on stderr gives the
-`--cursor` for older entries.
+`--cursor` for older entries. With `--json` it prints the API page as is:
+newest first, with the cursor in `nextCursor`.
 
 ## Queues
 

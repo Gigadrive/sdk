@@ -73,6 +73,18 @@ describe('formatMessageTable', () => {
     ]);
   });
 
+  it('keeps a multiline last error on its row', () => {
+    const [, row] = formatMessageTable([message({ lastError: 'HTTP 500\nretry failed' })]);
+    expect(row).toMatch(/\(error: HTTP 500 retry failed\)$/);
+  });
+
+  it('marks a body the API already cut even when the preview is short', () => {
+    const [, row] = formatMessageTable([
+      message({ state: 'ready', body: 'A   \n', bodyTruncated: true, lastError: null }),
+    ]);
+    expect(row).toMatch(/ A…$/);
+  });
+
   it('describes binary bodies by size instead of printing base64', () => {
     const [, row] = formatMessageTable([
       message({ state: 'ready', encoding: 'base64', body: 'AAEC', lastError: null }),

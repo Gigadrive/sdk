@@ -45,11 +45,18 @@ const resolveApplication = (app: Option.Option<string>) =>
       ),
   });
 
-/** A one-line body preview: text cut to {@link PREVIEW_LENGTH} characters, binary bodies by size. */
+/** Text on one line, so a table row stays one row. */
+const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * A one-line body preview: text cut to {@link PREVIEW_LENGTH} characters, binary bodies by size.
+ * A body the API already cut keeps its `…` even when it ends up shorter than the limit.
+ */
 const preview = (message: QueueMessageRecord) => {
   if (message.encoding === 'base64') return `<${message.sizeBytes} bytes, ${message.contentType}>`;
-  const text = message.body.replace(/\s+/g, ' ').trim();
-  return text.length > PREVIEW_LENGTH ? `${text.slice(0, PREVIEW_LENGTH - 1)}…` : text;
+  const text = oneLine(message.body);
+  if (text.length > PREVIEW_LENGTH) return `${text.slice(0, PREVIEW_LENGTH - 1)}…`;
+  return message.bodyTruncated ? `${text}…` : text;
 };
 
 /** The table `queues messages` and `queues dead-letters` print, header included. */
@@ -62,7 +69,7 @@ export const formatMessageTable = (messages: ReadonlyArray<QueueMessageRecord>):
       String(message.attempts),
       message.createdAt.slice(0, 19).replace('T', ' '),
       message.state === 'dead' && message.lastError
-        ? `${preview(message)}  (error: ${message.lastError})`
+        ? `${preview(message)}  (error: ${oneLine(message.lastError)})`
         : preview(message),
     ]),
   ]);
@@ -145,12 +152,13 @@ const listCommand = Command.make('list', { app: appOption, env: envOption, json:
     if (items.length === 0) return yield* Console.log(`No queues in ${env}.`);
     const count = (value: number | undefined) => String(value ?? '-');
     for (const line of formatTable([
-      ['NAME', 'MODE', 'READY', 'SCHEDULED', 'INFLIGHT', 'DEAD', 'STATUS'],
+      ['NAME', 'MODE', 'READY', 'SCHEDULED', 'WAITING', 'INFLIGHT', 'DEAD', 'STATUS'],
       ...items.map((queue) => [
         queue.name,
         queue.mode,
         count(queue.stats?.ready),
         count(queue.stats?.scheduled),
+        count(queue.stats?.waiting),
         count(queue.stats?.inflight),
         count(queue.stats?.dead),
         queue.paused ? 'paused' : 'active',
