@@ -23,7 +23,7 @@ const HOMEDIR = os.homedir();
 const alreadyExists = () => ({ _tag: 'PlatformError' as const, reason: { _tag: 'AlreadyExists' as const } });
 
 /** An in-memory file system; two layers built on one `files` map act like two processes sharing a home directory. */
-const makeMockFileSystemLayer = (files: Map<string, string>) => {
+const makeMockFileSystemLayer = (files: Map<string, string>, options: { failRename?: boolean } = {}) => {
   const mockFs = {
     exists: (path: string) => Effect.succeed(files.has(path)),
     readFileString: (path: string) =>
@@ -38,10 +38,12 @@ const makeMockFileSystemLayer = (files: Map<string, string>) => {
           }),
     stat: () => Effect.succeed({ mtime: Option.some(new Date()) }),
     rename: (from: string, to: string) =>
-      Effect.sync(() => {
-        files.set(to, files.get(from)!);
-        files.delete(from);
-      }),
+      options.failRename
+        ? Effect.fail({ _tag: 'SystemError' as const, message: 'EBUSY' })
+        : Effect.sync(() => {
+            files.set(to, files.get(from)!);
+            files.delete(from);
+          }),
     remove: (path: string) =>
       Effect.sync(() => {
         files.delete(path);
@@ -465,6 +467,26 @@ describe('AuthService.getAccessToken refresh margin', () => {
 
     expect(token).toBe('fresh-token');
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(1);
+  });
+
+  it('fails the refresh when the rotated token cannot be saved', async () => {
+    stubFetch([jsonResponse(200, { access_token: 'fresh-token', refresh_token: 'rt-456', expires_in: 300 })]);
+    const files = new Map([
+      [
+        AUTH_FILE,
+        JSON.stringify({ refreshToken: 'rt-123', accessToken: 'expired', tokenExpirationTime: Date.now() - 1 }),
+      ],
+    ]);
+    const testLayer = makeAuthTestLayerOn(makeMockFileSystemLayer(files, { failRename: true }));
+
+    const error = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      ).pipe(Effect.flip)
+    );
+
+    expect(error.message).toContain('Failed to save the refreshed sign-in');
   });
 
   it('keeps using a stored token with more than 30 seconds left, without any request', async () => {

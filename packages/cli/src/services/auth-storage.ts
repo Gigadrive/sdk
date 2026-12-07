@@ -10,9 +10,8 @@ import { AuthStorageReadError, AuthStorageWriteError } from '../errors';
 // ---------------------------------------------------------------------------
 
 /**
- * A lock file older than this is left over from a process that died while it
- * held it, and is taken over. A refresh is one HTTP request, so a live holder
- * releases the lock long before this.
+ * A lock file that names no process and is older than this was left by a
+ * process that died before it wrote its pid, and is taken over.
  */
 export const AUTH_LOCK_STALE_MS = 30_000;
 /** How long a process waits for another one to finish refreshing. */
@@ -28,6 +27,17 @@ const isAlreadyExists = (error: unknown) =>
   '_tag' in error.reason &&
   error.reason._tag === 'AlreadyExists';
 
+// Signal 0 checks that the process exists without signalling it; EPERM means
+// it exists under another user.
+const isProcessAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: unknown }).code === 'EPERM';
+  }
+};
+
 export class AuthStorageService extends Context.Service<AuthStorageService>()('AuthStorageService', {
   make: Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -37,6 +47,7 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
     const authDir = pathService.join(homeDir, '.gigadrive');
     const authFile = pathService.join(authDir, 'auth.json');
     const lockFile = pathService.join(authDir, 'auth.lock');
+    const reclaimFile = pathService.join(authDir, 'auth.lock.reclaim');
 
     const ensureDirectory = Effect.gen(function* () {
       yield* fs.makeDirectory(authDir, { recursive: true }).pipe(
@@ -106,30 +117,67 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
      * refreshing with the same token would make one of them fail; under the
      * lock the second one reads the token the first one saved instead.
      *
-     * The lock is a file created exclusively (`wx`). A lock older than
-     * {@link AUTH_LOCK_STALE_MS} belongs to a process that died and is taken
-     * over; waiting longer than {@link AUTH_LOCK_TIMEOUT_MS} fails.
+     * The lock is a file created exclusively (`wx`) that holds the holder's
+     * pid. It is taken over only when that process is gone, never for being
+     * old, so a slow refresh keeps its lock. Waiting longer than
+     * {@link AUTH_LOCK_TIMEOUT_MS} fails.
      */
     const withLock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
       const lockFailure = (message: string, cause?: unknown) =>
         new AuthStorageWriteError({ message, cause: cause === undefined ? undefined : String(cause) });
 
-      // Suspended so every retry makes a fresh attempt.
+      // Every file-system step is suspended so each retry looks again.
+      const ageOf = (path: string) =>
+        Effect.suspend(() => fs.stat(path)).pipe(
+          Effect.map((info) => Date.now() - (Option.getOrUndefined(info.mtime)?.getTime() ?? 0))
+        );
+
+      // The holder exited, or created the file and died before writing its pid.
+      const holderGone = Effect.suspend(() => fs.readFileString(lockFile)).pipe(
+        Effect.flatMap((owner) => {
+          const pid = Number(owner.trim());
+          return Number.isInteger(pid) && pid > 0
+            ? Effect.succeed(!isProcessAlive(pid))
+            : ageOf(lockFile).pipe(Effect.map((age) => age > AUTH_LOCK_STALE_MS));
+        })
+      );
+
+      // One waiter at a time removes a dead holder's lock, checking again under
+      // the reclaim file: two waiters that both saw the dead holder must not
+      // both remove, or the second would remove the lock the first just took.
+      const reclaim = Effect.suspend(() =>
+        fs.writeFileString(reclaimFile, `${process.pid}\n`, { flag: 'wx', mode: 0o600 })
+      ).pipe(
+        Effect.matchEffect({
+          onSuccess: () =>
+            holderGone.pipe(
+              Effect.flatMap((gone) => (gone ? fs.remove(lockFile, { force: true }) : Effect.void)),
+              Effect.ensuring(Effect.ignore(Effect.suspend(() => fs.remove(reclaimFile, { force: true }))))
+            ),
+          // A reclaim takes microseconds; one this old was left by a waiter that died in it.
+          onFailure: (error) =>
+            isAlreadyExists(error)
+              ? ageOf(reclaimFile).pipe(
+                  Effect.flatMap((age) =>
+                    age > AUTH_LOCK_STALE_MS ? fs.remove(reclaimFile, { force: true }) : Effect.void
+                  )
+                )
+              : Effect.void,
+        }),
+        Effect.ignore
+      );
+
       const tryAcquire: Effect.Effect<boolean, AuthStorageWriteError> = Effect.suspend(() =>
         fs.writeFileString(lockFile, `${process.pid}\n`, { flag: 'wx', mode: 0o600 })
       ).pipe(
         Effect.as(true),
         Effect.catch((error) =>
           isAlreadyExists(error)
-            ? fs.stat(lockFile).pipe(
-                Effect.flatMap((info) => {
-                  const modified = Option.getOrUndefined(info.mtime)?.getTime() ?? 0;
-                  return Date.now() - modified > AUTH_LOCK_STALE_MS
-                    ? fs.remove(lockFile, { force: true }).pipe(Effect.as(false))
-                    : Effect.succeed(false);
-                }),
-                // Released between our attempt and the stat: try again.
-                Effect.orElseSucceed(() => false)
+            ? holderGone.pipe(
+                Effect.flatMap((gone) => (gone ? reclaim : Effect.void)),
+                // Released between our attempt and the read: try again.
+                Effect.ignore,
+                Effect.as(false)
               )
             : Effect.fail(lockFailure('Failed to take the sign-in lock', error))
         )
@@ -144,12 +192,13 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
               lockFailure(`Timed out waiting for another gigadrive process to refresh the sign-in (${lockFile})`)
             );
           }
-          yield* Effect.sleep(Duration.millis(AUTH_LOCK_POLL_MS));
+          // `acquire` runs uninterruptibly; the wait need not, as nothing is held during it.
+          yield* Effect.interruptible(Effect.sleep(Duration.millis(AUTH_LOCK_POLL_MS)));
         }
       });
 
-      // Only our own lock: a holder that outlived the stale limit may have had
-      // its lock taken over, and must not remove the new holder's.
+      // Nobody takes over the lock of a live process, so it is still ours;
+      // the pid check only guards against removing a lock we never took.
       const release = Effect.suspend(() => fs.readFileString(lockFile)).pipe(
         Effect.flatMap((owner) =>
           owner.trim() === String(process.pid) ? fs.remove(lockFile, { force: true }) : Effect.void

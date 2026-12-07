@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Layer, Option, Path, References } from 'effect';
 import * as os from 'node:os';
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import type { StoredAuthData } from '../domain';
 import { AuthStorageService } from './auth-storage';
@@ -310,9 +311,25 @@ describe('AuthStorageService.withLock', () => {
     expect(await Effect.runPromise(fileSystem.exists(LOCK))).toBe(false);
   });
 
+  // Above every platform's pid range, so no process has it.
+  const DEAD_PID = 2_147_483_646;
+
   it('takes over a lock left behind by a process that died', async () => {
+    const testLayer = makeTestLayer({ files: { [LOCK]: `${DEAD_PID}\n` } });
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.withLock(Effect.succeed('ran'))),
+        testLayer
+      )
+    );
+
+    expect(result).toBe('ran');
+  });
+
+  it('takes over an old lock that names no process', async () => {
     const testLayer = makeTestLayer({
-      files: { [LOCK]: '999999\n' },
+      files: { [LOCK]: '' },
       lockModifiedAt: () => new Date(Date.now() - 60_000),
     });
 
@@ -324,6 +341,48 @@ describe('AuthStorageService.withLock', () => {
     );
 
     expect(result).toBe('ran');
+  });
+
+  it('lets two waiters on one abandoned lock in one at a time', async () => {
+    const fileSystem = makeMockFileSystem({ files: { [LOCK]: `${DEAD_PID}\n` } });
+    const first = makeTestLayer({}, fileSystem);
+    const second = makeTestLayer({}, fileSystem);
+    const events: string[] = [];
+    const holder = (name: string) =>
+      AuthStorageService.use((s) =>
+        s.withLock(
+          Effect.gen(function* () {
+            events.push(`${name}:start`);
+            yield* Effect.sleep('30 millis');
+            events.push(`${name}:end`);
+          })
+        )
+      );
+
+    await Promise.all([
+      Effect.runPromise(Effect.provide(holder('a'), first)),
+      Effect.runPromise(Effect.provide(holder('b'), second)),
+    ]);
+
+    expect(events).toHaveLength(4);
+    expect(events[1]).toBe(events[0].replace('start', 'end'));
+    expect(await Effect.runPromise(fileSystem.exists(LOCK))).toBe(false);
+  });
+
+  it('never takes over the lock of a live process, however old', async () => {
+    const testLayer = makeTestLayer({
+      files: { [LOCK]: `${process.ppid}\n` },
+      lockModifiedAt: () => new Date(Date.now() - 600_000),
+    });
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.withLock(Effect.succeed('ran'))).pipe(Effect.timeoutOption('300 millis')),
+        testLayer
+      )
+    );
+
+    expect(Option.isNone(result)).toBe(true);
   });
 
   it('saves through a temporary file so readers never see a partial write', async () => {

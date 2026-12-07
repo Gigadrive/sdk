@@ -385,17 +385,22 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
           catch: () => new TokenRefreshError({ message: 'Failed to parse token refresh response' }),
         });
 
-        accessToken = tokens.access_token;
-        tokenExpirationTime = Date.now() + (tokens.expires_in || 3600) * 1000;
-        const newRefreshToken = tokens.refresh_token || authData.refreshToken;
-
+        const refreshed = {
+          refreshToken: tokens.refresh_token || authData.refreshToken,
+          accessToken: tokens.access_token,
+          tokenExpirationTime: Date.now() + (tokens.expires_in || 3600) * 1000,
+        };
+        // The old refresh token is spent now: if the new one is not saved, the
+        // next process presents the spent one, so report the failure.
         yield* storage
-          .save({
-            refreshToken: newRefreshToken,
-            accessToken,
-            tokenExpirationTime,
-          })
-          .pipe(Effect.catch(() => Effect.void));
+          .save(refreshed)
+          .pipe(
+            Effect.mapError(
+              (err) => new TokenRefreshError({ message: `Failed to save the refreshed sign-in: ${err.message}` })
+            )
+          );
+        accessToken = refreshed.accessToken;
+        tokenExpirationTime = refreshed.tokenExpirationTime;
 
         yield* Effect.logDebug('Access token refreshed');
         return true as const;
