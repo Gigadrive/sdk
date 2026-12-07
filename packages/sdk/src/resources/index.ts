@@ -1,7 +1,17 @@
 export * from './ai-gateway';
 
 export { ApplicationsResource } from './applications';
-export type { Application, ListApplicationsQuery } from './applications';
+export type { Application, ApplicationEnvironment, ListApplicationsQuery } from './applications';
+
+export { ApplicationLogsResource } from './application-logs';
+export type {
+  ApplicationLogEntry,
+  ApplicationLogPage,
+  ApplicationRequestLogEntry,
+  ApplicationRuntimeLogEntry,
+  ListApplicationLogsQuery,
+  RuntimeLogStream,
+} from './application-logs';
 
 export { ApplicationEnvVarsResource } from './application-env-vars';
 export { OrganizationEnvVarsResource } from './organization-env-vars';

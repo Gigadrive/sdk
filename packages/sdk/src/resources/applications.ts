@@ -1,5 +1,6 @@
 import type { ListQuery, Paginated } from '../http-client';
 import { ApplicationEnvVarsResource } from './application-env-vars';
+import { ApplicationLogsResource } from './application-logs';
 import { ApplicationRequestsResource } from './application-requests';
 import { ApplicationStorageResource } from './application-storage';
 import { BaseResource } from './base-resource';
@@ -17,6 +18,24 @@ export interface Application {
   name: string;
   /** Avatar / logo URL. */
   imageUrl: string;
+  /** ISO 8601 creation timestamp. */
+  createdAt: string;
+  /** ISO 8601 last-updated timestamp. */
+  updatedAt: string;
+}
+
+/** An environment of an application, such as production or preview. */
+export interface ApplicationEnvironment {
+  /** Environment UUID, accepted wherever an `environmentId` is expected. */
+  id: string;
+  /** Human-readable name, such as `Production`. */
+  name: string;
+  /** URL-safe identifier, unique within the application. Accepted wherever an `environment` selector is expected. */
+  slug: string;
+  /** `production`, `preview`, `custom`, or `local`. */
+  type: string;
+  /** Branch names or wildcard patterns whose deployments are routed to this environment. */
+  branchPatterns: string[];
   /** ISO 8601 creation timestamp. */
   createdAt: string;
   /** ISO 8601 last-updated timestamp. */
@@ -122,6 +141,17 @@ export class ApplicationsResource extends BaseResource {
   readonly requests: ApplicationRequestsResource;
 
   /**
+   * Read the application's activity feed: routed requests with their correlated
+   * runtime output, and standalone runtime stdout/stderr lines.
+   *
+   * @example
+   * ```ts
+   * const { items } = await client.applications.logs.list('app-id', { kind: 'runtime', streams: ['stderr'] });
+   * ```
+   */
+  readonly logs: ApplicationLogsResource;
+
+  /**
    * Custom domains attached to the application.
    *
    * @example
@@ -137,6 +167,7 @@ export class ApplicationsResource extends BaseResource {
     this.envVars = new ApplicationEnvVarsResource(this.httpClient);
     this.storage = new ApplicationStorageResource(this.httpClient, undefined, defaultApplicationId);
     this.requests = new ApplicationRequestsResource(this.httpClient);
+    this.logs = new ApplicationLogsResource(this.httpClient);
     this.domains = new ApplicationDomainsResource(this.httpClient);
   }
 
@@ -182,6 +213,27 @@ export class ApplicationsResource extends BaseResource {
    */
   async create(input: CreateApplicationInput): Promise<CreatedApplication> {
     return this.httpClient.post('/applications', input);
+  }
+
+  /**
+   * List an application's environments (production, preview, and any custom or
+   * local environments) in creation order. Local environments are only visible
+   * to their owner.
+   *
+   * Requires the `network:applications:read` scope.
+   *
+   * @param applicationId - The application ID (UUID).
+   * @returns The environments, whose IDs and slugs select the target of
+   * environment-specific variables, storage buckets, and queues.
+   *
+   * @example
+   * ```ts
+   * const { items } = await client.applications.environments('app-id');
+   * const production = items.find((env) => env.type === 'production');
+   * ```
+   */
+  async environments(applicationId: string): Promise<Paginated<ApplicationEnvironment>> {
+    return this.httpClient.get(`/applications/${applicationId}/environments`);
   }
 
   /**
