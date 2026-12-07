@@ -20,22 +20,30 @@ vi.mock('open', () => ({ default: vi.fn(() => Promise.resolve()) }));
 
 const HOMEDIR = os.homedir();
 
-const makeMockAuthStorage = (stored: Option.Option<StoredAuthData>) => {
-  const files = new Map<string, string>();
-  if (Option.isSome(stored)) {
-    files.set(`${HOMEDIR}/.gigadrive/auth.json`, JSON.stringify(stored.value));
-  }
+const alreadyExists = () => ({ _tag: 'PlatformError' as const, reason: { _tag: 'AlreadyExists' as const } });
 
+/** An in-memory file system; two layers built on one `files` map act like two processes sharing a home directory. */
+const makeMockFileSystemLayer = (files: Map<string, string>, options: { failRename?: boolean } = {}) => {
   const mockFs = {
     exists: (path: string) => Effect.succeed(files.has(path)),
     readFileString: (path: string) =>
       files.has(path)
         ? Effect.succeed(files.get(path)!)
         : Effect.fail({ _tag: 'SystemError' as const, message: 'ENOENT' }),
-    writeFileString: (path: string, content: string) =>
-      Effect.sync(() => {
-        files.set(path, content);
-      }),
+    writeFileString: (path: string, content: string, options?: { readonly flag?: string }) =>
+      options?.flag === 'wx' && files.has(path)
+        ? Effect.fail(alreadyExists())
+        : Effect.sync(() => {
+            files.set(path, content);
+          }),
+    stat: () => Effect.succeed({ mtime: Option.some(new Date()) }),
+    rename: (from: string, to: string) =>
+      options.failRename
+        ? Effect.fail({ _tag: 'SystemError' as const, message: 'EBUSY' })
+        : Effect.sync(() => {
+            files.set(to, files.get(from)!);
+            files.delete(from);
+          }),
     remove: (path: string) =>
       Effect.sync(() => {
         files.delete(path);
@@ -51,10 +59,19 @@ const makeMockAuthStorage = (stored: Option.Option<StoredAuthData>) => {
   return Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, mockFs), Layer.succeed(Path.Path, mockPath));
 };
 
-const makeAuthTestLayer = (stored: Option.Option<StoredAuthData>) => {
-  // Provide platform layer for AuthStorageService.Default
-  const platformLayer = makeMockAuthStorage(stored);
+const AUTH_FILE = `${HOMEDIR}/.gigadrive/auth.json`;
 
+const makeMockAuthStorage = (stored: Option.Option<StoredAuthData>) => {
+  const files = new Map<string, string>();
+  if (Option.isSome(stored)) {
+    files.set(AUTH_FILE, JSON.stringify(stored.value));
+  }
+  return makeMockFileSystemLayer(files);
+};
+
+const makeAuthTestLayer = (stored: Option.Option<StoredAuthData>) => makeAuthTestLayerOn(makeMockAuthStorage(stored));
+
+const makeAuthTestLayerOn = (platformLayer: ReturnType<typeof makeMockFileSystemLayer>) => {
   // Provide a mock OAuthConfigService directly (avoids OIDC discovery fetch)
   const mockOAuthConfig = Layer.succeed(OAuthConfigService, {
     getConfig: Effect.succeed({
@@ -452,6 +469,26 @@ describe('AuthService.getAccessToken refresh margin', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(1);
   });
 
+  it('fails the refresh when the rotated token cannot be saved', async () => {
+    stubFetch([jsonResponse(200, { access_token: 'fresh-token', refresh_token: 'rt-456', expires_in: 300 })]);
+    const files = new Map([
+      [
+        AUTH_FILE,
+        JSON.stringify({ refreshToken: 'rt-123', accessToken: 'expired', tokenExpirationTime: Date.now() - 1 }),
+      ],
+    ]);
+    const testLayer = makeAuthTestLayerOn(makeMockFileSystemLayer(files, { failRename: true }));
+
+    const error = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) => s.getAccessToken),
+        testLayer
+      ).pipe(Effect.flip)
+    );
+
+    expect(error.message).toContain('Failed to save the refreshed sign-in');
+  });
+
   it('keeps using a stored token with more than 30 seconds left, without any request', async () => {
     const fetchMock = stubFetch([]);
     const testLayer = makeAuthTestLayer(
@@ -499,5 +536,91 @@ describe('AuthService.getAccessToken concurrency', () => {
 
     expect(new Set(tokens)).toEqual(new Set(['fresh-token']));
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(1);
+  });
+});
+
+describe('AuthService.getAccessToken across processes', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('lets a second process adopt the token the first one refreshed instead of spending the rotated refresh token', async () => {
+    // The IdP rotates: rt-1 is accepted once, then refused like a just-rotated token.
+    const spent = new Set<string>();
+    let tokenCalls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/.well-known/openid-configuration')) return jsonResponse(200, discoveryBody);
+        if (url.endsWith('/token')) {
+          tokenCalls += 1;
+          const presented = new URLSearchParams(String(init?.body)).get('refresh_token')!;
+          // Let the other process reach the IdP while this request is in flight.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          if (spent.has(presented)) return jsonResponse(400, { error: 'invalid_grant' });
+          spent.add(presented);
+          return jsonResponse(200, { access_token: `at-after-${presented}`, refresh_token: 'rt-2', expires_in: 300 });
+        }
+        throw new Error(`unexpected fetch ${url}`);
+      })
+    );
+    const files = new Map<string, string>([
+      [AUTH_FILE, JSON.stringify({ refreshToken: 'rt-1', accessToken: 'old', tokenExpirationTime: Date.now() - 1 })],
+    ]);
+    const processA = makeAuthTestLayerOn(makeMockFileSystemLayer(files));
+    const processB = makeAuthTestLayerOn(makeMockFileSystemLayer(files));
+
+    const tokens = await Promise.all([
+      Effect.runPromise(
+        Effect.provide(
+          AuthService.use((s) => s.getAccessToken),
+          processA
+        )
+      ),
+      Effect.runPromise(
+        Effect.provide(
+          AuthService.use((s) => s.getAccessToken),
+          processB
+        )
+      ),
+    ]);
+
+    expect(tokens).toEqual(['at-after-rt-1', 'at-after-rt-1']);
+    expect(tokenCalls).toBe(1);
+    expect(JSON.parse(files.get(AUTH_FILE)!)).toMatchObject({ refreshToken: 'rt-2', accessToken: 'at-after-rt-1' });
+    expect(files.has(`${HOMEDIR}/.gigadrive/auth.lock`)).toBe(false);
+  });
+
+  it('adopts a token another process saved when a forced refresh follows a rejected request', async () => {
+    const fetchMock = stubFetch([jsonResponse(400, { error: 'invalid_grant' })]);
+    const files = new Map<string, string>([
+      [
+        AUTH_FILE,
+        JSON.stringify({ refreshToken: 'rt-1', accessToken: 'mine', tokenExpirationTime: Date.now() + 600_000 }),
+      ],
+    ]);
+    const layer = makeAuthTestLayerOn(makeMockFileSystemLayer(files));
+
+    const token = await Effect.runPromise(
+      Effect.provide(
+        AuthService.use((s) =>
+          Effect.gen(function* () {
+            yield* s.getAccessToken;
+            // Another process refreshes and saves while this one's token is rejected.
+            files.set(
+              AUTH_FILE,
+              JSON.stringify({ refreshToken: 'rt-2', accessToken: 'theirs', tokenExpirationTime: Date.now() + 600_000 })
+            );
+            yield* s.refreshAccessToken;
+            return yield* s.getAccessToken;
+          })
+        ),
+        layer
+      )
+    );
+
+    expect(token).toBe('theirs');
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(0);
   });
 });
