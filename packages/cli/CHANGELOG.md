@@ -1,5 +1,27 @@
 # gigadrive
 
+## 3.1.0
+
+### Minor Changes
+
+- Environment variables, logs and queues in the CLI: ([#671](https://github.com/Gigadrive/sdk/pull/671))
+
+  - `env set --env` takes the environment's name, slug or ID (`--env production`), and the new `env environments` lists an application's environments with their slugs and IDs.
+  - `env set` updates a variable that already exists with the same key in the same scope and environment, printing `Updated KEY.` (`Updated KEY in Production.` with `--env`) instead of failing. An existing sensitive variable stays sensitive.
+  - New `gigadrive logs`: recent routed requests and runtime output (stdout/stderr), filtered with `--since`, `--status` (`404` or `5xx`), `--path`, `--method`, `--kind`, `--stream`, `--search`, `--env` and `--deployment`, paged with `--limit` and `--cursor`, and `--json`.
+  - New `gigadrive queues list`, `queues messages <queue> [message-id]` (`--state ready|scheduled|inflight|dead`), `queues dead-letters <queue>` and `queues redrive <queue> [message-ids...]`, in the `production` environment unless `--env` says otherwise.
+
+  The SDK adds `client.applications.environments(applicationId)` and `client.applications.logs.list(applicationId, query)` for the application activity feed.
+
+### Patch Changes
+
+- `gigadrive login` now asks for every Network API permission a developer uses, except the AI Gateway governance ones, which need an application-bound client. Before, `gigadrive domains` always failed with "Insufficient scope", and API keys minted with the CLI's sign-in could not carry scopes such as `network:queues:read` ("exceeds your own access"), even for an organization owner. Existing sign-ins keep their old permissions until you run `gigadrive login` again; a command that hits a missing permission now says so. ([#669](https://github.com/Gigadrive/sdk/pull/669))
+
+- Several `gigadrive` processes sharing one sign-in (CI matrix jobs, scripts, agents) no longer fail with "Refresh token is invalid or expired" or log each other out. A process now refreshes the sign-in under a lock in `~/.gigadrive`, and a process that waited uses the token the other one saved instead of spending the refresh token it just rotated. The auth file is written atomically. ([#668](https://github.com/Gigadrive/sdk/pull/668))
+
+- Updated dependencies [[`4fe226f`](https://github.com/Gigadrive/sdk/commit/4fe226f0a4ec017946d3e6035deae6366cdbc0df)]:
+  - @gigadrive/sdk@0.20.0
+
 ## 3.0.0
 
 ### Major Changes
