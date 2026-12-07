@@ -22,6 +22,52 @@ pnpm dlx gigadrive apps create --org <organization-id> --name <application-name>
 The legacy `gigadrive platform deploy` command remains available as an alias for
 `gigadrive deploy`.
 
+## Environment variables
+
+```bash
+gigadrive env environments                              # slugs, names and IDs of the application's environments
+gigadrive env set API_URL=https://api.example.com       # application-wide
+gigadrive env set STRIPE_KEY=sk_live_... --sensitive --env production   # one environment, by name, slug or ID
+gigadrive env set LOG_LEVEL=debug --org <organization-id>
+gigadrive env list
+gigadrive env rm API_URL
+gigadrive env pull                                      # write non-sensitive values to .env.local
+```
+
+`env set` updates the variable in place when the key already exists in that
+scope and environment (`Updated KEY.` instead of `Set KEY.`, or
+`Updated KEY in Production.` with `--env`). A sensitive variable stays
+sensitive.
+
+## Logs
+
+`gigadrive logs` prints the application's recent routed requests and runtime
+output (stdout/stderr), oldest first:
+
+```bash
+gigadrive logs --since 1h                       # everything from the last hour
+gigadrive logs --status 5xx --path /api         # failing API requests
+gigadrive logs --kind runtime --stream stderr   # what your functions wrote to stderr
+gigadrive logs --env preview --search timeout --json
+```
+
+It shows 50 entries (`--limit`, up to 200); the line on stderr gives the
+`--cursor` for older entries. With `--json` it prints the API page as is:
+newest first, with the cursor in `nextCursor`.
+
+## Queues
+
+Queue commands default to the `production` environment; pass `--env` for
+another one.
+
+```bash
+gigadrive queues list                           # depth and dead letters per queue
+gigadrive queues messages emails                # ready messages (--state scheduled|inflight|dead)
+gigadrive queues messages emails <message-id>   # one message, body in full
+gigadrive queues dead-letters emails
+gigadrive queues redrive emails                 # retry every dead letter, or pass message IDs
+```
+
 ## microVMs
 
 microVMs are isolated Linux machines for running code. `gigadrive vm` is an

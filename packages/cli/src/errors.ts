@@ -94,6 +94,17 @@ export class EnvVarNotFoundError extends Schema.TaggedError<EnvVarNotFoundError>
   message: Schema.String,
 }) {}
 
+/** No environment of the application matched the requested name, slug or ID. */
+export class EnvironmentNotFoundError extends Schema.TaggedError<EnvironmentNotFoundError>()(
+  'EnvironmentNotFoundError',
+  { message: Schema.String }
+) {}
+
+/** A `logs` flag has a value the command cannot use (bad `--since`, `--status`, ...). */
+export class InvalidLogsOptionsError extends Schema.TaggedError<InvalidLogsOptionsError>()('InvalidLogsOptionsError', {
+  message: Schema.String,
+}) {}
+
 /** No custom domain of the application matched the requested hostname or ID. */
 export class DomainNotFoundError extends Schema.TaggedError<DomainNotFoundError>()('DomainNotFoundError', {
   message: Schema.String,

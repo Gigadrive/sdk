@@ -40,10 +40,12 @@ packages/cli/
       whoami/index.ts           # `gigadrive whoami`
       link/index.ts             # `gigadrive link` / `gigadrive unlink`
       apps/index.ts             # `gigadrive apps list|create`
-      env/index.ts              # `gigadrive env list|set|rm|pull`
+      env/index.ts              # `gigadrive env list|set|rm|pull|environments`
       setup/index.ts            # `gigadrive setup` (link + pull + provision credentials)
       deployments/index.ts      # `gigadrive deployments list|inspect`
       domains/index.ts          # `gigadrive domains list|add|update|claim|inspect|check|rm|owners`
+      logs/index.ts             # `gigadrive logs` (requests + runtime stdout/stderr)
+      queues/index.ts           # `gigadrive queues list|messages|dead-letters|redrive`
       ai/index.ts               # `gigadrive ai usage|budgets|policies|models|chat`
       microvms/index.ts         # `gigadrive microvms|vm create|ls|get|exec|shell|cp|stop|rm|extend|pause|resume|snapshot|snapshots|fork|images`
       build/index.ts            # `gigadrive build`

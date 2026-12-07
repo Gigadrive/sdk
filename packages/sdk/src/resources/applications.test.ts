@@ -49,6 +49,14 @@ describe('ApplicationsResource', () => {
     expect(http.get).toHaveBeenCalledWith('/applications/app-1/hostnames');
   });
 
+  it('should list application environments', async () => {
+    const http = createMockHttpClient();
+    const resource = new ApplicationsResource(http);
+
+    await resource.environments('app-1');
+    expect(http.get).toHaveBeenCalledWith('/applications/app-1/environments');
+  });
+
   it('should check production hostname availability', async () => {
     const http = createMockHttpClient();
     const resource = new ApplicationsResource(http);

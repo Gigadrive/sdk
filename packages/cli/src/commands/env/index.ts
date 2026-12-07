@@ -1,6 +1,8 @@
 import { Console, Effect, Option } from 'effect';
 import { Argument, Command, Flag, Prompt } from 'effect/cli';
-import { EnvVarNotFoundError, InvalidEnvVarFormatError } from '../../errors';
+import { EnvironmentNotFoundError, EnvVarNotFoundError, InvalidEnvVarFormatError } from '../../errors';
+import { formatTable } from '../../lib/microvm';
+import { printable } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { EnvFileService } from '../../services/env-file';
 import { LocalCredentialsService } from '../../services/local-credentials';
@@ -25,9 +27,13 @@ const sensitiveOption = Flag.Boolean('sensitive').pipe(
 
 const envIdOption = Flag.String('env').pipe(
   Flag.withAlias('e'),
-  Flag.withDescription('Environment ID for an environment-scoped variable (application scope only)'),
+  Flag.withDescription(
+    'Environment name, slug or ID for an environment-scoped variable (application scope only). See "gigadrive env environments"'
+  ),
   Flag.optional
 );
+
+const jsonOption = Flag.Boolean('json').pipe(Flag.withDescription('Print the result as JSON'), Flag.withDefault(false));
 
 const keyValueArg = Argument.String('key=value').pipe(
   Argument.withDescription('Variable assignment, e.g. DATABASE_URL=postgres://user:pass@host/db')
@@ -80,6 +86,83 @@ const resolveScope = (app: Option.Option<string>, org: Option.Option<string>) =>
     return { kind: 'application' as const, id };
   });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Finds an environment of the application by ID, slug or name, so `--env production`,
+ * `--env Production` and `--env <uuid>` all work. An ID is used as given, without a lookup; a slug
+ * is unique and matched exactly; a name (any case) must match a single environment, because names
+ * may repeat.
+ */
+export const resolveEnvironment = (applicationId: string, selector: string) =>
+  Effect.gen(function* () {
+    const wanted = selector.trim();
+    // IDs come back lowercase from the API; compare like with like.
+    if (UUID.test(wanted)) return { id: wanted.toLowerCase(), name: undefined };
+    const apiClient = yield* ApiClientService;
+    const { items } = yield* apiClient.request((client) => client.applications.environments(applicationId));
+    const bySlug = items.find((item) => item.slug === wanted);
+    if (bySlug !== undefined) return { id: bySlug.id, name: bySlug.name };
+    const byName = items.filter((item) => item.name.toLowerCase() === wanted.toLowerCase());
+    const [only] = byName;
+    if (byName.length === 1 && only !== undefined) return { id: only.id, name: only.name };
+    if (byName.length > 1) {
+      const choices = byName.map((item) => `${item.slug} (${item.id})`).join(', ');
+      return yield* new EnvironmentNotFoundError({
+        message: `More than one environment is named "${selector}": ${choices}. Pass its slug or ID instead.`,
+      });
+    }
+    const available = items.map((item) => item.slug).join(', ');
+    return yield* new EnvironmentNotFoundError({
+      message: `No environment "${selector}" on this application${available ? ` (available: ${available})` : ''}. List them with "gigadrive env environments".`,
+    });
+  });
+
+/**
+ * Creates the variable, or updates the existing one with the same key in the same scope and
+ * environment. The API answers 409 for a key that already exists there; the variable to update is
+ * found by key and environment in the scope's list. An existing sensitive variable stays sensitive.
+ */
+export const setEnvVar = (
+  scope: { readonly kind: 'organization' | 'application'; readonly id: string },
+  input: { readonly key: string; readonly value: string; readonly sensitive: boolean; readonly environmentId?: string }
+) =>
+  Effect.gen(function* () {
+    const apiClient = yield* ApiClientService;
+    const { key, value, sensitive, environmentId } = input;
+    return yield* apiClient
+      .request((client) =>
+        scope.kind === 'organization'
+          ? client.organizations.envVars.create(scope.id, { key, value, sensitive })
+          : client.applications.envVars.create(scope.id, { key, value, sensitive, environmentId })
+      )
+      .pipe(
+        Effect.map((envVar) => ({ updated: false, envVar })),
+        Effect.catchTag('ApiRequestError', (error) =>
+          Effect.gen(function* () {
+            if (error.statusCode !== 409) return yield* error;
+            const { items } = yield* apiClient.request((client) =>
+              scope.kind === 'organization'
+                ? client.organizations.envVars.list(scope.id)
+                : client.applications.envVars.list(scope.id)
+            );
+            const existing = items.find(
+              (item) => item.key === key && (item.environmentId ?? undefined) === environmentId
+            );
+            if (existing === undefined) return yield* error;
+            // Only ever raise the sensitive flag: the API refuses to clear it, and omitting it keeps it.
+            const changes = sensitive ? { value, sensitive } : { value };
+            const envVar = yield* apiClient.request((client) =>
+              scope.kind === 'organization'
+                ? client.organizations.envVars.update(scope.id, existing.id, changes)
+                : client.applications.envVars.update(scope.id, existing.id, changes)
+            );
+            return { updated: true, envVar };
+          })
+        )
+      );
+  });
+
 const envListCommand = Command.make('list', { app: appOption, org: orgOption }, ({ app, org }) =>
   Effect.gen(function* () {
     const apiClient = yield* ApiClientService;
@@ -128,19 +211,21 @@ const envSetCommand = Command.make(
       const key = keyValue.slice(0, separator);
       const value = keyValue.slice(separator + 1);
 
-      const apiClient = yield* ApiClientService;
       const scope = yield* resolveScope(app, org);
-      const environmentId = Option.getOrUndefined(env);
+      if (scope.kind === 'organization' && Option.isSome(env)) {
+        return yield* new InvalidEnvVarFormatError({
+          message: '--env applies to application variables only; organization variables apply to every environment.',
+        });
+      }
+      const environment = Option.isSome(env) ? yield* resolveEnvironment(scope.id, env.value) : undefined;
 
-      const created = yield* apiClient.request((client) =>
-        scope.kind === 'organization'
-          ? client.organizations.envVars.create(scope.id, { key, value, sensitive })
-          : client.applications.envVars.create(scope.id, { key, value, sensitive, environmentId })
-      );
-      yield* Console.log(`Set ${created.key}.`);
+      const { updated, envVar } = yield* setEnvVar(scope, { key, value, sensitive, environmentId: environment?.id });
+      const where = environment ? ` in ${environment.name ?? environment.id}` : '';
+      yield* Console.log(printable(`${updated ? 'Updated' : 'Set'} ${envVar.key}${where}.`));
     }).pipe(
       Effect.catchTags({
         InvalidEnvVarFormatError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
+        EnvironmentNotFoundError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))
@@ -278,9 +363,32 @@ const envPullCommand = Command.make(
     )
 );
 
+const envEnvironmentsCommand = Command.make('environments', { app: appOption, json: jsonOption }, ({ app, json }) =>
+  Effect.gen(function* () {
+    const apiClient = yield* ApiClientService;
+    const scope = yield* resolveScope(app, Option.none());
+    const { items } = yield* apiClient.request((client) => client.applications.environments(scope.id));
+    if (json) return yield* Console.log(JSON.stringify(items, null, 2));
+    if (items.length === 0) return yield* Console.log('No environments.');
+    const rows = items.map((item) => [item.slug, item.name, item.type, item.id]);
+    for (const line of formatTable([['SLUG', 'NAME', 'TYPE', 'ID'], ...rows])) yield* Console.log(printable(line));
+  }).pipe(
+    Effect.catchTags({
+      NotAuthenticatedError: (err) =>
+        Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
+          Effect.andThen(Effect.fail(err))
+        ),
+      ApiRequestError: (err) =>
+        Console.error(`Failed to list environments: ${err.message}`).pipe(Effect.andThen(Effect.fail(err))),
+      ProjectNotLinkedError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
+      ProjectLinkReadError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
+    })
+  )
+).pipe(Command.withDescription('Environments of the application, with the slugs and IDs --env accepts'));
+
 const envBase = Command.make('env', {}, () => Effect.void);
 
 /** `gigadrive env` — manage environment variables for the linked app or an organization. */
 export const envCommand = envBase.pipe(
-  Command.withSubcommands([envListCommand, envSetCommand, envRmCommand, envPullCommand])
+  Command.withSubcommands([envListCommand, envSetCommand, envRmCommand, envPullCommand, envEnvironmentsCommand])
 );
