@@ -85,25 +85,34 @@ const resolveScope = (app: Option.Option<string>, org: Option.Option<string>) =>
     return { kind: 'application' as const, id };
   });
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 /**
- * Finds an environment of the application by ID, slug or name (names ignore case),
- * so `--env production`, `--env Production` and `--env <uuid>` all work.
+ * Finds an environment of the application by ID, slug or name, so `--env production`,
+ * `--env Production` and `--env <uuid>` all work. An ID is used as given, without a lookup; a slug
+ * is unique and matched exactly; a name (any case) must match a single environment, because names
+ * may repeat.
  */
 export const resolveEnvironment = (applicationId: string, selector: string) =>
   Effect.gen(function* () {
+    const wanted = selector.trim();
+    if (UUID.test(wanted)) return { id: wanted, name: undefined };
     const apiClient = yield* ApiClientService;
     const { items } = yield* apiClient.request((client) => client.applications.environments(applicationId));
-    const wanted = selector.trim().toLowerCase();
-    const environment =
-      items.find((item) => item.id.toLowerCase() === wanted || item.slug === wanted) ??
-      items.find((item) => item.name.toLowerCase() === wanted);
-    if (environment === undefined) {
-      const available = items.map((item) => item.slug).join(', ');
+    const bySlug = items.find((item) => item.slug === wanted);
+    if (bySlug !== undefined) return { id: bySlug.id, name: bySlug.name };
+    const byName = items.filter((item) => item.name.toLowerCase() === wanted.toLowerCase());
+    if (byName.length === 1) return { id: byName[0]!.id, name: byName[0]!.name };
+    if (byName.length > 1) {
+      const choices = byName.map((item) => `${item.slug} (${item.id})`).join(', ');
       return yield* new EnvironmentNotFoundError({
-        message: `No environment "${selector}" on this application${available ? ` (available: ${available})` : ''}. List them with "gigadrive env environments".`,
+        message: `More than one environment is named "${selector}": ${choices}. Pass its slug or ID instead.`,
       });
     }
-    return environment;
+    const available = items.map((item) => item.slug).join(', ');
+    return yield* new EnvironmentNotFoundError({
+      message: `No environment "${selector}" on this application${available ? ` (available: ${available})` : ''}. List them with "gigadrive env environments".`,
+    });
   });
 
 /**
@@ -208,7 +217,7 @@ const envSetCommand = Command.make(
       const environment = Option.isSome(env) ? yield* resolveEnvironment(scope.id, env.value) : undefined;
 
       const { updated, envVar } = yield* setEnvVar(scope, { key, value, sensitive, environmentId: environment?.id });
-      const where = environment ? ` in ${environment.name}` : '';
+      const where = environment ? ` in ${environment.name ?? environment.id}` : '';
       yield* Console.log(`${updated ? 'Updated' : 'Set'} ${envVar.key}${where}.`);
     }).pipe(
       Effect.catchTags({

@@ -2,6 +2,7 @@ import type { QueueMessageRecord } from '@gigadrive/sdk';
 import { Console, Effect, Option } from 'effect';
 import { Argument, Command, Flag } from 'effect/cli';
 import { formatTable } from '../../lib/microvm';
+import { printable } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 
@@ -101,7 +102,7 @@ export const showMessages = (input: {
       const messageId = input.messageId.value;
       const message = yield* apiClient.request((client) => client.queues.getMessage(input.queue, messageId, scope));
       if (input.json) return yield* Console.log(JSON.stringify(message, null, 2));
-      for (const line of formatMessage(message)) yield* Console.log(line);
+      for (const line of formatMessage(message)) yield* Console.log(printable(line));
       return;
     }
     const { items, total } = yield* apiClient.request((client) =>
@@ -111,7 +112,7 @@ export const showMessages = (input: {
     if (items.length === 0) {
       return yield* Console.log(input.state === 'dead' ? 'No dead letters.' : `No ${input.state} messages.`);
     }
-    for (const line of formatMessageTable(items)) yield* Console.log(line);
+    for (const line of formatMessageTable(items)) yield* Console.log(printable(line));
     if (input.offset + items.length < total) {
       yield* Console.error(
         `Showing ${input.offset + 1}-${input.offset + items.length} of ${total}. Next page: --offset ${input.offset + items.length}`
@@ -155,7 +156,7 @@ const listCommand = Command.make('list', { app: appOption, env: envOption, json:
         queue.paused ? 'paused' : 'active',
       ]),
     ])) {
-      yield* Console.log(line);
+      yield* Console.log(printable(line));
     }
   }).pipe(reportErrors('list queues'))
 ).pipe(Command.withDescription('Queues of the environment with their depth and dead letters'));

@@ -54,22 +54,47 @@ const conflict = new ApiRequestError({
 });
 
 describe('resolveEnvironment', () => {
-  const run = (selector: string) => {
-    const client = { applications: { environments: vi.fn().mockResolvedValue({ items: environments, total: 2 }) } };
-    return Effect.runPromise(
-      Effect.result(resolveEnvironment('app-1', selector).pipe(Effect.provide(apiLayer(client))))
+  const run = (selector: string, items = environments) => {
+    const list = vi.fn().mockResolvedValue({ items, total: items.length });
+    const result = Effect.runPromise(
+      Effect.result(
+        resolveEnvironment('app-1', selector).pipe(Effect.provide(apiLayer({ applications: { environments: list } })))
+      )
     );
+    return { result, list };
   };
 
-  it('finds an environment by slug, by name in any case, and by ID', async () => {
-    for (const selector of ['production', 'Production', 'PRODUCTION', '0197B2F8-92A4-734F-9B90-000000000001']) {
-      const result = await run(selector);
+  it('finds an environment by slug and by name in any case', async () => {
+    for (const selector of ['production', 'Production', 'PRODUCTION']) {
+      const result = await run(selector).result;
       expect(Result.isSuccess(result) && result.success.id).toBe('0197b2f8-92a4-734f-9b90-000000000001');
     }
   });
 
+  it('uses an ID as given, without listing environments', async () => {
+    const { result, list } = run('0197b2f8-92a4-734f-9b90-000000000002');
+    const resolved = await result;
+    expect(Result.isSuccess(resolved) && resolved.success.id).toBe('0197b2f8-92a4-734f-9b90-000000000002');
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it('refuses a name two environments share, and prefers an exact slug', async () => {
+    const items = [
+      ...environments,
+      environment('production-copy', 'Production', '0197b2f8-92a4-734f-9b90-000000000003'),
+    ];
+
+    const byName = await run('Production', items).result;
+    expect(Result.isFailure(byName) && byName.failure.message).toBe(
+      'More than one environment is named "Production": production (0197b2f8-92a4-734f-9b90-000000000001), production-copy (0197b2f8-92a4-734f-9b90-000000000003). Pass its slug or ID instead.'
+    );
+
+    const bySlug = await run('production', items).result;
+    expect(Result.isSuccess(bySlug) && bySlug.success.id).toBe('0197b2f8-92a4-734f-9b90-000000000001');
+  });
+
   it('names the available slugs when nothing matches', async () => {
-    const result = await run('staging');
+    const result = await run('staging').result;
     expect(Result.isFailure(result) && result.failure._tag).toBe('EnvironmentNotFoundError');
     expect(Result.isFailure(result) && result.failure.message).toContain('production, preview');
   });

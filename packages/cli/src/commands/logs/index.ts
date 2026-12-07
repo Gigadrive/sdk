@@ -2,6 +2,7 @@ import type { ApplicationLogEntry, ListApplicationLogsQuery } from '@gigadrive/s
 import { Console, Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { InvalidLogsOptionsError } from '../../errors';
+import { printable } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 import { resolveEnvironment } from '../env';
@@ -81,7 +82,7 @@ export const formatLogEntry = (entry: ApplicationLogEntry): string => {
   const logs =
     count === 0
       ? ''
-      : `  (${count} log line${count === 1 ? '' : 's'}${stderrCount > 0 ? `, ${stderrCount} stderr` : ''}${latest ? `; latest: ${latest.message.trimEnd()}` : ''})`;
+      : `  (${count} log line${count === 1 ? '' : 's'}${stderrCount > 0 ? `, ${stderrCount} stderr` : ''}${latest ? `; latest ${latest.stream}: ${latest.message.trimEnd()}` : ''})`;
   return `${timestamp(entry.occurredAt)}  ${request.method.padEnd(6)}  ${String(response.status ?? '-')}  ${request.hostname}${request.path}${duration}${logs}`;
 };
 
@@ -101,7 +102,7 @@ export const showLogs = (input: {
     const page = yield* apiClient.request((client) => client.applications.logs.list(input.applicationId, query));
     if (input.json) return yield* Console.log(JSON.stringify(page, null, 2));
     if (page.items.length === 0) return yield* Console.log('No log entries match.');
-    for (const entry of [...page.items].reverse()) yield* Console.log(formatLogEntry(entry));
+    for (const entry of [...page.items].reverse()) yield* Console.log(printable(formatLogEntry(entry)));
     if (page.nextCursor !== null) {
       yield* Console.error(`Older entries: gigadrive logs --cursor ${page.nextCursor} (with the same filters)`);
     }
@@ -149,7 +150,7 @@ export const logsCommand = Command.make(
       Flag.withDefault('all' as const)
     ),
     stream: Flag.Literals('stream', ['stdout', 'stderr'] as const).pipe(
-      Flag.withDescription('Only runtime output written to this stream'),
+      Flag.withDescription('Only runtime lines, and requests with output, on this stream'),
       Flag.optional
     ),
     status: Flag.String('status').pipe(

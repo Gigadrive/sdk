@@ -96,7 +96,8 @@ const requestEntry: ApplicationLogEntry = {
 };
 
 describe('logsQueryFromFlags', () => {
-  const run = (flags: Partial<LogsFlags>) => Effect.runSync(Effect.result(logsQueryFromFlags({ ...noFlags, ...flags })));
+  const run = (flags: Partial<LogsFlags>) =>
+    Effect.runSync(Effect.result(logsQueryFromFlags({ ...noFlags, ...flags })));
 
   it('converts --since to minutes', () => {
     expect(run({ since: Option.some('90') })).toEqual(Result.succeed({ limit: 50, sinceMinutes: 90 }));
@@ -152,7 +153,7 @@ describe('logsQueryFromFlags', () => {
 describe('formatLogEntry', () => {
   it('prints a request with its status, duration and latest log line', () => {
     expect(formatLogEntry(requestEntry)).toBe(
-      '2026-12-07 10:00:00  POST    500  shop.example.com/api/checkout  42ms  (2 log lines, 1 stderr; latest: TypeError: cart is undefined)'
+      '2026-12-07 10:00:00  POST    500  shop.example.com/api/checkout  42ms  (2 log lines, 1 stderr; latest stderr: TypeError: cart is undefined)'
     );
   });
 
@@ -195,7 +196,11 @@ describe('showLogs', () => {
       environment: Option.some('Production'),
       json: false,
       flags: { ...noFlags, kind: 'runtime' },
-    }).pipe(Effect.provideService(Console.Console, output.console), Effect.provide(apiLayer(client)), Effect.runPromise);
+    }).pipe(
+      Effect.provideService(Console.Console, output.console),
+      Effect.provide(apiLayer(client)),
+      Effect.runPromise
+    );
 
     expect(list).toHaveBeenCalledWith('app-1', { limit: 50, kind: 'runtime', environmentId: 'env-prod' });
     expect(output.stdout).toEqual([
