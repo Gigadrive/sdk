@@ -33,6 +33,20 @@ export const toApiRequestError = (error: unknown): ApiRequestError => {
   return new ApiRequestError({ message: error instanceof Error ? error.message : String(error) });
 };
 
+/**
+ * A sign-in from an older CLI holds fewer scopes than the CLI now requests,
+ * and a refresh never widens them: point the user at signing in again.
+ */
+const withSignInHint = (error: ApiRequestError): ApiRequestError =>
+  error.statusCode === 403 && error.message.startsWith('Insufficient scope')
+    ? new ApiRequestError({
+        statusCode: error.statusCode,
+        code: error.code,
+        reason: error.reason,
+        message: `${error.message}. Run "gigadrive login" again to grant the CLI this permission.`,
+      })
+    : error;
+
 export class ApiClientService extends Context.Service<ApiClientService>()('ApiClientService', {
   make: Effect.gen(function* () {
     const baseUrl = yield* ApiBaseUrl;
@@ -101,7 +115,7 @@ export class ApiClientService extends Context.Service<ApiClientService>()('ApiCl
         const client = yield* getClient;
         return yield* Effect.tryPromise({
           try: () => f(client),
-          catch: toApiRequestError,
+          catch: hasServiceCredentials ? toApiRequestError : (error) => withSignInHint(toApiRequestError(error)),
         });
       });
 

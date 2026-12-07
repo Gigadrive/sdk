@@ -100,6 +100,14 @@ describe('OAuthConfigService.getConfig', () => {
       'network:microvm_images:read',
       'network:microvm_images:write',
       'network:microvm_images:delete',
+      // Commands the CLI offers, and scopes an owner mints API keys with.
+      'network:domains:read',
+      'network:domains:write',
+      'network:requests:read',
+      'network:storage_s3_credentials:write',
+      'network:queues:read',
+      'network:queues:send',
+      'network:databases:write',
     ]) {
       expect(result.scope.split(' ')).toContain(scope);
     }

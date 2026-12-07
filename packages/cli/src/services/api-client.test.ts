@@ -153,6 +153,28 @@ describe('ApiClientService', () => {
     expect(result).toMatchObject({ status: 500, message: 'boom' });
   });
 
+  it('tells a user whose sign-in lacks a scope to sign in again', async () => {
+    globalThis.fetch = vi
+      .fn()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ error: "Insufficient scope: This operation requires the 'network:domains:read' scope" }),
+          { status: 403 }
+        )
+      );
+
+    const message = await Effect.runPromise(
+      Effect.provide(listApps, makeTestLayer()).pipe(
+        Effect.flip,
+        Effect.map((err) => err.message)
+      )
+    );
+
+    expect(message).toBe(
+      'Insufficient scope: This operation requires the \'network:domains:read\' scope. Run "gigadrive login" again to grant the CLI this permission.'
+    );
+  });
+
   it('propagates NotAuthenticatedError when the user is not logged in', async () => {
     globalThis.fetch = vi.fn();
 
