@@ -11,8 +11,8 @@ import { AuthStorageReadError, AuthStorageWriteError } from '../errors';
 
 /**
  * A lock this old is taken over even if its pid runs (the pid was reused) or
- * it names no process (its holder died before writing it). A live refresh
- * cannot hold it that long: Node's fetch gives up within about 10 minutes.
+ * it names no process (its holder died before writing it). The lock covers
+ * one or two HTTP requests, so a holder still running after this is stuck.
  */
 export const AUTH_LOCK_MAX_AGE_MS = 15 * 60_000;
 /** A reclaim takes microseconds; a reclaim file this old was left by a waiter that died in it. */
