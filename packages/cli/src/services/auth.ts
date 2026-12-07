@@ -295,88 +295,113 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
       return true as const;
     });
 
-    const refreshUnlocked: Effect.Effect<true, TokenRefreshError> = Effect.gen(function* () {
-      const stored: Option.Option<StoredAuthData> = yield* storage.load.pipe(
-        Effect.catchTag('AuthStorageReadError', (err) => Effect.fail(new TokenRefreshError({ message: err.message })))
-      );
-      const config = yield* oauthConfig.getConfig.pipe(
-        Effect.catchTag('OAuthDiscoveryError', (err) => Effect.fail(new TokenRefreshError({ message: err.message })))
-      );
+    // Runs under the cross-process sign-in lock (`AuthStorageService.withLock`),
+    // so it reads the auth file only after any other `gigadrive` process has
+    // finished refreshing. `staleAccessToken` is the token this process
+    // considers spent: when the file holds a different, usable one, another
+    // process already refreshed and this one adopts its token instead of
+    // spending the refresh token that process just rotated.
+    const refreshLocked = (staleAccessToken: string | null): Effect.Effect<true, TokenRefreshError> =>
+      storage
+        .withLock(refreshFromStorage(staleAccessToken))
+        .pipe(
+          Effect.catchTag('AuthStorageWriteError', (err) =>
+            Effect.fail(new TokenRefreshError({ message: err.message }))
+          )
+        );
 
-      const authData: StoredAuthData = yield* Option.match(stored, {
-        onNone: () => Effect.fail(new TokenRefreshError({ message: 'No refresh token available. Please log in.' })),
-        onSome: (data: StoredAuthData) =>
-          data.refreshToken
-            ? Effect.succeed(data)
-            : Effect.fail(new TokenRefreshError({ message: 'No refresh token available. Please log in.' })),
-      });
-
-      const response = yield* Effect.tryPromise({
-        try: () =>
-          fetch(config.tokenUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: new URLSearchParams({
-              grant_type: 'refresh_token',
-              client_id: config.clientId,
-              refresh_token: authData.refreshToken,
-            }).toString(),
-          }),
-        catch: (error) =>
-          new TokenRefreshError({
-            message: `Token refresh request failed: ${error instanceof Error ? error.message : String(error)}`,
-          }),
-      });
-
-      if (!response.ok) {
-        if (response.status === 400) {
-          // Log out only if nobody saved a newer refresh token meanwhile (another
-          // CLI process may have refreshed first).
-          const current = yield* storage.load.pipe(Effect.orElseSucceed(() => Option.none<StoredAuthData>()));
-          if (Option.isSome(current) && current.value.refreshToken === authData.refreshToken) {
-            yield* logout.pipe(Effect.catch(() => Effect.void));
+    const refreshFromStorage = (staleAccessToken: string | null): Effect.Effect<true, TokenRefreshError> =>
+      Effect.gen(function* () {
+        const stored: Option.Option<StoredAuthData> = yield* storage.load.pipe(
+          Effect.catchTag('AuthStorageReadError', (err) => Effect.fail(new TokenRefreshError({ message: err.message })))
+        );
+        if (Option.isSome(stored)) {
+          const { accessToken: storedToken, tokenExpirationTime: storedExpiry } = stored.value;
+          if (storedToken && storedToken !== staleAccessToken && storedExpiry && usable(storedExpiry)) {
+            accessToken = storedToken;
+            tokenExpirationTime = storedExpiry;
+            yield* Effect.logDebug('Using the access token another gigadrive process refreshed');
+            return true as const;
           }
+        }
+        const config = yield* oauthConfig.getConfig.pipe(
+          Effect.catchTag('OAuthDiscoveryError', (err) => Effect.fail(new TokenRefreshError({ message: err.message })))
+        );
+
+        const authData: StoredAuthData = yield* Option.match(stored, {
+          onNone: () => Effect.fail(new TokenRefreshError({ message: 'No refresh token available. Please log in.' })),
+          onSome: (data: StoredAuthData) =>
+            data.refreshToken
+              ? Effect.succeed(data)
+              : Effect.fail(new TokenRefreshError({ message: 'No refresh token available. Please log in.' })),
+        });
+
+        const response = yield* Effect.tryPromise({
+          try: () =>
+            fetch(config.tokenUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+              body: new URLSearchParams({
+                grant_type: 'refresh_token',
+                client_id: config.clientId,
+                refresh_token: authData.refreshToken,
+              }).toString(),
+            }),
+          catch: (error) =>
+            new TokenRefreshError({
+              message: `Token refresh request failed: ${error instanceof Error ? error.message : String(error)}`,
+            }),
+        });
+
+        if (!response.ok) {
+          if (response.status === 400) {
+            // Log out only if nobody saved a newer refresh token meanwhile (another
+            // CLI process may have refreshed first).
+            const current = yield* storage.load.pipe(Effect.orElseSucceed(() => Option.none<StoredAuthData>()));
+            if (Option.isSome(current) && current.value.refreshToken === authData.refreshToken) {
+              yield* logout.pipe(Effect.catch(() => Effect.void));
+            }
+            return yield* Effect.fail(
+              new TokenRefreshError({
+                message: 'Refresh token is invalid or expired. Please log in again.',
+                statusCode: response.status,
+              })
+            );
+          }
+          const body = yield* Effect.tryPromise({
+            try: () => response.text(),
+            catch: () => new TokenRefreshError({ message: 'Failed to read refresh error response' }),
+          });
           return yield* Effect.fail(
             new TokenRefreshError({
-              message: 'Refresh token is invalid or expired. Please log in again.',
+              message: `Token refresh failed: ${response.status} ${response.statusText} - ${body}`,
               statusCode: response.status,
             })
           );
         }
-        const body = yield* Effect.tryPromise({
-          try: () => response.text(),
-          catch: () => new TokenRefreshError({ message: 'Failed to read refresh error response' }),
-        });
-        return yield* Effect.fail(
-          new TokenRefreshError({
-            message: `Token refresh failed: ${response.status} ${response.statusText} - ${body}`,
-            statusCode: response.status,
-          })
-        );
-      }
 
-      const tokens = yield* Effect.tryPromise({
-        try: () => response.json() as Promise<{ access_token: string; refresh_token?: string; expires_in?: number }>,
-        catch: () => new TokenRefreshError({ message: 'Failed to parse token refresh response' }),
+        const tokens = yield* Effect.tryPromise({
+          try: () => response.json() as Promise<{ access_token: string; refresh_token?: string; expires_in?: number }>,
+          catch: () => new TokenRefreshError({ message: 'Failed to parse token refresh response' }),
+        });
+
+        accessToken = tokens.access_token;
+        tokenExpirationTime = Date.now() + (tokens.expires_in || 3600) * 1000;
+        const newRefreshToken = tokens.refresh_token || authData.refreshToken;
+
+        yield* storage
+          .save({
+            refreshToken: newRefreshToken,
+            accessToken,
+            tokenExpirationTime,
+          })
+          .pipe(Effect.catch(() => Effect.void));
+
+        yield* Effect.logDebug('Access token refreshed');
+        return true as const;
       });
 
-      accessToken = tokens.access_token;
-      tokenExpirationTime = Date.now() + (tokens.expires_in || 3600) * 1000;
-      const newRefreshToken = tokens.refresh_token || authData.refreshToken;
-
-      yield* storage
-        .save({
-          refreshToken: newRefreshToken,
-          accessToken,
-          tokenExpirationTime,
-        })
-        .pipe(Effect.catch(() => Effect.void));
-
-      yield* Effect.logDebug('Access token refreshed');
-      return true as const;
-    });
-
-    const refreshAccessToken = refreshLock.withPermits(1)(refreshUnlocked);
+    const refreshAccessToken = Effect.suspend(() => refreshLock.withPermits(1)(refreshLocked(accessToken)));
 
     const loadOrRefresh = Effect.gen(function* () {
       // Another caller may have refreshed while this one waited for the lock.
@@ -404,7 +429,8 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
 
       // Try refresh
       yield* Effect.logDebug('Access token expired, expiring or not available. Refreshing it.');
-      yield* refreshUnlocked.pipe(
+      const spent = Option.isSome(stored) ? (stored.value.accessToken ?? null) : null;
+      yield* refreshLocked(spent).pipe(
         Effect.catchTag('TokenRefreshError', (err) => Effect.fail(new NotAuthenticatedError({ message: err.message })))
       );
 

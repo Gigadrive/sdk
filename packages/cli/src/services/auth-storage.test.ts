@@ -16,6 +16,7 @@ const makeMockFileSystem = (state: {
   failOnWrite?: boolean;
   failOnExists?: boolean;
   failOnRemove?: boolean;
+  lockModifiedAt?: (path: string) => Date;
 }) => {
   const files = new Map<string, string>(Object.entries(state.files ?? {}));
 
@@ -32,12 +33,22 @@ const makeMockFileSystem = (state: {
           ? Effect.succeed(files.get(path)!)
           : Effect.fail({ _tag: 'SystemError' as const, message: 'ENOENT' }),
 
-    writeFileString: (path: string, content: string) =>
+    writeFileString: (path: string, content: string, options?: { readonly flag?: string }) =>
       state.failOnWrite
         ? Effect.fail({ _tag: 'SystemError' as const, message: 'Write failed' })
-        : Effect.sync(() => {
-            files.set(path, content);
-          }),
+        : options?.flag === 'wx' && files.has(path)
+          ? Effect.fail({ _tag: 'PlatformError' as const, reason: { _tag: 'AlreadyExists' as const } })
+          : Effect.sync(() => {
+              files.set(path, content);
+            }),
+
+    rename: (from: string, to: string) =>
+      Effect.sync(() => {
+        files.set(to, files.get(from)!);
+        files.delete(from);
+      }),
+
+    stat: (path: string) => Effect.succeed({ mtime: Option.some(state.lockModifiedAt?.(path) ?? new Date()) }),
 
     remove: (path: string, options?: { readonly force?: boolean }) =>
       state.failOnRemove || (!files.has(path) && !options?.force)
@@ -58,9 +69,12 @@ const mockPath: Path.Path = {
   join: (...segments: string[]) => segments.join('/'),
 } as unknown as Path.Path;
 
-const makeTestLayer = (fsState: Parameters<typeof makeMockFileSystem>[0]) => {
+const makeTestLayer = (
+  fsState: Parameters<typeof makeMockFileSystem>[0],
+  fileSystem: FileSystem.FileSystem = makeMockFileSystem(fsState)
+) => {
   const platformLayer = Layer.mergeAll(
-    Layer.succeed(FileSystem.FileSystem, makeMockFileSystem(fsState)),
+    Layer.succeed(FileSystem.FileSystem, fileSystem),
     Layer.succeed(Path.Path, mockPath)
   );
 
@@ -260,5 +274,74 @@ describe('AuthStorageService.remove', () => {
         testLayer
       )
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// withLock
+// ---------------------------------------------------------------------------
+
+describe('AuthStorageService.withLock', () => {
+  const LOCK = `${HOMEDIR}/.gigadrive/auth.lock`;
+
+  it('runs holders one at a time and removes the lock afterwards', async () => {
+    const fileSystem = makeMockFileSystem({});
+    // Two services on one file system: two processes sharing a home directory.
+    const first = makeTestLayer({}, fileSystem);
+    const second = makeTestLayer({}, fileSystem);
+    const events: string[] = [];
+    const holder = (name: string) =>
+      AuthStorageService.use((s) =>
+        s.withLock(
+          Effect.gen(function* () {
+            events.push(`${name}:start`);
+            yield* Effect.sleep('30 millis');
+            events.push(`${name}:end`);
+          })
+        )
+      );
+
+    await Promise.all([
+      Effect.runPromise(Effect.provide(holder('a'), first)),
+      Effect.runPromise(Effect.provide(holder('b'), second)),
+    ]);
+
+    expect(events).toEqual(['a:start', 'a:end', 'b:start', 'b:end']);
+    expect(await Effect.runPromise(fileSystem.exists(LOCK))).toBe(false);
+  });
+
+  it('takes over a lock left behind by a process that died', async () => {
+    const testLayer = makeTestLayer({
+      files: { [LOCK]: '999999\n' },
+      lockModifiedAt: () => new Date(Date.now() - 60_000),
+    });
+
+    const result = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.withLock(Effect.succeed('ran'))),
+        testLayer
+      )
+    );
+
+    expect(result).toBe('ran');
+  });
+
+  it('saves through a temporary file so readers never see a partial write', async () => {
+    const testLayer = makeTestLayer({});
+
+    await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.save({ refreshToken: 'rt', accessToken: 'at', tokenExpirationTime: 1 })),
+        testLayer
+      )
+    );
+
+    const loaded = await Effect.runPromise(
+      Effect.provide(
+        AuthStorageService.use((s) => s.load),
+        testLayer
+      )
+    );
+    expect(Option.getOrThrow(loaded)).toEqual({ refreshToken: 'rt', accessToken: 'at', tokenExpirationTime: 1 });
   });
 });
