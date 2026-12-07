@@ -126,7 +126,7 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
      * {@link AUTH_LOCK_TIMEOUT_MS} fails.
      */
     const withLock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
-      const lockFailure = (message: string, cause?: unknown) =>
+      const lockFailure = (message: string, cause?: Error) =>
         new AuthStorageWriteError({ message, cause: cause === undefined ? undefined : String(cause) });
 
       // Every file-system step is suspended so each retry looks again.
