@@ -16,9 +16,11 @@ import { envCommand } from './commands/env';
 import { linkCommand, unlinkCommand } from './commands/link';
 import { loginCommand } from './commands/login';
 import { logoutCommand } from './commands/logout';
+import { logsCommand } from './commands/logs';
 import { microvmsCommand, vmCommand } from './commands/microvms';
 import { platformCommand } from './commands/platform';
 import { deployCommand } from './commands/platform/deploy';
+import { queuesCommand } from './commands/queues';
 import { setupCommand } from './commands/setup';
 import { whoamiCommand } from './commands/whoami';
 import { isDebugLogLevel, normalizeArgv } from './lib/argv';
@@ -50,6 +52,8 @@ const gigadrive = Command.make('gigadrive', {}, () => Effect.void).pipe(
     envCommand,
     deploymentsCommand,
     domainsCommand,
+    logsCommand,
+    queuesCommand,
     aiCommand,
     microvmsCommand,
     vmCommand,
