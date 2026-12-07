@@ -330,7 +330,7 @@ describe('AuthStorageService.withLock', () => {
   it('takes over an old lock that names no process', async () => {
     const testLayer = makeTestLayer({
       files: { [LOCK]: '' },
-      lockModifiedAt: () => new Date(Date.now() - 60_000),
+      lockModifiedAt: () => new Date(Date.now() - 20 * 60_000),
     });
 
     const result = await Effect.runPromise(
@@ -369,20 +369,34 @@ describe('AuthStorageService.withLock', () => {
     expect(await Effect.runPromise(fileSystem.exists(LOCK))).toBe(false);
   });
 
-  it('never takes over the lock of a live process, however old', async () => {
-    const testLayer = makeTestLayer({
-      files: { [LOCK]: `${process.ppid}\n` },
-      lockModifiedAt: () => new Date(Date.now() - 600_000),
-    });
-
-    const result = await Effect.runPromise(
+  const withLockWithin = (testLayer: ReturnType<typeof makeTestLayer>) =>
+    Effect.runPromise(
       Effect.provide(
         AuthStorageService.use((s) => s.withLock(Effect.succeed('ran'))).pipe(Effect.timeoutOption('300 millis')),
         testLayer
       )
     );
 
+  it('leaves the lock of a live process alone while a refresh could still hold it', async () => {
+    const result = await withLockWithin(
+      makeTestLayer({
+        files: { [LOCK]: `${process.ppid}\n` },
+        lockModifiedAt: () => new Date(Date.now() - 10 * 60_000),
+      })
+    );
+
     expect(Option.isNone(result)).toBe(true);
+  });
+
+  it('takes over a lock too old for any refresh, even if its pid was reused', async () => {
+    const result = await withLockWithin(
+      makeTestLayer({
+        files: { [LOCK]: `${process.ppid}\n` },
+        lockModifiedAt: () => new Date(Date.now() - 20 * 60_000),
+      })
+    );
+
+    expect(Option.getOrUndefined(result)).toBe('ran');
   });
 
   it('saves through a temporary file so readers never see a partial write', async () => {

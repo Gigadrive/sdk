@@ -10,10 +10,13 @@ import { AuthStorageReadError, AuthStorageWriteError } from '../errors';
 // ---------------------------------------------------------------------------
 
 /**
- * A lock file that names no process and is older than this was left by a
- * process that died before it wrote its pid, and is taken over.
+ * A lock this old is taken over even if its pid runs (the pid was reused) or
+ * it names no process (its holder died before writing it). A live refresh
+ * cannot hold it that long: Node's fetch gives up within about 10 minutes.
  */
-export const AUTH_LOCK_STALE_MS = 30_000;
+export const AUTH_LOCK_MAX_AGE_MS = 15 * 60_000;
+/** A reclaim takes microseconds; a reclaim file this old was left by a waiter that died in it. */
+const AUTH_RECLAIM_STALE_MS = 30_000;
 /** How long a process waits for another one to finish refreshing. */
 export const AUTH_LOCK_TIMEOUT_MS = 45_000;
 const AUTH_LOCK_POLL_MS = 50;
@@ -118,8 +121,8 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
      * lock the second one reads the token the first one saved instead.
      *
      * The lock is a file created exclusively (`wx`) that holds the holder's
-     * pid. It is taken over only when that process is gone, never for being
-     * old, so a slow refresh keeps its lock. Waiting longer than
+     * pid. It is taken over when that process is gone, or after
+     * {@link AUTH_LOCK_MAX_AGE_MS}, so a slow refresh keeps its lock. Waiting longer than
      * {@link AUTH_LOCK_TIMEOUT_MS} fails.
      */
     const withLock = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
@@ -132,13 +135,13 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
           Effect.map((info) => Date.now() - (Option.getOrUndefined(info.mtime)?.getTime() ?? 0))
         );
 
-      // The holder exited, or created the file and died before writing its pid.
+      // The holder exited, or the lock is too old to belong to a live refresh.
       const holderGone = Effect.suspend(() => fs.readFileString(lockFile)).pipe(
         Effect.flatMap((owner) => {
           const pid = Number(owner.trim());
-          return Number.isInteger(pid) && pid > 0
-            ? Effect.succeed(!isProcessAlive(pid))
-            : ageOf(lockFile).pipe(Effect.map((age) => age > AUTH_LOCK_STALE_MS));
+          return Number.isInteger(pid) && pid > 0 && !isProcessAlive(pid)
+            ? Effect.succeed(true)
+            : ageOf(lockFile).pipe(Effect.map((age) => age > AUTH_LOCK_MAX_AGE_MS));
         })
       );
 
@@ -154,12 +157,11 @@ export class AuthStorageService extends Context.Service<AuthStorageService>()('A
               Effect.flatMap((gone) => (gone ? fs.remove(lockFile, { force: true }) : Effect.void)),
               Effect.ensuring(Effect.ignore(Effect.suspend(() => fs.remove(reclaimFile, { force: true }))))
             ),
-          // A reclaim takes microseconds; one this old was left by a waiter that died in it.
           onFailure: (error) =>
             isAlreadyExists(error)
               ? ageOf(reclaimFile).pipe(
                   Effect.flatMap((age) =>
-                    age > AUTH_LOCK_STALE_MS ? fs.remove(reclaimFile, { force: true }) : Effect.void
+                    age > AUTH_RECLAIM_STALE_MS ? fs.remove(reclaimFile, { force: true }) : Effect.void
                   )
                 )
               : Effect.void,
