@@ -97,7 +97,7 @@ const OpenIdDiscoveryDocument = Schema.Struct({
  * `network:queues:read` fail with "exceeds your own access" even for an
  * organization owner. Each route still checks the user's role per request.
  */
-const CLI_SCOPES = [
+export const CLI_SCOPES = [
   // Identity / OIDC
   'offline_access',
   'openid',

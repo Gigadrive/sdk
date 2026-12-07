@@ -175,6 +175,20 @@ describe('ApiClientService', () => {
     );
   });
 
+  it('does not suggest signing in again for a scope the login never requests', async () => {
+    const error = 'Insufficient scope: requires network:ai_gateway:budgets:read';
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ error }), { status: 403 }));
+
+    const message = await Effect.runPromise(
+      Effect.provide(listApps, makeTestLayer()).pipe(
+        Effect.flip,
+        Effect.map((err) => err.message)
+      )
+    );
+
+    expect(message).toBe(error);
+  });
+
   it('propagates NotAuthenticatedError when the user is not logged in', async () => {
     globalThis.fetch = vi.fn();
 

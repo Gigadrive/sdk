@@ -2,6 +2,7 @@ import { ApiError, GigadriveClient } from '@gigadrive/sdk';
 import { Config, Context, Effect, Layer, Option, Redacted } from 'effect';
 import { ApiRequestError } from '../errors';
 import { AuthService } from './auth';
+import { CLI_SCOPES } from './oauth-config';
 
 // ---------------------------------------------------------------------------
 // ApiClientService
@@ -33,12 +34,17 @@ export const toApiRequestError = (error: unknown): ApiRequestError => {
   return new ApiRequestError({ message: error instanceof Error ? error.message : String(error) });
 };
 
+// The API words it "requires 'x' scope" or "requires x".
+const MISSING_SCOPE = /^Insufficient scope: (?:This operation )?requires (?:the )?'?([a-z_:]+)'?/;
+
 /**
  * A sign-in from an older CLI holds fewer scopes than the CLI now requests,
- * and a refresh never widens them: point the user at signing in again.
+ * and a refresh never widens them: point the user at signing in again, but
+ * only for a scope the login asks for, since signing in again grants no other.
  */
-const withSignInHint = (error: ApiRequestError): ApiRequestError =>
-  error.statusCode === 403 && error.message.startsWith('Insufficient scope')
+const withSignInHint = (error: ApiRequestError): ApiRequestError => {
+  const missing = error.statusCode === 403 ? MISSING_SCOPE.exec(error.message)?.[1] : undefined;
+  return missing && (CLI_SCOPES as readonly string[]).includes(missing)
     ? new ApiRequestError({
         statusCode: error.statusCode,
         code: error.code,
@@ -46,6 +52,7 @@ const withSignInHint = (error: ApiRequestError): ApiRequestError =>
         message: `${error.message}. Run "gigadrive login" again to grant the CLI this permission.`,
       })
     : error;
+};
 
 export class ApiClientService extends Context.Service<ApiClientService>()('ApiClientService', {
   make: Effect.gen(function* () {
