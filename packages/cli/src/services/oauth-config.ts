@@ -86,13 +86,18 @@ const OpenIdDiscoveryDocument = Schema.Struct({
 });
 
 /**
- * Scopes requested at login. Identity scopes plus the Network API capability
- * scopes available to the standalone first-party CLI and the platform scopes
- * needed to provision local-dev API credentials. AI Gateway governance scopes
- * are intentionally excluded because the IDP only grants them to OAuth clients
- * bound to a Network application; requesting one would reject the entire login.
+ * Scopes requested at login: identity, organization discovery, API-key
+ * management, and every Network API scope except the five AI Gateway
+ * governance scopes, which the IdP grants only to OAuth clients bound to a
+ * Network application (requesting one would reject the whole login).
+ *
+ * The CLI token is the user's own credential for the Network API, and the API
+ * caps every API key minted with it at the token's scopes. A narrower list
+ * made commands fail (`domains`) and made minting a key with, say,
+ * `network:queues:read` fail with "exceeds your own access" even for an
+ * organization owner. Each route still checks the user's role per request.
  */
-const CLI_SCOPES = [
+export const CLI_SCOPES = [
   // Identity / OIDC
   'offline_access',
   'openid',
@@ -100,17 +105,50 @@ const CLI_SCOPES = [
   'email',
   // Platform discovery used for zero-config application onboarding
   'platform:organizations:read',
-  // Network API capabilities
+  // Provisioning local-dev API credentials
+  'platform:api_keys:read',
+  'platform:api_keys:write',
+  'platform:api_keys:delete',
+  // Network API
   'network:applications:read',
   'network:applications:write',
+  'network:applications:delete',
+  'network:deployments:read',
+  'network:deployments:write',
+  'network:deployments:delete',
+  'network:deployments:trigger',
   'network:env_vars:read',
   'network:env_vars:write',
   'network:env_vars:delete',
-  'network:deployments:read',
-  'network:deployments:write',
-  'network:deployments:trigger',
+  'network:domains:read',
+  'network:domains:write',
+  'network:domains:delete',
+  'network:storage_buckets:read',
+  'network:storage_buckets:write',
+  'network:storage_buckets:delete',
+  'network:storage_objects:read',
+  'network:storage_objects:write',
+  'network:storage_objects:delete',
+  'network:storage_s3_credentials:read',
+  'network:storage_s3_credentials:write',
+  'network:storage_s3_credentials:delete',
+  'network:requests:read',
+  'network:sticky_sessions:write',
+  'network:image_optimization:read',
+  'network:image_optimization:purge',
+  'network:runtime_cache:read',
+  'network:runtime_cache:write',
+  'network:runtime_cache:revalidate',
   'network:ai_gateway:chat',
   'network:ai_gateway:models',
+  'network:queues:read',
+  'network:queues:write',
+  'network:queues:delete',
+  'network:queues:send',
+  'network:queues:consume',
+  'network:databases:read',
+  'network:databases:write',
+  'network:databases:delete',
   'network:microvms:read',
   'network:microvms:write',
   'network:microvms:exec',
@@ -118,10 +156,6 @@ const CLI_SCOPES = [
   'network:microvm_images:read',
   'network:microvm_images:write',
   'network:microvm_images:delete',
-  // Provisioning local-dev API credentials
-  'platform:api_keys:read',
-  'platform:api_keys:write',
-  'platform:api_keys:delete',
 ] as const;
 
 const DEFAULT_SCOPE = CLI_SCOPES.join(' ');
