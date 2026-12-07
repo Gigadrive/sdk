@@ -2,6 +2,7 @@ import { Console, Effect, Option } from 'effect';
 import { Argument, Command, Flag, Prompt } from 'effect/cli';
 import { EnvironmentNotFoundError, EnvVarNotFoundError, InvalidEnvVarFormatError } from '../../errors';
 import { formatTable } from '../../lib/microvm';
+import { printable } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { EnvFileService } from '../../services/env-file';
 import { LocalCredentialsService } from '../../services/local-credentials';
@@ -96,7 +97,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const resolveEnvironment = (applicationId: string, selector: string) =>
   Effect.gen(function* () {
     const wanted = selector.trim();
-    if (UUID.test(wanted)) return { id: wanted, name: undefined };
+    // IDs come back lowercase from the API; compare like with like.
+    if (UUID.test(wanted)) return { id: wanted.toLowerCase(), name: undefined };
     const apiClient = yield* ApiClientService;
     const { items } = yield* apiClient.request((client) => client.applications.environments(applicationId));
     const bySlug = items.find((item) => item.slug === wanted);
@@ -218,7 +220,7 @@ const envSetCommand = Command.make(
 
       const { updated, envVar } = yield* setEnvVar(scope, { key, value, sensitive, environmentId: environment?.id });
       const where = environment ? ` in ${environment.name ?? environment.id}` : '';
-      yield* Console.log(`${updated ? 'Updated' : 'Set'} ${envVar.key}${where}.`);
+      yield* Console.log(printable(`${updated ? 'Updated' : 'Set'} ${envVar.key}${where}.`));
     }).pipe(
       Effect.catchTags({
         InvalidEnvVarFormatError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
@@ -368,7 +370,7 @@ const envEnvironmentsCommand = Command.make('environments', { app: appOption, js
     if (json) return yield* Console.log(JSON.stringify(items, null, 2));
     if (items.length === 0) return yield* Console.log('No environments.');
     const rows = items.map((item) => [item.slug, item.name, item.type, item.id]);
-    for (const line of formatTable([['SLUG', 'NAME', 'TYPE', 'ID'], ...rows])) yield* Console.log(line);
+    for (const line of formatTable([['SLUG', 'NAME', 'TYPE', 'ID'], ...rows])) yield* Console.log(printable(line));
   }).pipe(
     Effect.catchTags({
       NotAuthenticatedError: (err) =>

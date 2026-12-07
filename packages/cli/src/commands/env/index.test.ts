@@ -71,8 +71,8 @@ describe('resolveEnvironment', () => {
     }
   });
 
-  it('uses an ID as given, without listing environments', async () => {
-    const { result, list } = run('0197b2f8-92a4-734f-9b90-000000000002');
+  it('uses an ID without listing environments, in the lowercase form the API returns', async () => {
+    const { result, list } = run('0197B2F8-92A4-734F-9B90-000000000002');
     const resolved = await result;
     expect(Result.isSuccess(resolved) && resolved.success.id).toBe('0197b2f8-92a4-734f-9b90-000000000002');
     expect(list).not.toHaveBeenCalled();
