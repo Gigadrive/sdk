@@ -104,7 +104,8 @@ export const resolveEnvironment = (applicationId: string, selector: string) =>
     const bySlug = items.find((item) => item.slug === wanted);
     if (bySlug !== undefined) return { id: bySlug.id, name: bySlug.name };
     const byName = items.filter((item) => item.name.toLowerCase() === wanted.toLowerCase());
-    if (byName.length === 1) return { id: byName[0]!.id, name: byName[0]!.name };
+    const [only] = byName;
+    if (byName.length === 1 && only !== undefined) return { id: only.id, name: only.name };
     if (byName.length > 1) {
       const choices = byName.map((item) => `${item.slug} (${item.id})`).join(', ');
       return yield* new EnvironmentNotFoundError({
