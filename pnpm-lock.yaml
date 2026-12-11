@@ -170,7 +170,7 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: ^4.2.0
-        version: 4.2.1(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
       '@gigadrive/build-utils':
         specifier: workspace:*
         version: link:../build-utils
@@ -188,7 +188,7 @@ importers:
         version: 7.0.1
       effect:
         specifier: ^4.2.0
-        version: 4.2.0
+        version: 4.2.1
       ignore:
         specifier: ^7.0.5
         version: 7.0.17
@@ -485,13 +485,13 @@ importers:
     devDependencies:
       '@effect/platform-node':
         specifier: ^4.2.0
-        version: 4.2.1(effect@4.2.0)(redis@6.4.0)
+        version: 4.2.1(effect@4.2.1)(redis@6.4.0)
       '@types/node':
         specifier: ^24.13.3
         version: 24.19.4
       effect:
         specifier: ^4.2.0
-        version: 4.2.0
+        version: 4.2.1
       esbuild:
         specifier: ^0.28.0
         version: 0.28.2
@@ -4769,8 +4769,8 @@ packages:
   effect@3.22.4:
     resolution: {integrity: sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA==}
 
-  effect@4.2.0:
-    resolution: {integrity: sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ==}
+  effect@4.2.1:
+    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
 
   electron-to-chromium@1.5.467:
     resolution: {integrity: sha512-Nw9X371rtZmYcBSnEijnCDONILjs93biCZO34juC7MBOmK8E+GFnyD4T/WvyrlJkppul7oxg6TwvtKst9SODTw==}
@@ -7972,19 +7972,19 @@ snapshots:
 
   '@effect/language-service@0.87.5': {}
 
-  '@effect/platform-node-shared@4.2.1(effect@4.2.0)':
+  '@effect/platform-node-shared@4.2.1(effect@4.2.1)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.2.0
+      effect: 4.2.1
       ws: 8.23.2
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.2.1(effect@4.2.0)(redis@6.4.0)':
+  '@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0)':
     dependencies:
-      '@effect/platform-node-shared': 4.2.1(effect@4.2.0)
-      effect: 4.2.0
+      '@effect/platform-node-shared': 4.2.1(effect@4.2.1)
+      effect: 4.2.1
       redis: 6.4.0
       undici: 8.14.1
     transitivePeerDependencies:
@@ -11505,7 +11505,7 @@ snapshots:
       fast-check: 3.23.2
     optional: true
 
-  effect@4.2.0: {}
+  effect@4.2.1: {}
 
   electron-to-chromium@1.5.467: {}
 
