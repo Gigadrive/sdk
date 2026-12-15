@@ -1,5 +1,15 @@
 # gigadrive
 
+## 3.1.2
+
+### Patch Changes
+
+- `gigadrive deploy` uploads an unbuilt static site (a fresh Astro, Vite or Jekyll project without its build output) for the platform to build, instead of failing with "does not resolve to any functions, assets or routes" before the upload. ([#680](https://github.com/Gigadrive/sdk/pull/680))
+
+- Updated dependencies [[`9bfb845`](https://github.com/Gigadrive/sdk/commit/9bfb84597d987a4e610be51f009cb773205d4ed3)]:
+  - @gigadrive/network-config@6.1.0
+  - @gigadrive/sdk@0.20.2
+
 ## 3.1.1
 
 ### Patch Changes
