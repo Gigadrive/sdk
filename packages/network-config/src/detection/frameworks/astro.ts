@@ -21,67 +21,83 @@ const PRERENDERED_PAGE_PATTERN = 'dist/client/.*\\.html';
 /** The error pages Astro prerenders at the root of its output. */
 const ASTRO_ERROR_PAGES = new Set(['404.html', '500.html']);
 
-/** Whether `file` is a directory index (`index.html`, `about/index.html`). */
-const isDirectoryIndex = (file: string) => file === 'index.html' || file.endsWith('/index.html');
-
-/**
- * The URL the edge publishes a prerendered page at, or `undefined` for a file
- * that keeps its literal path. Astro writes `about/index.html` for its default
- * `build.format: 'directory'` and links to `/about/`; with `'file'` it writes
- * `about.html` and links to `/about`. Published at that URL, the page outranks
- * the catch-all function route, which would otherwise take the request.
- *
- * A file under `_astro/` is a build asset, an `.html` file copied from
- * `public/` is requested by its file name, and Astro's `404.html` and
- * `500.html` are error pages nothing links to, so all of them keep their
- * literal path.
- */
-const prerenderedPagePath = (file: string, fromPublic: boolean) => {
-  if (!file.endsWith('.html') || file.startsWith('_astro/') || ASTRO_ERROR_PAGES.has(file) || fromPublic) {
-    return undefined;
-  }
-  if (isDirectoryIndex(file)) {
-    return file.slice(0, -'index.html'.length);
-  }
-  return file.slice(0, -'.html'.length);
-};
-
 /**
  * Server output that has no place on the edge: `@astrojs/node` writes
- * `dist/server` (its entry can be renamed with `build.serverEntry`), and
- * `@astrojs/cloudflare` writes `dist/_worker.js`. A build that has either is
- * never deployed as a static site, which would publish its server code.
+ * `dist/server` (renamed by `build.server`, its entry by `build.serverEntry`),
+ * and `@astrojs/cloudflare` writes `dist/_worker.js`. A build that has either
+ * is never deployed as a static site, which would publish its server code.
  */
 const ASTRO_SERVER_OUTPUTS = ['dist/server', 'dist/_worker.js'];
 
-/** Whether an `.html` file of the build output was copied from `public/`. */
-const isFromPublic = Effect.fn('astro.isFromPublic')(function* (projectFolder: string, file: string) {
+/**
+ * A file of a build output directory, by its path below that directory.
+ * `fromPublic` marks an `.html` or `.mjs` file that Astro copied from
+ * `public/` (the default `publicDir`), which is requested by its file name.
+ */
+interface OutputFile {
+  file: string;
+  fromPublic: boolean;
+}
+
+/** Whether `file` is a directory index (`index.html`, `about/index.html`). */
+const isDirectoryIndex = (file: string) => file === 'index.html' || file.endsWith('/index.html');
+
+/** The files of the build output directory `dir`. */
+const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFolder: string, dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
-  return yield* fs
-    .exists(pathService.join(projectFolder, 'public', file))
-    .pipe(Effect.catch(() => Effect.succeed(false)));
+  const files = yield* collectAssetFiles(projectFolder, dir);
+  return yield* Effect.forEach(files, (file) =>
+    file.endsWith('.html') || file.endsWith('.mjs')
+      ? fs.exists(pathService.join(projectFolder, 'public', file)).pipe(
+          Effect.catch(() => Effect.succeed(false)),
+          Effect.map((fromPublic): OutputFile => ({ file, fromPublic }))
+        )
+      : Effect.succeed<OutputFile>({ file, fromPublic: false })
+  );
 });
 
 /**
- * The prerendered pages under `dir` with the URL the edge publishes each at,
- * keyed by the path below `dir`.
+ * Whether the output holds a server module. Astro bundles browser scripts as
+ * `.js` under `_astro/` and server code as `.mjs`, so an `.mjs` file that is
+ * not a copy from `public/` is server output in a directory this preset does
+ * not know, such as one renamed by `build.server`.
  */
-const prerenderedPageOverrides = Effect.fn('astro.prerenderedPageOverrides')(function* (
-  projectFolder: string,
-  dir: string,
-  include: (file: string) => boolean = () => true
-) {
+const hasServerModule = (files: OutputFile[]) =>
+  files.some(({ file, fromPublic }) => file.endsWith('.mjs') && !fromPublic);
+
+/**
+ * The URL the edge publishes each prerendered page at, keyed by its path in
+ * the output, for the pages `include` accepts. Published at that URL, the page
+ * outranks the catch-all function route, which would otherwise take the
+ * request.
+ *
+ * Astro's default `build.format: 'directory'` writes `about/index.html` and
+ * links to `/about/`. With `'file'` it writes `about.html` and links to
+ * `/about`, and it writes no nested `index.html`, which is how the format is
+ * told apart: in a directory-format build an `.html` file that is not an index
+ * is an endpoint such as `src/pages/legacy.html.ts`, requested by its file
+ * name. A file under `_astro/`, an `.html` file copied from `public/`, and
+ * Astro's `404.html` and `500.html` error pages keep their literal path too.
+ */
+const prerenderedPageOverrides = (files: OutputFile[], include: (file: string) => boolean = () => true) => {
+  const pages = files.filter(
+    ({ file, fromPublic }) =>
+      file.endsWith('.html') && !file.startsWith('_astro/') && !ASTRO_ERROR_PAGES.has(file) && !fromPublic
+  );
+  const fileFormat = !pages.some(({ file }) => file !== 'index.html' && isDirectoryIndex(file));
+
   const overrides: NonNullable<FrameworkDefaultConfig['assetOverrides']> = {};
-  for (const file of yield* collectAssetFiles(projectFolder, dir)) {
-    if (!file.endsWith('.html') || !include(file)) continue;
-    const pagePath = prerenderedPagePath(file, yield* isFromPublic(projectFolder, file));
-    if (pagePath !== undefined) {
-      overrides[file] = { path: pagePath };
+  for (const { file } of pages) {
+    if (!include(file)) continue;
+    if (isDirectoryIndex(file)) {
+      overrides[file] = { path: file.slice(0, -'index.html'.length) };
+    } else if (fileFormat) {
+      overrides[file] = { path: file.slice(0, -'.html'.length) };
     }
   }
   return overrides;
-});
+};
 
 /**
  * A static build: `dist` holds the whole site and there is no function.
@@ -89,12 +105,9 @@ const prerenderedPageOverrides = Effect.fn('astro.prerenderedPageOverrides')(fun
  * route can claim the path; a page built with `build.format: 'file'`
  * (`about.html`) is published at `/about` here, the URL Astro links to.
  */
-const toStaticConfig = Effect.fn('astro.toStaticConfig')(function* (
-  defaults: FrameworkDefaultConfig,
-  projectFolder: string
-) {
+const toStaticConfig = (defaults: FrameworkDefaultConfig, files: OutputFile[]): FrameworkDefaultConfig => {
   const assetOverrides = {
-    ...(yield* prerenderedPageOverrides(projectFolder, 'dist', (file) => !isDirectoryIndex(file))),
+    ...prerenderedPageOverrides(files, (file) => !isDirectoryIndex(file)),
     ...defaults.assetOverrides,
   };
   return {
@@ -103,8 +116,8 @@ const toStaticConfig = Effect.fn('astro.toStaticConfig')(function* (
     assetsDir: 'dist',
     routes: [],
     ...(Object.keys(assetOverrides).length > 0 && { assetOverrides }),
-  } satisfies FrameworkDefaultConfig;
-});
+  };
+};
 
 /**
  * A server build (`@astrojs/node`, `output: 'server'`, or `output: 'static'`
@@ -117,7 +130,7 @@ const toServerConfig = Effect.fn('astro.toServerConfig')(function* (
   projectFolder: string
 ) {
   const assetOverrides = {
-    ...(yield* prerenderedPageOverrides(projectFolder, ASTRO_CLIENT_DIR)),
+    ...prerenderedPageOverrides(yield* readOutputFiles(projectFolder, ASTRO_CLIENT_DIR)),
     ...defaults.assetOverrides,
   };
 
@@ -141,7 +154,7 @@ const toServerConfig = Effect.fn('astro.toServerConfig')(function* (
  * - `dist/server/entry.mjs` exists: a server build, see {@link toServerConfig}.
  * - `dist` exists without it: a static build (Astro's default `output:
  *   'static'`), deployed as assets only, unless `dist` holds other server
- *   output ({@link ASTRO_SERVER_OUTPUTS}).
+ *   output ({@link ASTRO_SERVER_OUTPUTS}, {@link hasServerModule}).
  * - Not built yet: a server build when the project depends on `@astrojs/node`,
  *   the only adapter that writes that entry, and a static build otherwise.
  */
@@ -175,18 +188,19 @@ export const astro: FrameworkDefinition = {
       }
       if (yield* exists('dist')) {
         // Server output without the entry this preset runs (a renamed
-        // `build.serverEntry`, another adapter): keep the server defaults, so
-        // the deployment fails on the missing entrypoint instead of publishing
-        // the server code as static files.
+        // `build.server` or `build.serverEntry`, another adapter): keep the
+        // server defaults, so the deployment fails on the missing entrypoint
+        // instead of publishing the server code as static files.
         for (const serverOutput of ASTRO_SERVER_OUTPUTS) {
           if (yield* exists(serverOutput)) return defaults;
         }
-        return yield* toStaticConfig(defaults, projectFolder);
+        const files = yield* readOutputFiles(projectFolder, 'dist');
+        return hasServerModule(files) ? defaults : toStaticConfig(defaults, files);
       }
 
       const dependencies = yield* readDependencies(projectFolder, 'node').pipe(
         Effect.catch(() => Effect.succeed(new Set<string>()))
       );
-      return dependencies.has('@astrojs/node') ? defaults : yield* toStaticConfig(defaults, projectFolder);
+      return dependencies.has('@astrojs/node') ? defaults : toStaticConfig(defaults, []);
     }),
 };

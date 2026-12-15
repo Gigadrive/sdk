@@ -94,6 +94,20 @@ describe('Astro framework detection', () => {
       });
     });
 
+    it('should keep the literal path of an .html endpoint in a directory-format build', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/legacy/index.html': '<h1>Legacy</h1>',
+        '/project/dist/legacy.html': '<h1>Legacy endpoint</h1>',
+      });
+
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
+        'legacy/index.html': { path: 'legacy' },
+      });
+    });
+
     it("should publish pages built with build.format: 'file' at their clean URL", async () => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
@@ -104,6 +118,8 @@ describe('Astro framework detection', () => {
         '/project/dist/404.html': '<h1>Not found</h1>',
         '/project/dist/google1234.html': 'google-site-verification',
         '/project/dist/_astro/island.abc123.html': '<template></template>',
+        '/project/public/sw.mjs': 'self.addEventListener("fetch", () => {});',
+        '/project/dist/sw.mjs': 'self.addEventListener("fetch", () => {});',
       });
 
       expect(result.config.entrypoints).toEqual([]);
@@ -206,6 +222,7 @@ describe('Astro framework detection', () => {
     it.each([
       { name: 'a renamed build.serverEntry', serverFile: '/project/dist/server/main.mjs' },
       { name: 'the Cloudflare adapter', serverFile: '/project/dist/_worker.js/index.js' },
+      { name: 'a renamed build.server', serverFile: '/project/dist/ssr/entry.mjs' },
     ])('should not publish server output from $name as static files', async ({ serverFile }) => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
@@ -240,7 +257,7 @@ describe('Astro framework detection', () => {
       '/project/dist/server/entry.mjs': 'export {}',
       '/project/dist/client/index.html': '<h1>Home</h1>',
       '/project/dist/client/start/hosted/index.html': '<h1>Hosted</h1>',
-      '/project/dist/client/about.html': '<h1>About</h1>',
+      '/project/dist/client/legacy.html': '<h1>Legacy endpoint</h1>',
       '/project/dist/client/404.html': '<h1>Not found</h1>',
       '/project/dist/client/google1234.html': 'google-site-verification',
       '/project/dist/client/favicon.svg': '<svg/>',
@@ -260,17 +277,33 @@ describe('Astro framework detection', () => {
           'dist/client/404.html',
           'dist/client/_astro/island.abc123.html',
           'dist/client/_astro/page.abc123.js',
-          'dist/client/about.html',
           'dist/client/favicon.svg',
           'dist/client/google1234.html',
           'dist/client/index.html',
+          'dist/client/legacy.html',
           'dist/client/start/hosted/index.html',
         ],
       });
       expect(result.config.assets?.overrides).toEqual({
         'index.html': { path: '' },
         'start/hosted/index.html': { path: 'start/hosted/' },
+      });
+    });
+
+    it("should publish pages built with build.format: 'file' at their clean URL", async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(nodeAdapterDependencies),
+        '/project/dist/server/entry.mjs': 'export {}',
+        '/project/dist/client/index.html': '<h1>Home</h1>',
+        '/project/dist/client/about.html': '<h1>About</h1>',
+        '/project/dist/client/blog/first-post.html': '<h1>First post</h1>',
+        '/project/dist/client/404.html': '<h1>Not found</h1>',
+      });
+
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
         'about.html': { path: 'about' },
+        'blog/first-post.html': { path: 'blog/first-post' },
       });
     });
 
