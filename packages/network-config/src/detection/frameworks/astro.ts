@@ -94,10 +94,18 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
 });
 
 /**
- * Whether the output holds a server module. Astro writes browser code to
- * `_astro/` (mostly `.js`, but Vite keeps the extension of an emitted asset
- * such as the pdf.js worker `.mjs`) and server code as `.mjs` outside it, so
- * an `.mjs` file outside `_astro/` that is neither a copy from `public/` nor
+ * A browser asset Vite emitted as `.mjs`, such as the pdf.js worker: Astro
+ * names assets `_astro/[name].[hash][extname]` with Vite's 8-character hash.
+ * Astro's server files are named otherwise (`entry.mjs`, `renderers.mjs`,
+ * `manifest_[hash].mjs`, `chunks/…`, `pages/…`), so a server directory
+ * pointed at `_astro/` by `build.server` is still found.
+ */
+const VITE_MODULE_ASSET = /^_astro\/[^/]+\.[\w-]{8}\.mjs$/;
+
+/**
+ * Whether the output holds a server module. Astro bundles browser code as
+ * `.js` (or a hashed Vite asset, {@link VITE_MODULE_ASSET}) and server code as
+ * `.mjs`, so any other `.mjs` file that is neither a copy from `public/` nor
  * built by an endpoint is server output in a directory this preset does not
  * know: `dist/server` with an entry renamed by `build.serverEntry`, or a
  * directory renamed by `build.server`. A page at `/server`
@@ -105,7 +113,8 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
  */
 const hasServerModule = (files: OutputFile[]) =>
   files.some(
-    ({ file, fromPublic, endpoint }) => file.endsWith('.mjs') && !file.startsWith('_astro/') && !fromPublic && !endpoint
+    ({ file, fromPublic, endpoint }) =>
+      file.endsWith('.mjs') && !VITE_MODULE_ASSET.test(file) && !fromPublic && !endpoint
   );
 
 /**

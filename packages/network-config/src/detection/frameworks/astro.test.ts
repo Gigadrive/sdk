@@ -133,7 +133,7 @@ describe('Astro framework detection', () => {
         '/project/dist/legacy/index.html': '<h1>Legacy</h1>',
         '/project/dist/sw.mjs': 'self.skipWaiting();',
         // A Vite-emitted worker module, such as pdf.js's.
-        '/project/dist/_astro/pdf.worker.min.abc123.mjs': 'self.onmessage = () => {};',
+        '/project/dist/_astro/pdf.worker.min.BkX3q9aZ.mjs': 'self.onmessage = () => {};',
         '/project/dist/manual/index.html': '<h1>Manual</h1>',
         // Rewritten by a compression integration after the copy.
         '/project/dist/old.html': '<h1>Old</h1>\n',
@@ -293,6 +293,9 @@ describe('Astro framework detection', () => {
       { name: 'a renamed build.serverEntry', serverFile: '/project/dist/server/main.mjs' },
       { name: 'the Cloudflare adapter', serverFile: '/project/dist/_worker.js/index.js' },
       { name: 'a renamed build.server', serverFile: '/project/dist/ssr/entry.mjs' },
+      { name: 'build.server pointed at _astro/', serverFile: '/project/dist/_astro/entry.mjs' },
+      { name: 'server chunks under _astro/', serverFile: '/project/dist/_astro/chunks/runtime_BkX3q9aZ.mjs' },
+      { name: 'a server manifest under _astro/', serverFile: '/project/dist/_astro/manifest_BkX3q9aZ.mjs' },
     ])('should not publish server output from $name as static files', async ({ serverFile }) => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
