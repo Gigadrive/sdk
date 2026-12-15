@@ -109,6 +109,12 @@ const hasServerModule = (files: OutputFile[]) =>
  * built by an endpoint, and Astro's `404.html` and `500.html` error pages keep
  * their literal path, and so does a page whose clean path another file of the
  * output already has.
+ *
+ * `build.format: 'preserve'` (`about.astro` to `about.html`, `blog/index.astro`
+ * to `blog/index.html`) looks like a directory-format build once it has a
+ * nested index, so its non-index pages keep their literal path. Telling it
+ * apart needs the format from `astro.config.*`, which this preset does not
+ * read yet.
  */
 const prerenderedPageOverrides = (files: OutputFile[], include: (file: string) => boolean = () => true) => {
   const pages = files.filter(
