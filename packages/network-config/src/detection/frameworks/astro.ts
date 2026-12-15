@@ -18,6 +18,13 @@ const ASTRO_CLIENT_DIR = 'dist/client';
  */
 const PRERENDERED_PAGE_PATTERN = 'dist/client/.*\\.html';
 
+/**
+ * The headers `@astrojs/node` writes for prerendered pages with its
+ * `staticHeaders` option, and the `includeFiles` pattern that packages it.
+ */
+const ASTRO_STATIC_HEADERS_FILE = 'dist/_headers.json';
+const ASTRO_STATIC_HEADERS_PATTERN = 'dist/_headers\\.json';
+
 /** The error pages Astro prerenders at the root of its output. */
 const ASTRO_ERROR_PAGES = new Set(['404.html', '500.html']);
 
@@ -190,27 +197,38 @@ const toStaticConfig = (defaults: FrameworkDefaultConfig, files: OutputFile[]): 
  * A server build (`@astrojs/node`, `output: 'server'`, or `output: 'static'`
  * with pages that opt out of prerendering): the function serves `/*`, and
  * every prerendered page is also published on the edge at the URL Astro links
- * to, so it does not wake the function.
+ * to, so it does not wake the function, unless the adapter's `staticHeaders`
+ * give the pages headers only the server sends.
  */
 const toServerConfig = Effect.fn('astro.toServerConfig')(function* (
   defaults: FrameworkDefaultConfig,
   projectFolder: string
 ) {
-  const assetOverrides = {
-    ...prerenderedPageOverrides(yield* readOutputFiles(projectFolder, ASTRO_CLIENT_DIR)),
-    ...defaults.assetOverrides,
-  };
-
-  if (Object.keys(assetOverrides).length === 0) {
+  const fs = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const pageOverrides = prerenderedPageOverrides(yield* readOutputFiles(projectFolder, ASTRO_CLIENT_DIR));
+  if (Object.keys(pageOverrides).length === 0) {
     return defaults;
   }
 
+  // With `staticHeaders`, the server sends each prerendered page with the
+  // headers in this file (its Content-Security-Policy), which the edge does
+  // not know, so the pages stay with the server instead of the edge.
+  const staticHeaders = yield* fs
+    .exists(pathService.join(projectFolder, ASTRO_STATIC_HEADERS_FILE))
+    .pipe(Effect.catch(() => Effect.succeed(false)));
+  const assetOverrides = { ...(staticHeaders ? {} : pageOverrides), ...defaults.assetOverrides };
+
   return {
     ...defaults,
-    assetOverrides,
+    ...(Object.keys(assetOverrides).length > 0 && { assetOverrides }),
     package: {
       ...defaults.package,
-      includeFiles: [...(defaults.package?.includeFiles ?? []), PRERENDERED_PAGE_PATTERN],
+      includeFiles: [
+        ...(defaults.package?.includeFiles ?? []),
+        PRERENDERED_PAGE_PATTERN,
+        ...(staticHeaders ? [ASTRO_STATIC_HEADERS_PATTERN] : []),
+      ],
     },
   };
 });

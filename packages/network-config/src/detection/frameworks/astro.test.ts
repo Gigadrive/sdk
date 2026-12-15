@@ -392,6 +392,23 @@ describe('Astro framework detection', () => {
       });
     });
 
+    it('should leave prerendered pages to the server when it sends their static headers', async () => {
+      const result = await detectProject({
+        ...hybridBuild,
+        '/project/dist/_headers.json': JSON.stringify([
+          { pathname: '/', headers: [{ key: 'Content-Security-Policy', value: "script-src 'self'" }] },
+        ]),
+      });
+
+      expect(result.config.assets?.overrides).toBeUndefined();
+      expect(result.config.entrypoints).toEqual([
+        expect.objectContaining({
+          path: 'dist/server/entry.mjs',
+          package: { includeFiles: ['dist/client/.*\\.html', 'dist/_headers\\.json'] },
+        }),
+      ]);
+    });
+
     it('should package the prerendered pages with the server so it answers their other spellings', async () => {
       const result = await detectProject(hybridBuild);
 
