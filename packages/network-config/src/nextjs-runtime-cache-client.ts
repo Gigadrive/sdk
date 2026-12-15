@@ -196,34 +196,55 @@ export const revalidateRuntimeCacheTags = async (
   if (!response.ok) throw new Error(`Gigadrive runtime cache revalidation failed with status ${response.status}`);
 };
 
+/**
+ * The tag time a failed lookup answers with: later than any entry, so every entry checked against
+ * it is expired (a miss) and stale. Rendering again is safer than serving an entry that
+ * `revalidateTag` may already have invalidated.
+ */
+const UNKNOWN_TAG_TIME = Number.MAX_SAFE_INTEGER;
+
+/**
+ * Reads when the given tags were last expired.
+ *
+ * @returns the latest expiration time in milliseconds, `0` when no tag was ever revalidated, or a
+ *   time later than any entry when the lookup fails.
+ */
 export const getRuntimeCacheTagExpiration = async (kind: string, tags: readonly string[]): Promise<number> => {
   try {
     const response = await request('/internal/runtime-cache/v1/tags/expiration', {
       method: 'POST',
       body: JSON.stringify({ kind, tags }),
     });
-    if (!response.ok) return 0;
+    if (!response.ok) return UNKNOWN_TAG_TIME;
     const value = (await response.json()) as { expiration?: unknown };
+    // A successful answer without the field reads as never revalidated.
     return typeof value.expiration === 'number' ? value.expiration : 0;
   } catch {
-    return 0;
+    return UNKNOWN_TAG_TIME;
   }
 };
 
+/**
+ * Reads when the given tags were last marked stale and last expired.
+ *
+ * @returns both times in milliseconds, `0` for one that never happened, or times later than any
+ *   entry when the lookup fails, so the caller treats its entry as a miss.
+ */
 export const getRuntimeCacheTagState = async (kind: string, tags: readonly string[]): Promise<RuntimeCacheTagState> => {
   try {
     const response = await request('/internal/runtime-cache/v1/tags/state', {
       method: 'POST',
       body: JSON.stringify({ kind, tags }),
     });
-    if (!response.ok) return { stale: 0, expired: 0 };
+    if (!response.ok) return { stale: UNKNOWN_TAG_TIME, expired: UNKNOWN_TAG_TIME };
     const value = (await response.json()) as { stale?: unknown; expired?: unknown };
+    // A successful answer without a field reads as never revalidated.
     return {
       stale: typeof value.stale === 'number' ? value.stale : 0,
       expired: typeof value.expired === 'number' ? value.expired : 0,
     };
   } catch {
-    return { stale: 0, expired: 0 };
+    return { stale: UNKNOWN_TAG_TIME, expired: UNKNOWN_TAG_TIME };
   }
 };
 
