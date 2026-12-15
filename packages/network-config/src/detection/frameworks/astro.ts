@@ -22,18 +22,18 @@ const PRERENDERED_PAGE_PATTERN = 'dist/client/.*\\.html';
 const ASTRO_ERROR_PAGES = new Set(['404.html', '500.html']);
 
 /**
- * Server output that has no place on the edge: `@astrojs/node` writes
- * `dist/server` (renamed by `build.server`, its entry by `build.serverEntry`),
- * and `@astrojs/cloudflare` writes `dist/_worker.js`. A build that has either
- * is never deployed as a static site, which would publish its server code.
+ * Server output that has no place on the edge and holds no `.mjs` module for
+ * {@link hasServerModule} to find: `@astrojs/cloudflare` writes
+ * `dist/_worker.js`. A build that has it is never deployed as a static site,
+ * which would publish its server code.
  */
-const ASTRO_SERVER_OUTPUTS = ['dist/server', 'dist/_worker.js'];
+const ASTRO_SERVER_OUTPUTS = ['dist/_worker.js'];
 
 /**
  * A file of a build output directory, by its path below that directory.
  * `fromPublic` marks an `.html` or `.mjs` file that Astro copied from
  * `public/` (the default `publicDir`), which is requested by its file name.
- * `endpoint` marks an `.html` file built by an endpoint such as
+ * `endpoint` marks an `.html` or `.mjs` file built by an endpoint such as
  * `src/pages/legacy.html.ts`, which is requested by its file name as well.
  */
 interface OutputFile {
@@ -54,11 +54,15 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
   const pathService = yield* Path.Path;
   const exists = (path: string) => fs.exists(path).pipe(Effect.catch(() => Effect.succeed(false)));
 
-  // A copy has the same content as its source: a generated file that merely
-  // shares a path with one in `public/` is not one.
+  // A module copied from `public/` has the same content as its source, so a
+  // server module that merely shares a path with a public file is not taken
+  // for one. A page only needs the source to exist: integrations that
+  // compress the output rewrite copied pages too, and the worst a mistaken
+  // page can get is its literal path.
   const isCopyFromPublic = Effect.fn('astro.isCopyFromPublic')(function* (file: string) {
     const source = pathService.join(projectFolder, 'public', file);
     if (!(yield* exists(source))) return false;
+    if (!file.endsWith('.mjs')) return true;
     const [sourceContent, outputContent] = yield* Effect.all([
       fs.readFileString(source),
       fs.readFileString(pathService.join(projectFolder, dir, file)),
@@ -80,8 +84,7 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
         return { file, fromPublic: false, endpoint: false } satisfies OutputFile;
       }
       const fromPublic = yield* isCopyFromPublic(file);
-      const endpoint =
-        !fromPublic && file.endsWith('.html') && !isDirectoryIndex(file) && (yield* isEndpointOutput(file));
+      const endpoint = !fromPublic && (yield* isEndpointOutput(file));
       return { file, fromPublic, endpoint } satisfies OutputFile;
     })
   );
@@ -90,11 +93,13 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
 /**
  * Whether the output holds a server module. Astro bundles browser scripts as
  * `.js` under `_astro/` and server code as `.mjs`, so an `.mjs` file that is
- * not a copy from `public/` is server output in a directory this preset does
- * not know, such as one renamed by `build.server`.
+ * neither a copy from `public/` nor built by an endpoint is server output in a
+ * directory this preset does not know: `dist/server` with an entry renamed by
+ * `build.serverEntry`, or a directory renamed by `build.server`. A page at
+ * `/server` (`dist/server/index.html`) is no server output.
  */
 const hasServerModule = (files: OutputFile[]) =>
-  files.some(({ file, fromPublic }) => file.endsWith('.mjs') && !fromPublic);
+  files.some(({ file, fromPublic, endpoint }) => file.endsWith('.mjs') && !fromPublic && !endpoint);
 
 /**
  * The URL the edge publishes each prerendered page at, keyed by its path in
@@ -140,10 +145,19 @@ const prerenderedPageOverrides = (files: OutputFile[], include: (file: string) =
  * A static build: `dist` holds the whole site and there is no function.
  * `generateConfig` publishes each `about/index.html` at `/about`, because no
  * route can claim the path; a page built with `build.format: 'file'`
- * (`about.html`) is published at `/about` here, the URL Astro links to.
+ * (`about.html`) is published at `/about` here, the URL Astro links to. A
+ * directory index copied from `public/` or built by an endpoint keeps its
+ * literal path, which an override of its own stops `generateConfig` from
+ * changing.
  */
 const toStaticConfig = (defaults: FrameworkDefaultConfig, files: OutputFile[]): FrameworkDefaultConfig => {
+  const literalIndexes = Object.fromEntries(
+    files
+      .filter(({ file, fromPublic, endpoint }) => isDirectoryIndex(file) && (fromPublic || endpoint))
+      .map(({ file }) => [file, { path: file }])
+  );
   const assetOverrides = {
+    ...literalIndexes,
     ...prerenderedPageOverrides(files, (file) => !isDirectoryIndex(file)),
     ...defaults.assetOverrides,
   };

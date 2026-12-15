@@ -120,6 +120,47 @@ describe('Astro framework detection', () => {
       expect(result.config.assets?.overrides).toEqual({ 'index.html': { path: '' } });
     });
 
+    it('should keep the literal path of public copies and endpoints, indexes included', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/src/pages/about.astro': '<h1>About</h1>',
+        '/project/src/pages/legacy/index.html.ts': 'export const GET = () => new Response("<h1>Legacy</h1>");',
+        '/project/src/pages/sw.mjs.ts': 'export const GET = () => new Response("self.skipWaiting();");',
+        '/project/public/manual/index.html': '<h1>Manual</h1>',
+        '/project/public/old.html': '<h1>Old</h1>',
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/about.html': '<h1>About</h1>',
+        '/project/dist/legacy/index.html': '<h1>Legacy</h1>',
+        '/project/dist/sw.mjs': 'self.skipWaiting();',
+        '/project/dist/manual/index.html': '<h1>Manual</h1>',
+        // Rewritten by a compression integration after the copy.
+        '/project/dist/old.html': '<h1>Old</h1>\n',
+      });
+
+      expect(result.config.entrypoints).toEqual([]);
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
+        'about.html': { path: 'about' },
+        'legacy/index.html': { path: 'legacy/index.html' },
+        'manual/index.html': { path: 'manual/index.html' },
+      });
+    });
+
+    it('should deploy a static site with a page at /server as a static site', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/server/index.html': '<h1>Our servers</h1>',
+      });
+
+      expect(result.config.entrypoints).toEqual([]);
+      expect(result.config.routes).toEqual([]);
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
+        'server/index.html': { path: 'server' },
+      });
+    });
+
     it('should keep the literal path of a page whose clean path another file has', async () => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
