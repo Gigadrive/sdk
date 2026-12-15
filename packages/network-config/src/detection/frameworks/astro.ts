@@ -78,28 +78,35 @@ const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFol
   });
 
   const files = yield* collectAssetFiles(projectFolder, dir);
-  return yield* Effect.forEach(files, (file) =>
-    Effect.gen(function* () {
-      if (!file.endsWith('.html') && !file.endsWith('.mjs')) {
-        return { file, fromPublic: false, endpoint: false } satisfies OutputFile;
-      }
-      const fromPublic = yield* isCopyFromPublic(file);
-      const endpoint = !fromPublic && (yield* isEndpointOutput(file));
-      return { file, fromPublic, endpoint } satisfies OutputFile;
-    })
+  return yield* Effect.forEach(
+    files,
+    (file) =>
+      Effect.gen(function* () {
+        if (!file.endsWith('.html') && !file.endsWith('.mjs')) {
+          return { file, fromPublic: false, endpoint: false } satisfies OutputFile;
+        }
+        const fromPublic = yield* isCopyFromPublic(file);
+        const endpoint = !fromPublic && (yield* isEndpointOutput(file));
+        return { file, fromPublic, endpoint } satisfies OutputFile;
+      }),
+    { concurrency: 16 }
   );
 });
 
 /**
- * Whether the output holds a server module. Astro bundles browser scripts as
- * `.js` under `_astro/` and server code as `.mjs`, so an `.mjs` file that is
- * neither a copy from `public/` nor built by an endpoint is server output in a
- * directory this preset does not know: `dist/server` with an entry renamed by
- * `build.serverEntry`, or a directory renamed by `build.server`. A page at
- * `/server` (`dist/server/index.html`) is no server output.
+ * Whether the output holds a server module. Astro writes browser code to
+ * `_astro/` (mostly `.js`, but Vite keeps the extension of an emitted asset
+ * such as the pdf.js worker `.mjs`) and server code as `.mjs` outside it, so
+ * an `.mjs` file outside `_astro/` that is neither a copy from `public/` nor
+ * built by an endpoint is server output in a directory this preset does not
+ * know: `dist/server` with an entry renamed by `build.serverEntry`, or a
+ * directory renamed by `build.server`. A page at `/server`
+ * (`dist/server/index.html`) is no server output.
  */
 const hasServerModule = (files: OutputFile[]) =>
-  files.some(({ file, fromPublic, endpoint }) => file.endsWith('.mjs') && !fromPublic && !endpoint);
+  files.some(
+    ({ file, fromPublic, endpoint }) => file.endsWith('.mjs') && !file.startsWith('_astro/') && !fromPublic && !endpoint
+  );
 
 /**
  * The URL the edge publishes each prerendered page at, keyed by its path in

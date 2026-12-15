@@ -132,6 +132,8 @@ describe('Astro framework detection', () => {
         '/project/dist/about.html': '<h1>About</h1>',
         '/project/dist/legacy/index.html': '<h1>Legacy</h1>',
         '/project/dist/sw.mjs': 'self.skipWaiting();',
+        // A Vite-emitted worker module, such as pdf.js's.
+        '/project/dist/_astro/pdf.worker.min.abc123.mjs': 'self.onmessage = () => {};',
         '/project/dist/manual/index.html': '<h1>Manual</h1>',
         // Rewritten by a compression integration after the copy.
         '/project/dist/old.html': '<h1>Old</h1>\n',
