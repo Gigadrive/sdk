@@ -181,6 +181,8 @@ describe('ProjectConfigService.resolve', () => {
       config: { warnings: [], errors: [] },
       configPath: '/project/gigadrive.yaml',
     });
+    // The checkout is resolved before the platform builds it.
+    expect(mockedParseConfig).toHaveBeenCalledWith('/project/gigadrive.yaml', '/project', { buildPending: true });
   });
 
   it('should resolve a gigadrive.ts config file, preferring it over gigadrive.yaml', async () => {
@@ -306,7 +308,7 @@ describe('ProjectConfigService.resolve', () => {
 
     expect(result.configPath).toBeNull();
     expect(result.framework).toEqual({ name: 'Next.js', slug: 'nextjs' });
-    expect(mockedPostProcessConfig).toHaveBeenCalled();
+    expect(mockedPostProcessConfig).toHaveBeenCalledWith(expect.anything(), '/project', { buildPending: true });
   });
 
   it('should merge framework defaults with user config when both exist', async () => {
@@ -338,7 +340,7 @@ describe('ProjectConfigService.resolve', () => {
     expect(result.framework).toEqual({ name: 'Next.js', slug: 'nextjs' });
     expect(mockedParseConfigRaw).toHaveBeenCalled();
     expect(mockedMergeWithFrameworkDefaults).toHaveBeenCalled();
-    expect(mockedPostProcessConfig).toHaveBeenCalled();
+    expect(mockedPostProcessConfig).toHaveBeenCalledWith(mergedConfig, '/project', { buildPending: true });
   });
 
   it('should catch FunctionConfigError from postProcessConfig in Case C', async () => {
