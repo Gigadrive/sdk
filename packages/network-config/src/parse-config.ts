@@ -111,16 +111,33 @@ export const parseConfigRaw = Effect.fn('parseConfigRaw')(function* (filePath: s
   return yield* v4Parser.parse(parsed as unknown as ConfigV4, projectFolder);
 });
 
+/** Options for {@link postProcessConfig} and {@link parseConfig}. */
+export interface PostProcessConfigOptions {
+  /**
+   * The project's build commands have not run yet, as when the CLI checks a
+   * source checkout before uploading it for a remote build. Build output such
+   * as a static site's assets does not exist yet, so a config that resolves to
+   * nothing deployable but has build commands only warns instead of failing.
+   * Leave it off once the build has run.
+   */
+  buildPending?: boolean;
+}
+
 /**
  * Parses a config file at the given path, validates it against the appropriate
  * JSON Schema, converts it to a NormalizedConfig, and applies post-processing.
  *
  * @param filePath - Absolute path to the config file
  * @param projectFolder - Absolute path to the project root
+ * @param options - See {@link PostProcessConfigOptions}
  */
-export const parseConfig = Effect.fn('parseConfig')(function* (filePath: string, projectFolder: string) {
+export const parseConfig = Effect.fn('parseConfig')(function* (
+  filePath: string,
+  projectFolder: string,
+  options: PostProcessConfigOptions = {}
+) {
   const parseResult: NormalizedConfig = yield* parseConfigRaw(filePath, projectFolder);
-  return yield* postProcessConfig(parseResult, projectFolder);
+  return yield* postProcessConfig(parseResult, projectFolder, options);
 });
 
 /**
@@ -131,11 +148,13 @@ export const parseConfig = Effect.fn('parseConfig')(function* (filePath: string,
  *
  * @param config - The parsed NormalizedConfig
  * @param projectFolder - Absolute path to the project root
+ * @param options - See {@link PostProcessConfigOptions}
  * @returns The post-processed NormalizedConfig
  */
 export const postProcessConfig = Effect.fn('postProcessConfig')(function* (
   config: NormalizedConfig,
-  projectFolder: string
+  projectFolder: string,
+  options: PostProcessConfigOptions = {}
 ) {
   const vercelParser = yield* VercelBuildOutputParser;
   let result = yield* vercelParser.parse(config, projectFolder);
@@ -204,8 +223,19 @@ export const postProcessConfig = Effect.fn('postProcessConfig')(function* (
     result.warnings.push('Sidecars run next to functions, and this deployment has none, so no sidecar will start.');
   }
 
-  // Stricter check first: no functions, no assets, AND no routes → error
-  if (result.entrypoints.length === 0 && !hasAssets && result.routes.length === 0) {
+  // Stricter check first: no functions, no assets, AND no routes → error,
+  // unless a build that has yet to run can still produce them.
+  if (
+    result.entrypoints.length === 0 &&
+    !hasAssets &&
+    result.routes.length === 0 &&
+    options.buildPending === true &&
+    result.commands.length > 0
+  ) {
+    result.warnings.push(
+      'Nothing to deploy was found before the build, so the deployment relies on the build commands to produce it.'
+    );
+  } else if (result.entrypoints.length === 0 && !hasAssets && result.routes.length === 0) {
     result.errors.push(
       'The current project config does not resolve to any functions, assets or routes and can not be deployed.'
     );

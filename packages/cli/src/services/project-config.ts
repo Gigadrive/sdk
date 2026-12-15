@@ -56,6 +56,13 @@ const wrapParseErrors = <A, R>(effect: Effect.Effect<A, ParseConfigErrors, R>) =
     })
   );
 
+/**
+ * The CLI resolves the config from the source checkout it uploads, and the
+ * platform runs the build commands afterwards, so build output such as a
+ * static site's `dist` does not have to exist yet.
+ */
+const PRE_BUILD = { buildPending: true } as const;
+
 // ---------------------------------------------------------------------------
 // ProjectConfigService
 // ---------------------------------------------------------------------------
@@ -106,17 +113,17 @@ export class ProjectConfigService extends Context.Service<ProjectConfigService>(
         const userConfig: NormalizedConfig = yield* wrapParseErrors(parseConfigRaw(configPath, cwd));
         const merged: NormalizedConfig = yield* mergeWithFrameworkDefaults(userConfig, detection.config);
 
-        config = yield* wrapParseErrors(postProcessConfig(merged, cwd));
+        config = yield* wrapParseErrors(postProcessConfig(merged, cwd, PRE_BUILD));
         framework = { name: detection.framework.name, slug: detection.framework.slug };
       } else if (configPath) {
         // Case B: config file only → existing behavior
         yield* Effect.log('Config file found', { configPath });
         resolvedConfigPath = configPath;
 
-        config = yield* wrapParseErrors(parseConfig(configPath, cwd));
+        config = yield* wrapParseErrors(parseConfig(configPath, cwd, PRE_BUILD));
       } else if (detection) {
         // Case C: no config file, framework detected → use detection + post-process
-        config = yield* wrapParseErrors(postProcessConfig(detection.config, cwd));
+        config = yield* wrapParseErrors(postProcessConfig(detection.config, cwd, PRE_BUILD));
 
         framework = { name: detection.framework.name, slug: detection.framework.slug };
       } else {
@@ -135,7 +142,7 @@ export class ProjectConfigService extends Context.Service<ProjectConfigService>(
           );
         }
 
-        config = yield* wrapParseErrors(postProcessConfig(containerProject, cwd));
+        config = yield* wrapParseErrors(postProcessConfig(containerProject, cwd, PRE_BUILD));
       }
 
       // Report warnings via structured logging

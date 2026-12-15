@@ -82,7 +82,7 @@ export interface FrameworkDefaultConfig {
   assetsPrefixToStrip?: string;
   /** Explicit project-relative files to publish as static assets. */
   assetPaths?: string[];
-  /** Public path overrides keyed by project-relative asset path. */
+  /** Public path overrides, keyed by the asset path after `assetsPrefixToStrip` (or `assetsDir/`) is removed. */
   assetOverrides?: Record<string, { path?: string; contentType?: string }>;
   /** Directory subtrees to publish under a URL prefix without per-file enumeration. */
   assetPrefixes?: Array<{

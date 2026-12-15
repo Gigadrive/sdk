@@ -1,4 +1,9 @@
+import { Effect, Layer } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { postProcessConfig, type PostProcessConfigOptions } from '../../parse-config';
+import { RawConfigReader } from '../../services/raw-config-reader';
+import { VercelBuildOutputParser } from '../../services/vercel-build-output-parser';
+import { makeTestFs, TestPathLayer } from '../../test-utils';
 import {
   detectProject,
   expectNodePackageManagerPriority,
@@ -33,6 +38,18 @@ const hybridAstroConfig = [
   "export default defineConfig({ output: 'static', adapter: node({ mode: 'standalone' }) });",
   '',
 ].join('\n');
+
+/** Detects the project and applies the post-processing every consumer runs on the result. */
+const resolveProject = async (files: Record<string, string>, options?: PostProcessConfigOptions) => {
+  const { config } = await detectProject(files);
+  return Effect.runPromise(
+    postProcessConfig(config, '/project', options).pipe(
+      Effect.provide(VercelBuildOutputParser.Default),
+      Effect.provide(RawConfigReader.Default),
+      Effect.provide(Layer.merge(makeTestFs(files), TestPathLayer))
+    )
+  );
+};
 
 describe('Astro framework detection', () => {
   expectNodePackageManagerVariants('Astro', dependencies, 'astro build');
@@ -77,6 +94,26 @@ describe('Astro framework detection', () => {
       });
     });
 
+    it("should publish pages built with build.format: 'file' at their clean URL", async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/public/google1234.html': 'google-site-verification',
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/about.html': '<h1>About</h1>',
+        '/project/dist/blog/first-post.html': '<h1>First post</h1>',
+        '/project/dist/404.html': '<h1>Not found</h1>',
+        '/project/dist/google1234.html': 'google-site-verification',
+        '/project/dist/_astro/island.abc123.html': '<template></template>',
+      });
+
+      expect(result.config.entrypoints).toEqual([]);
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
+        'about.html': { path: 'about' },
+        'blog/first-post.html': { path: 'blog/first-post' },
+      });
+    });
+
     it('should deploy a static build even when the project lists the Node adapter', async () => {
       const result = await detectProject({
         '/project/package.json': packageJson(nodeAdapterDependencies),
@@ -99,6 +136,24 @@ describe('Astro framework detection', () => {
       expect(result.config.entrypoints).toEqual([]);
       expect(result.config.routes).toEqual([]);
       expect(result.config.assets).toMatchObject({ prefixToStrip: 'dist/', paths: [] });
+    });
+
+    it('should let the CLI upload an unbuilt static site for the platform to build', async () => {
+      const files = {
+        '/project/package.json': packageJson(dependencies),
+        '/project/astro.config.mjs': staticAstroConfig,
+      };
+
+      const beforeBuild = await resolveProject(files, { buildPending: true });
+      expect(beforeBuild.errors).toEqual([]);
+      expect(beforeBuild.warnings).toContain(
+        'Nothing to deploy was found before the build, so the deployment relies on the build commands to produce it.'
+      );
+
+      const afterBuild = await resolveProject(files);
+      expect(afterBuild.errors).toEqual([
+        'The current project config does not resolve to any functions, assets or routes and can not be deployed.',
+      ]);
     });
   });
 
@@ -148,6 +203,22 @@ describe('Astro framework detection', () => {
       expect(result.config.assets?.overrides).toBeUndefined();
     });
 
+    it.each([
+      { name: 'a renamed build.serverEntry', serverFile: '/project/dist/server/main.mjs' },
+      { name: 'the Cloudflare adapter', serverFile: '/project/dist/_worker.js/index.js' },
+    ])('should not publish server output from $name as static files', async ({ serverFile }) => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        [serverFile]: 'export {}',
+        '/project/dist/client/index.html': '<h1>Home</h1>',
+        '/project/dist/index.html': '<h1>Home</h1>',
+      });
+
+      expect(result.config.entrypoints).toEqual([expect.objectContaining({ path: 'dist/server/entry.mjs' })]);
+      expect(result.config.assets).toMatchObject({ prefixToStrip: 'dist/client/' });
+      expect(result.config.assets?.paths).not.toContain(serverFile.slice('/project/'.length));
+    });
+
     it('should use the server entry when it exists, even without the Node adapter in package.json', async () => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
@@ -174,6 +245,7 @@ describe('Astro framework detection', () => {
       '/project/dist/client/google1234.html': 'google-site-verification',
       '/project/dist/client/favicon.svg': '<svg/>',
       '/project/dist/client/_astro/page.abc123.js': 'export {}',
+      '/project/dist/client/_astro/island.abc123.html': '<template></template>',
     };
 
     it('should publish prerendered pages at the URL Astro links to, ahead of the catch-all route', async () => {
@@ -186,6 +258,7 @@ describe('Astro framework detection', () => {
         prefixToStrip: 'dist/client/',
         paths: [
           'dist/client/404.html',
+          'dist/client/_astro/island.abc123.html',
           'dist/client/_astro/page.abc123.js',
           'dist/client/about.html',
           'dist/client/favicon.svg',
@@ -198,7 +271,6 @@ describe('Astro framework detection', () => {
         'index.html': { path: '' },
         'start/hosted/index.html': { path: 'start/hosted/' },
         'about.html': { path: 'about' },
-        '404.html': { path: '404' },
       });
     });
 
