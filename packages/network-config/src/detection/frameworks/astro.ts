@@ -65,7 +65,7 @@ const toServerConfig = Effect.fn('astro.toServerConfig')(function* (
 ) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
-  const assetOverrides: Record<string, { path: string }> = { ...defaults.assetOverrides };
+  const assetOverrides: NonNullable<FrameworkDefaultConfig['assetOverrides']> = { ...defaults.assetOverrides };
 
   for (const file of yield* collectAssetFiles(projectFolder, ASTRO_CLIENT_DIR)) {
     const fromPublic =
