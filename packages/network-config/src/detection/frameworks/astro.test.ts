@@ -108,6 +108,33 @@ describe('Astro framework detection', () => {
       });
     });
 
+    it('should keep the literal path of an .html endpoint in a site with no nested pages', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/src/pages/index.astro': '<h1>Home</h1>',
+        '/project/src/pages/legacy.html.ts': 'export const GET = () => new Response("<h1>Legacy</h1>");',
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/legacy.html': '<h1>Legacy</h1>',
+      });
+
+      expect(result.config.assets?.overrides).toEqual({ 'index.html': { path: '' } });
+    });
+
+    it('should keep the literal path of a page whose clean path another file has', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/dist/index.html': '<h1>Home</h1>',
+        '/project/dist/about.html': '<h1>About</h1>',
+        '/project/dist/feed.html': '<h1>Feed</h1>',
+        '/project/dist/feed': 'feed',
+      });
+
+      expect(result.config.assets?.overrides).toEqual({
+        'index.html': { path: '' },
+        'about.html': { path: 'about' },
+      });
+    });
+
     it("should publish pages built with build.format: 'file' at their clean URL", async () => {
       const result = await detectProject({
         '/project/package.json': packageJson(dependencies),
@@ -234,6 +261,18 @@ describe('Astro framework detection', () => {
       expect(result.config.entrypoints).toEqual([expect.objectContaining({ path: 'dist/server/entry.mjs' })]);
       expect(result.config.assets).toMatchObject({ prefixToStrip: 'dist/client/' });
       expect(result.config.assets?.paths).not.toContain(serverFile.slice('/project/'.length));
+    });
+
+    it('should not mistake a server module for a copy of a public file at the same path', async () => {
+      const result = await detectProject({
+        '/project/package.json': packageJson(dependencies),
+        '/project/public/ssr/entry.mjs': 'export const unrelated = true;',
+        '/project/dist/ssr/entry.mjs': 'export const handler = () => {};',
+        '/project/dist/index.html': '<h1>Home</h1>',
+      });
+
+      expect(result.config.entrypoints).toEqual([expect.objectContaining({ path: 'dist/server/entry.mjs' })]);
+      expect(result.config.assets).toMatchObject({ prefixToStrip: 'dist/client/' });
     });
 
     it('should use the server entry when it exists, even without the Node adapter in package.json', async () => {

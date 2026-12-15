@@ -33,11 +33,17 @@ const ASTRO_SERVER_OUTPUTS = ['dist/server', 'dist/_worker.js'];
  * A file of a build output directory, by its path below that directory.
  * `fromPublic` marks an `.html` or `.mjs` file that Astro copied from
  * `public/` (the default `publicDir`), which is requested by its file name.
+ * `endpoint` marks an `.html` file built by an endpoint such as
+ * `src/pages/legacy.html.ts`, which is requested by its file name as well.
  */
 interface OutputFile {
   file: string;
   fromPublic: boolean;
+  endpoint: boolean;
 }
+
+/** The source file extensions of an Astro endpoint. */
+const ENDPOINT_EXTENSIONS = ['.ts', '.js', '.mjs', '.mts', '.cjs', '.cts'];
 
 /** Whether `file` is a directory index (`index.html`, `about/index.html`). */
 const isDirectoryIndex = (file: string) => file === 'index.html' || file.endsWith('/index.html');
@@ -46,14 +52,38 @@ const isDirectoryIndex = (file: string) => file === 'index.html' || file.endsWit
 const readOutputFiles = Effect.fn('astro.readOutputFiles')(function* (projectFolder: string, dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
+  const exists = (path: string) => fs.exists(path).pipe(Effect.catch(() => Effect.succeed(false)));
+
+  // A copy has the same content as its source: a generated file that merely
+  // shares a path with one in `public/` is not one.
+  const isCopyFromPublic = Effect.fn('astro.isCopyFromPublic')(function* (file: string) {
+    const source = pathService.join(projectFolder, 'public', file);
+    if (!(yield* exists(source))) return false;
+    const [sourceContent, outputContent] = yield* Effect.all([
+      fs.readFileString(source),
+      fs.readFileString(pathService.join(projectFolder, dir, file)),
+    ]).pipe(Effect.catch(() => Effect.succeed([undefined, null] as const)));
+    return sourceContent === outputContent;
+  });
+
+  const isEndpointOutput = Effect.fn('astro.isEndpointOutput')(function* (file: string) {
+    for (const extension of ENDPOINT_EXTENSIONS) {
+      if (yield* exists(pathService.join(projectFolder, 'src/pages', file + extension))) return true;
+    }
+    return false;
+  });
+
   const files = yield* collectAssetFiles(projectFolder, dir);
   return yield* Effect.forEach(files, (file) =>
-    file.endsWith('.html') || file.endsWith('.mjs')
-      ? fs.exists(pathService.join(projectFolder, 'public', file)).pipe(
-          Effect.catch(() => Effect.succeed(false)),
-          Effect.map((fromPublic): OutputFile => ({ file, fromPublic }))
-        )
-      : Effect.succeed<OutputFile>({ file, fromPublic: false })
+    Effect.gen(function* () {
+      if (!file.endsWith('.html') && !file.endsWith('.mjs')) {
+        return { file, fromPublic: false, endpoint: false } satisfies OutputFile;
+      }
+      const fromPublic = yield* isCopyFromPublic(file);
+      const endpoint =
+        !fromPublic && file.endsWith('.html') && !isDirectoryIndex(file) && (yield* isEndpointOutput(file));
+      return { file, fromPublic, endpoint } satisfies OutputFile;
+    })
   );
 });
 
@@ -75,24 +105,25 @@ const hasServerModule = (files: OutputFile[]) =>
  * Astro's default `build.format: 'directory'` writes `about/index.html` and
  * links to `/about/`. With `'file'` it writes `about.html` and links to
  * `/about`, and it writes no nested `index.html`, which is how the format is
- * told apart: in a directory-format build an `.html` file that is not an index
- * is an endpoint such as `src/pages/legacy.html.ts`, requested by its file
- * name. A file under `_astro/`, an `.html` file copied from `public/`, and
- * Astro's `404.html` and `500.html` error pages keep their literal path too.
+ * told apart. A file under `_astro/`, an `.html` file copied from `public/` or
+ * built by an endpoint, and Astro's `404.html` and `500.html` error pages keep
+ * their literal path, and so does a page whose clean path another file of the
+ * output already has.
  */
 const prerenderedPageOverrides = (files: OutputFile[], include: (file: string) => boolean = () => true) => {
   const pages = files.filter(
-    ({ file, fromPublic }) =>
-      file.endsWith('.html') && !file.startsWith('_astro/') && !ASTRO_ERROR_PAGES.has(file) && !fromPublic
+    ({ file, fromPublic, endpoint }) =>
+      file.endsWith('.html') && !file.startsWith('_astro/') && !ASTRO_ERROR_PAGES.has(file) && !fromPublic && !endpoint
   );
   const fileFormat = !pages.some(({ file }) => file !== 'index.html' && isDirectoryIndex(file));
+  const literalPaths = new Set(files.map(({ file }) => file));
 
   const overrides: NonNullable<FrameworkDefaultConfig['assetOverrides']> = {};
   for (const { file } of pages) {
     if (!include(file)) continue;
     if (isDirectoryIndex(file)) {
       overrides[file] = { path: file.slice(0, -'index.html'.length) };
-    } else if (fileFormat) {
+    } else if (fileFormat && !literalPaths.has(file.slice(0, -'.html'.length))) {
       overrides[file] = { path: file.slice(0, -'.html'.length) };
     }
   }
