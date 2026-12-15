@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  getRuntimeCacheTagExpiration,
   getRuntimeCacheTagState,
   readRuntimeCache,
   readRuntimeCacheWithTagState,
@@ -221,10 +222,69 @@ describe('nextjs runtime cache client', () => {
     });
   });
 
-  it('degrades tag-state reads to fresh on transport errors', async () => {
-    fetchMock.mockRejectedValue(new Error('network down'));
+  describe('tag lookups', () => {
+    const UNKNOWN = Number.MAX_SAFE_INTEGER;
 
-    await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({ stale: 0, expired: 0 });
+    // A server error is retried twice before the client gives up on it.
+    const failures: [string, () => void][] = [
+      ['a persistent 5xx', () => fetchMock.mockResolvedValue(jsonResponse({ error: 'unavailable' }, 503))],
+      ['a 403', () => fetchMock.mockResolvedValueOnce(jsonResponse({ error: 'forbidden' }, 403))],
+      ['a thrown fetch', () => fetchMock.mockRejectedValue(new Error('network down'))],
+      ['a body that is not JSON', () => fetchMock.mockResolvedValueOnce(new Response('<html>', { status: 200 }))],
+    ];
+
+    it.each(failures)('reads tag state as invalidated after %s', async (_name, fail) => {
+      fetchMock.mockResolvedValueOnce(tokenResponse());
+      fail();
+
+      await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({
+        stale: UNKNOWN,
+        expired: UNKNOWN,
+      });
+      expect(fetchMock.mock.calls[1][0]).toBe('https://api.gigadrive.network/internal/runtime-cache/v1/tags/state');
+    });
+
+    it.each(failures)('reads the tag expiration as invalidated after %s', async (_name, fail) => {
+      fetchMock.mockResolvedValueOnce(tokenResponse());
+      fail();
+
+      await expect(getRuntimeCacheTagExpiration('component', ['tag'])).resolves.toBe(UNKNOWN);
+      expect(fetchMock.mock.calls[1][0]).toBe(
+        'https://api.gigadrive.network/internal/runtime-cache/v1/tags/expiration'
+      );
+    });
+
+    it('reads tags as invalidated when workload authentication fails', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ error: 'invalid_client' }, 401));
+
+      await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({
+        stale: UNKNOWN,
+        expired: UNKNOWN,
+      });
+      await expect(getRuntimeCacheTagExpiration('incremental', ['tag'])).resolves.toBe(UNKNOWN);
+    });
+
+    it('returns the times of a successful answer', async () => {
+      fetchMock
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(jsonResponse({ stale: 5, expired: 3 }))
+        .mockResolvedValueOnce(jsonResponse({ expiration: 7 }));
+
+      await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({ stale: 5, expired: 3 });
+      await expect(getRuntimeCacheTagExpiration('incremental', ['tag'])).resolves.toBe(7);
+    });
+
+    it('reads a successful answer without times as never revalidated', async () => {
+      fetchMock
+        .mockResolvedValueOnce(tokenResponse())
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ stale: 'soon', expired: null }))
+        .mockResolvedValueOnce(jsonResponse({}));
+
+      await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({ stale: 0, expired: 0 });
+      await expect(getRuntimeCacheTagState('incremental', ['tag'])).resolves.toEqual({ stale: 0, expired: 0 });
+      await expect(getRuntimeCacheTagExpiration('incremental', ['tag'])).resolves.toBe(0);
+    });
   });
 });
 
