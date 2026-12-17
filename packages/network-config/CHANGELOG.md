@@ -1,5 +1,11 @@
 # @gigadrive/network-config
 
+## 6.2.0
+
+### Minor Changes
+
+- Accept the `node-26` runtime, which runs Node.js 26 on Gigadrive Network. ([#699](https://github.com/Gigadrive/sdk/pull/699))
+
 ## 6.1.0
 
 ### Minor Changes
