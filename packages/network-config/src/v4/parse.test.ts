@@ -8,6 +8,7 @@ import path from 'node:path';
 import { describe, expect, it, test } from 'vitest';
 import { parseConfig } from '../parse-config';
 import { AVAILABLE_REGIONS } from '../regions';
+import { AVAILABLE_RUNTIMES } from '../runtime';
 import { NetworkConfigLive } from '../services';
 import { getFunctionSettings } from '../services/v4-config-parser';
 import type { ConfigV4 } from '../v4';
@@ -283,6 +284,15 @@ describe('parse config v4', function () {
       true
     );
     expect(validate({ version: 4, functions: { 'api/index.js': { runtime: 'node-22' } } })).toBe(true);
+  });
+
+  test('accepts every available runtime, including node-26', function () {
+    const validate = createSchemaValidator();
+
+    for (const runtime of AVAILABLE_RUNTIMES) {
+      expect(validate({ version: 4, functions: { 'api/index.js': { runtime } } }), runtime).toBe(true);
+    }
+    expect(AVAILABLE_RUNTIMES).toContain('node-26');
   });
 
   test.each([
