@@ -661,6 +661,7 @@ export const schema = {
         'ruby-40',
         'ruby-34',
         'ruby-33',
+        'node-26',
         'node-22',
         'node-20',
         'node-18',
