@@ -1,5 +1,11 @@
 # @gigadrive/network-config
 
+## 6.2.1
+
+### Patch Changes
+
+- Accept the `dynamic` compute classification that Next.js 16.5 emits for prerenders, so build and prerender manifests with dynamic prerenders parse instead of being rejected. ([#702](https://github.com/Gigadrive/sdk/pull/702))
+
 ## 6.2.0
 
 ### Minor Changes
