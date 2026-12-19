@@ -291,6 +291,17 @@ describe('parseGigadriveNextPrerenderManifest', () => {
     expect(parseGigadriveNextPrerenderManifest(JSON.stringify(manifest))).toEqual(manifest);
   });
 
+  it.each(['blocking', 'dynamic', 'resuming', 'static'])('accepts Next 16.3 %s compute classification', (compute) => {
+    const prerender = {
+      ...standaloneV2().outputs.prerenders[0],
+      routeType: 'page',
+      response: compute === 'static' ? 'complete' : 'initial',
+      compute,
+    };
+    const manifest = { version: 1, seedMethods: ['GET', 'HEAD'], prerenders: [prerender] };
+    expect(parseGigadriveNextPrerenderManifest(JSON.stringify(manifest))).toEqual(manifest);
+  });
+
   it.each([
     { routeType: 'page' },
     { routeType: 'page', response: 'complete' },

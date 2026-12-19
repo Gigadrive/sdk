@@ -111,7 +111,7 @@ const GigadriveNextPrerenderOutputFields = {
 const GigadriveNextPrerenderClassificationSchema = Schema.Struct({
   routeType: Schema.mutableKey(Schema.Literals(['route', 'fallback', 'shell', 'page'])),
   response: Schema.mutableKey(Schema.Literals(['empty', 'initial', 'complete'])),
-  compute: Schema.mutableKey(Schema.Literals(['blocking', 'resuming', 'static'])),
+  compute: Schema.mutableKey(Schema.Literals(['blocking', 'dynamic', 'resuming', 'static'])),
   htmlSize: Schema.mutableKey(Schema.optional(Schema.Number)),
 });
 
