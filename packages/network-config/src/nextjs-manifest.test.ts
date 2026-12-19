@@ -292,6 +292,18 @@ describe('parseGigadriveNextPrerenderManifest', () => {
   });
 
   it.each([
+    { compute: 'static', response: 'complete' },
+    { compute: 'resuming', response: 'initial' },
+    { compute: 'blocking', response: 'empty' },
+    // Next 16.5 classifies a postponed prerender with an empty static shell as dynamic.
+    { compute: 'dynamic', response: 'empty' },
+  ])('accepts the $compute compute classification', ({ compute, response }) => {
+    const prerender = { ...standaloneV2().outputs.prerenders[0], routeType: 'page', response, compute };
+    const manifest = { version: 1, seedMethods: ['GET', 'HEAD'], prerenders: [prerender] };
+    expect(parseGigadriveNextPrerenderManifest(JSON.stringify(manifest))).toEqual(manifest);
+  });
+
+  it.each([
     { routeType: 'page' },
     { routeType: 'page', response: 'complete' },
     { routeType: 'invalid', response: 'complete', compute: 'static' },
