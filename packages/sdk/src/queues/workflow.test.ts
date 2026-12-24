@@ -15,8 +15,8 @@ const QUEUE = '__wkf_workflow_workflow//src/workflows/signup.ts//handleSignup';
 const http = { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() };
 const client = { queues: new QueuesResource(http as unknown as HttpClient, APP) } as unknown as GigadriveClient;
 
-const delivery = async (body: string, headers: Record<string, string> = {}) => {
-  const fields = { queue: '__wkf_workflow_', messageId: 'msg-1', attempt: 3, body };
+const delivery = async (body: string, headers: Record<string, string> = {}, attempt = 3) => {
+  const fields = { queue: '__wkf_workflow_', messageId: 'msg-1', attempt, body };
   return new Request('https://app.example/.well-known/workflow/v1/flow', {
     method: 'POST',
     body,
@@ -25,6 +25,7 @@ const delivery = async (body: string, headers: Record<string, string> = {}) => {
       'x-gigadrive-queue-name': fields.queue,
       'x-gigadrive-queue-message-id': fields.messageId,
       'x-gigadrive-queue-attempt': String(fields.attempt),
+      'x-gigadrive-queue-created-at': '1767225600000',
       'x-workflow-queue-name': QUEUE,
       'x-gigadrive-queue-signature': await signQueueDelivery({ ...fields, secret: SECRET }),
       ...headers,
@@ -51,6 +52,16 @@ const routePost = (sendResult: unknown, create: () => Promise<unknown> = () => P
   });
   return creates;
 };
+
+/** The messages sent so far, one by one or in batches. */
+const sentMessages = () =>
+  http.post.mock.calls
+    .filter(([path]: [string]) => path.endsWith('/messages'))
+    .flatMap(([, body]: [string, Record<string, unknown> & { messages?: Record<string, unknown>[] }]) =>
+      body.messages ? body.messages : [body]
+    );
+
+const SENT = { messageId: 'msg-1', deduplicated: false, deliverAt: '2026-01-01T00:00:00.000Z' };
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -82,6 +93,9 @@ describe('createWorkflowQueue', () => {
         name: '__wkf_workflow_',
         maxAttempts: 100,
         visibilityTimeoutSeconds: 900,
+        retentionSeconds: 604_800,
+        retryBackoffMinSeconds: 1,
+        retryBackoffMaxSeconds: 120,
         deadLetter: true,
         consumerPath: '/.well-known/workflow/v1/flow',
       },
@@ -138,6 +152,116 @@ describe('createWorkflowQueue', () => {
     expect(keys[1]).toBe(keys[0]);
   });
 
+  it('sends the wakes of a run in order and leaves everything else parallel', async () => {
+    routePost(SENT);
+    const world = createWorkflowQueue({ client });
+    const run = { runId: 'wrun_1', runSpecVersion: 9 };
+
+    await world.queue(QUEUE, run);
+    await world.queue(QUEUE, { runId: 'wrun_2', runInput: { specVersion: 11, input: new Uint8Array(1) } });
+    await world.queue(QUEUE, { ...run, stepId: 'step_1', runContext: { specVersion: 9 } });
+    await world.queue(QUEUE, { ...run, waitContinuation: { correlationId: 'wait_1', attempt: 0, resumeAtMs: 5 } });
+    await world.queue(QUEUE, { runId: 'wrun_1', runSpecVersion: 8 });
+    await world.queue(QUEUE, { runId: 'wrun_1' });
+    await world.queue(QUEUE, { __healthCheck: true, runId: 'wrun_1', runSpecVersion: 9 });
+
+    expect(sentMessages().map((message) => message.groupKey)).toEqual([
+      'wrun_1',
+      'wrun_2',
+      ...Array(5).fill(undefined),
+    ]);
+  });
+
+  it('keeps a delayed wake out of the group until it is due', async () => {
+    routePost(SENT);
+    const world = createWorkflowQueue({ client, signingSecret: SECRET });
+    const message = { runId: 'wrun_1', runSpecVersion: 9, waitContinuation: { correlationId: 'wait_1', attempt: 0 } };
+
+    await world.queue(QUEUE, message, { delaySeconds: 3_600, idempotencyKey: 'wait:1' });
+    const [timer] = sentMessages();
+    expect(timer).toMatchObject({ delaySeconds: 3_600, deduplicationKey: 'wait:1' });
+    expect(timer).not.toHaveProperty('groupKey');
+
+    const handler = vi.fn();
+    const response = await world.createQueueHandler(
+      '__wkf_workflow_',
+      handler
+    )(await delivery(timer!.body as string, timer!.headers as Record<string, string>, 1));
+
+    expect(response.status).toBe(200);
+    expect(handler).not.toHaveBeenCalled();
+    const wake = sentMessages()[1]!;
+    expect(wake).toMatchObject({ body: timer!.body, groupKey: 'wrun_1', deduplicationKey: 'wake:msg-1' });
+    expect(wake).not.toHaveProperty('delaySeconds');
+    // The mark is gone, so the next delivery reaches the runtime.
+    expect(wake.headers).toEqual({ 'x-workflow-queue-name': QUEUE });
+  });
+
+  it('drops headers the API would refuse, and caps the delay', async () => {
+    routePost(SENT);
+    await createWorkflowQueue({ client }).queue(
+      QUEUE,
+      {},
+      {
+        delaySeconds: 1e9,
+        headers: {
+          traceparent: '00-abc',
+          baggage: 'x'.repeat(2_000),
+          'bad name': '1',
+          broken: 'a\nb',
+          'X-Workflow-Queue-Name': 'spoofed',
+          ...Object.fromEntries(Array.from({ length: 40 }, (_, index) => [`x-extra-${String(index)}`, '1'])),
+        },
+      }
+    );
+    const [message] = sentMessages();
+    const headers = message!.headers as Record<string, string>;
+    expect(message!.delaySeconds).toBe(31_536_000);
+    expect(Object.keys(headers)).toHaveLength(32);
+    expect(headers).toMatchObject({ traceparent: '00-abc', 'x-workflow-queue-name': QUEUE });
+    expect(headers).not.toHaveProperty('baggage');
+  });
+
+  it('sends again after a transient failure and gives up on a permanent one', async () => {
+    vi.useFakeTimers();
+    try {
+      const answers = [
+        () => Promise.reject(new TypeError('fetch failed')),
+        () => Promise.reject(new ApiError('busy', 503)),
+        () => Promise.resolve(SENT),
+        () => Promise.reject(new ApiError('no such thing', 400, 'invalid_request', 'deployment_mismatch')),
+      ];
+      http.post.mockImplementation((path: string) =>
+        path.endsWith('/queues') ? Promise.resolve({}) : answers.shift()!()
+      );
+      const world = createWorkflowQueue({ client });
+
+      const sent = world.queue(QUEUE, { runId: 'wrun_1' });
+      await vi.runAllTimersAsync();
+      await expect(sent).resolves.toEqual({ messageId: 'msg-1' });
+
+      const refused = await world.queue(QUEUE, { runId: 'wrun_1' }).catch((error: unknown) => error);
+      expect(refused).toMatchObject({ status: 400 });
+      expect(world.isDeploymentUnavailableError(refused)).toBe(true);
+      expect(world.isDeploymentUnavailableError(new ApiError('busy', 503))).toBe(false);
+      expect(answers).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refuses a message the queue cannot hold and says what to do', async () => {
+    routePost({ results: [SENT] });
+    const world = createWorkflowQueue({ client });
+    const large = { runId: 'wrun_1', runInput: { input: new Uint8Array(1_000_000) } };
+
+    await expect(world.queue(QUEUE, large)).rejects.toThrow(/holds at most 1048576.*pass a reference/);
+    await expect(world.queueBatch(QUEUE, [{ message: large }, { message: {} }])).resolves.toEqual([
+      { messageId: null, error: expect.stringContaining('holds at most') as string, retryable: false },
+      { messageId: 'msg-1' },
+    ]);
+  });
+
   it('retries creating the queue after a failure and rejects foreign queue names', async () => {
     let failures = 1;
     routePost({ messageId: 'msg-1', deduplicated: false, deliverAt: '2026-01-01T00:00:00.000Z' }, () =>
@@ -165,6 +289,34 @@ describe('createWorkflowQueue', () => {
     ]);
   });
 
+  it('splits batches by count and size, and reports a failed part in place', async () => {
+    const batches: number[] = [];
+    http.post.mockImplementation((path: string, body: { messages?: { body: string }[] }) => {
+      if (!body.messages) return Promise.resolve({});
+      batches.push(body.messages.length);
+      if (body.messages.some((message) => message.body.includes('refuse'))) {
+        return Promise.reject(new ApiError('Not allowed', 403));
+      }
+      return Promise.resolve({
+        results: body.messages.map((message) => ({ ...SENT, messageId: message.body.slice(0, 8) })),
+      });
+    });
+    const world = createWorkflowQueue({ client });
+
+    const many = Array.from({ length: 150 }, (_, n) => ({ message: { n: n < 100 ? n : 'refuse' } }));
+    const results = await world.queueBatch(QUEUE, many);
+    expect(batches).toEqual([100, 50]);
+    expect(results).toHaveLength(150);
+    expect(results[7]).toEqual({ messageId: '{"n":7}' });
+    expect(results[149]).toEqual({ messageId: null, error: 'Not allowed', retryable: false });
+
+    batches.length = 0;
+    await world.queueBatch(QUEUE, Array(6).fill({ message: { data: 'x'.repeat(900_000) } }));
+    expect(batches).toEqual([2, 2, 2]);
+
+    await expect(world.queueBatch(QUEUE, [{ message: 'refuse' }])).rejects.toThrow('Not allowed');
+  });
+
   it('serves deliveries to the Workflow handler and turns timeoutSeconds into a deferral', async () => {
     const world = createWorkflowQueue({ client, signingSecret: SECRET });
     const handler = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce({ timeoutSeconds: 90.2 });
@@ -176,13 +328,59 @@ describe('createWorkflowQueue', () => {
     expect(acked.headers.get('x-gigadrive-queue-retry-after')).toBeNull();
     expect(handler).toHaveBeenCalledWith(
       { runId: 'wrun_1', stepInput: { input: new Uint8Array([104, 105]) } },
-      { attempt: 3, queueName: QUEUE, messageId: 'msg-1', requestId: undefined }
+      {
+        attempt: 3,
+        deliveryCount: 3,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        queueName: QUEUE,
+        messageId: 'msg-1',
+        requestId: undefined,
+        invocationStartedAt: expect.any(Number) as number,
+      }
     );
 
     const deferred = await serve(await delivery(body));
     expect(deferred.status).toBe(200);
     expect(deferred.headers.get('x-gigadrive-queue-retry-after')).toBe('91');
     await expect(deferred.json()).resolves.toEqual({ timeoutSeconds: 90.2 });
+  });
+
+  it('spends an attempt on the first deferral, so that the next delivery is not taken for the first', async () => {
+    const world = createWorkflowQueue({ client, signingSecret: SECRET });
+    const serve = (timeoutSeconds: number) =>
+      world.createQueueHandler('__wkf_workflow_', () => Promise.resolve({ timeoutSeconds }));
+    const step = JSON.stringify({ runId: 'wrun_1', stepId: 'step_1', runContext: { specVersion: 9 } });
+    const wake = JSON.stringify({ runId: 'wrun_1', runSpecVersion: 9 });
+
+    const first = await serve(30)(await delivery(step, {}, 1));
+    expect([first.status, first.headers.get('retry-after')]).toEqual([503, '30']);
+    // A step retries as often as it says, so later deferrals are free.
+    const later = await serve(30)(await delivery(step, {}, 2));
+    expect([later.status, later.headers.get('x-gigadrive-queue-retry-after')]).toEqual([200, '30']);
+    // An orchestrator that stands down is counted every time.
+    const standDown = await serve(1)(await delivery(wake, {}, 7));
+    expect([standDown.status, standDown.headers.get('retry-after')]).toEqual([503, '1']);
+    // A delay that is not a number never acknowledges the message.
+    const nonsense = await serve(Number.NaN)(await delivery(wake, {}, 7));
+    expect([nonsense.status, nonsense.headers.get('retry-after')]).toEqual([503, '86400']);
+  });
+
+  it('hands a run over to a new message that does not start it again', async () => {
+    routePost(SENT);
+    const world = createWorkflowQueue({ client, signingSecret: SECRET });
+    const handoff = world.createQueueHandler('__wkf_workflow_', () => Promise.resolve({ timeoutSeconds: 0 }));
+    const start = JSON.stringify({ runId: 'wrun_1', traceCarrier: { a: '1' }, runInput: { specVersion: 11 } });
+
+    const response = await handoff(await delivery(start, {}, 1));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('x-gigadrive-queue-retry-after')).toBeNull();
+    const [next] = sentMessages();
+    expect(next).toMatchObject({ groupKey: 'wrun_1', deduplicationKey: 'handoff:msg-1:1' });
+    expect(JSON.parse(next!.body as string)).toEqual({ runId: 'wrun_1', traceCarrier: { a: '1' }, runSpecVersion: 11 });
+
+    // Without the new message the run would end here, so the old one is retried.
+    http.post.mockRejectedValue(new ApiError('Not allowed', 403));
+    expect((await handoff(await delivery(start, {}, 1))).status).toBe(500);
   });
 
   it('answers invocations with the result and maps failures', async () => {

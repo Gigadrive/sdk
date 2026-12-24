@@ -1,0 +1,66 @@
+{
+  "name": "@gigadrive/workflow-world",
+  "version": "0.0.0",
+  "description": "Runs Workflow SDK apps on Gigadrive Network",
+  "keywords": [
+    "gigadrive",
+    "workflow",
+    "workflow-sdk",
+    "durable-execution"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Gigadrive/sdk.git",
+    "directory": "packages/workflow-world"
+  },
+  "license": "Apache-2.0",
+  "author": "Gigadrive <business@gigadrivegroup.com> (https://gigadrive.de)",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.cjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "NOTICE"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@gigadrive/sdk": "workspace:*",
+    "@libsql/client": "^0.18.0",
+    "@workflow/errors": "^5.3.3",
+    "@workflow/world": "^5.5.3",
+    "@workflow/world-testing": "^5.1.19",
+    "esbuild": "^0.28.0",
+    "ulid": "^3.0.1"
+  },
+  "peerDependencies": {
+    "@libsql/client": ">=0.14.0",
+    "@workflow/world": "^5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@libsql/client": {
+      "optional": true
+    },
+    "@workflow/world": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
