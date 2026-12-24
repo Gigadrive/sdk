@@ -170,6 +170,23 @@ export type {
   QueueStats,
 } from './queues';
 
+export { WorkflowsResource } from './workflows';
+export type {
+  ListWorkflowRunsQuery,
+  WorkflowErrorRecord,
+  WorkflowEventInput,
+  WorkflowInfo,
+  WorkflowRunList,
+  WorkflowRunRecord,
+  WorkflowRunStatus,
+  WorkflowRunSummary,
+  WorkflowScheduleInfo,
+  WorkflowScopeOptions,
+  WorkflowStartInput,
+  WorkflowStartResult,
+  WorkflowStepRecord,
+} from './workflows';
+
 export { StickySessionsResource } from './sticky-sessions';
 export type { CreateStickySessionUrlInput, CreateStickySessionUrlResult } from './sticky-sessions';
 

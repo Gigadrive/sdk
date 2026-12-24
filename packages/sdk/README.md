@@ -294,6 +294,74 @@ console.log(claim.record.host, claim.record.value); // publish this TXT record
 await client.organizations.domains.verify('org-id', claim.id);
 ```
 
+## Workflows
+
+A workflow is a function that runs in the background for as long as it needs to: minutes, hours or months. Put each piece of work into a step. A step that finished is not run again when the workflow resumes after a crash, a deployment or a long sleep.
+
+```ts
+// workflows/crawl-site.ts
+import { workflow } from '@gigadrive/sdk/workflows';
+import { z } from 'zod';
+
+export const crawlSite = workflow(
+  {
+    name: 'crawl-site',
+    input: z.object({ url: z.string().url() }), // any Standard Schema, optional
+    concurrency: { limit: 20, key: ({ url }) => new URL(url).hostname, perKey: 2 },
+    schedule: { cron: '0 3 * * *', input: { url: 'https://example.com' } },
+  },
+  async ({ input, step }) => {
+    const links = await step.run('find links', () => findLinks(input.url));
+    for (const link of links) {
+      await step.run('store page', { maxAttempts: 5, retryDelay: '30s' }, () => storePage(link));
+      await step.sleep('be polite', '10s'); // uses no compute
+    }
+    return { pages: links.length };
+  }
+);
+```
+
+Serve all workflows on one route, and name it in `gigadrive.yaml`:
+
+```ts
+// app/api/workflows/route.ts
+import { serve } from '@gigadrive/sdk/workflows';
+import { crawlSite } from '@/workflows/crawl-site';
+
+export const { POST } = serve([crawlSite]);
+export const maxDuration = 300; // the longest a single step may take
+```
+
+```yaml
+services:
+  workflows:
+    path: /api/workflows
+```
+
+Then start runs from anywhere in your app:
+
+```ts
+const run = await crawlSite.trigger({ url: 'https://example.com' }, { idempotencyKey: 'example.com' });
+
+run.id; // keep it, and come back with crawlSite.run(id)
+await run.get(); // status and steps
+await run.result(); // waits for the output
+```
+
+Steps can do more than run code:
+
+| Step                                 | What it does                                                  |
+| ------------------------------------ | ------------------------------------------------------------- |
+| `step.run(name, options?, fn)`       | Runs `fn`, retries it and records its result                  |
+| `step.sleep` / `step.sleepUntil`     | Pauses the run, up to a year                                  |
+| `step.waitForEvent(name, options?)`  | Waits for `run.sendEvent(name, payload)`, such as an approval |
+| `step.invoke(name, workflow, input)` | Runs another workflow and returns its output                  |
+| `step.trigger` / `step.triggerBatch` | Starts runs of another workflow and goes on                   |
+
+Without Gigadrive credentials, as in local development, workflows run inside your own process. In tests, `simulateWorkflow(crawlSite, input)` runs one to its end and skips every wait.
+
+`client.workflows` is the REST API by workflow name, for scripts that do not contain the workflow's code.
+
 ## Queues
 
 Queues deliver work to your app in the background, now or later. A queue with a consumer path is a push queue: Gigadrive Network POSTs each message to that path on your deployment. Without one it is a pull queue that you drain with `receive()`.

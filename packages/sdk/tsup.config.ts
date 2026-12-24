@@ -22,4 +22,11 @@ export default [
     format: ['cjs', 'esm'],
     entry: { database: 'src/database.ts' },
   },
+  // Workflows contain server code (the replay engine and the route), so they stay out of the main entry.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { workflows: 'src/workflows/index.ts' },
+  },
 ];

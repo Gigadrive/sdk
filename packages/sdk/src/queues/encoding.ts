@@ -15,12 +15,11 @@ const UNIT_SECONDS = { ms: 0.001, s: 1, m: 60, h: 3_600, d: 86_400 } as const;
 export type QueueDuration = number | `${number}${'ms' | 's' | 'm' | 'h' | 'd'}`;
 
 /**
- * Converts a {@link QueueDuration} to whole seconds, rounding up so a
- * sub-second delay never becomes "now".
+ * Converts a {@link QueueDuration} to milliseconds.
  *
  * @throws {Error} When the value is negative, not finite, or not a recognised duration string.
  */
-export const durationToSeconds = (value: QueueDuration): number => {
+export const durationToMilliseconds = (value: QueueDuration): number => {
   let seconds: number;
   if (typeof value === 'number') {
     seconds = value;
@@ -30,8 +29,16 @@ export const durationToSeconds = (value: QueueDuration): number => {
     seconds = Number(match[1]) * UNIT_SECONDS[match[2] as keyof typeof UNIT_SECONDS];
   }
   if (!Number.isFinite(seconds) || seconds < 0) throw new Error(`Invalid duration "${String(value)}"`);
-  return Math.ceil(seconds);
+  return seconds * 1000;
 };
+
+/**
+ * Converts a {@link QueueDuration} to whole seconds, rounding up so a
+ * sub-second delay never becomes "now".
+ *
+ * @throws {Error} When the value is negative, not finite, or not a recognised duration string.
+ */
+export const durationToSeconds = (value: QueueDuration): number => Math.ceil(durationToMilliseconds(value) / 1000);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();

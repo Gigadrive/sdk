@@ -1,0 +1,235 @@
+import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+
+import type { WorkflowRunRecord } from '../resources/workflows';
+import { type StandardSchema, type StartedRun, workflow, type WorkflowRun, WorkflowRunFailedError } from './index';
+
+/** A schema that turns a numeric string into a number, like `z.object({ page: z.coerce.number() })`. */
+const pageSchema: StandardSchema<{ page: string }, { page: number }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value) => {
+      const page = Number((value as { page?: unknown } | undefined)?.page);
+      return Number.isNaN(page) ? { issues: [{ message: 'Expected a number', path: ['page'] }] } : { value: { page } };
+    },
+  },
+};
+
+const api = {
+  list: vi.fn(),
+  get: vi.fn(),
+  start: vi.fn(),
+  startBatch: vi.fn(),
+  listRuns: vi.fn(),
+  getRun: vi.fn(),
+  cancelRun: vi.fn(),
+  retryRun: vi.fn(),
+  sendEvent: vi.fn(),
+};
+const client = { workflows: api };
+const scope = { applicationId: undefined, environment: undefined };
+
+beforeEach(() => {
+  api.start.mockResolvedValue({ runId: 'run-1', created: true });
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.useRealTimers();
+  for (const mock of Object.values(api)) mock.mockReset();
+});
+
+describe('workflow()', () => {
+  it.each([
+    ['an empty name', { name: '' }],
+    ['a name with a slash', { name: 'a/b' }],
+    ['a name with 129 characters', { name: 'a'.repeat(129) }],
+    ['no attempts', { name: 'a', maxAttempts: 0 }],
+    ['a timeout over 8 hours', { name: 'a', timeout: '9h' as const }],
+    ['a concurrency of 0', { name: 'a', concurrency: 0 }],
+    ['a limit per key without a key', { name: 'a', concurrency: { perKey: 2 } }],
+    ['a rate limit over more than a day', { name: 'a', rateLimit: { count: 1, period: '2d' as const } }],
+    ['two schedules of one name', { name: 'a', schedule: [0, 1].map(() => ({ cron: '* * * * *', name: 'x' })) }],
+  ])('refuses %s when it is defined', (_what, options) => {
+    expect(() => workflow(options, () => undefined)).toThrow();
+  });
+
+  it('takes the types of input and output from the schema and the function', () => {
+    const typed = workflow({ name: 'typed', input: pageSchema }, async ({ input, step }) => {
+      expectTypeOf(input).toEqualTypeOf<{ page: number }>();
+      const loaded = await step.run('load', () => ({ at: new Date(), count: 1 }));
+      expectTypeOf(loaded).toEqualTypeOf<{ at: string; count: number }>();
+      return loaded;
+    });
+    expectTypeOf(typed.trigger).parameter(0).toEqualTypeOf<{ page: string }>();
+    expectTypeOf(typed.run).returns.toEqualTypeOf<WorkflowRun<{ at: string; count: number }>>();
+
+    const bare = workflow({ name: 'bare' }, () => 1);
+    expectTypeOf(bare.trigger).toBeCallableWith();
+    expectTypeOf<Awaited<ReturnType<typeof bare.trigger>>>().toEqualTypeOf<WorkflowRun<number>>();
+    expectTypeOf<WorkflowRun>().toExtend<StartedRun>();
+  });
+});
+
+describe('trigger', () => {
+  it('sends the input as given, with keys and times resolved', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    const crawl = workflow(
+      {
+        name: 'crawl',
+        input: pageSchema,
+        concurrency: { key: ({ page }) => `page-${String(page + 1)}` },
+        client,
+        environment: 'staging',
+      },
+      () => undefined
+    );
+    const run = await crawl.trigger({ page: '1' }, { idempotencyKey: 'one', delay: '10m' });
+    expect([run.id, run.created]).toEqual(['run-1', true]);
+    expect(api.start).toHaveBeenCalledWith(
+      'crawl',
+      {
+        input: { page: '1' },
+        concurrencyKey: 'page-2',
+        idempotencyKey: 'one',
+        delaySeconds: 600,
+        deploymentId: 'deployment-1',
+      },
+      { applicationId: undefined, environment: 'staging' }
+    );
+  });
+
+  it('refuses input that does not match the schema before anything is sent', async () => {
+    const crawl = workflow({ name: 'crawl', input: pageSchema, client }, () => undefined);
+    await expect(crawl.trigger({ page: 'x' })).rejects.toThrow(
+      'Invalid input for workflow "crawl": page: Expected a number'
+    );
+    expect(api.start).not.toHaveBeenCalled();
+  });
+
+  it('starts many runs, in order', async () => {
+    api.startBatch.mockResolvedValue([
+      { runId: 'a', created: true },
+      { runId: 'b', created: false },
+    ]);
+    const crawl = workflow<{ n: number }>({ name: 'crawl', client }, () => undefined);
+    const runs = await crawl.triggerBatch([{ input: { n: 1 } }, { input: { n: 2 }, idempotencyKey: 'two' }]);
+    expect(runs.map(({ id, created }) => [id, created])).toEqual([
+      ['a', true],
+      ['b', false],
+    ]);
+    expect(api.startBatch).toHaveBeenCalledWith(
+      'crawl',
+      [{ input: { n: 1 } }, { input: { n: 2 }, idempotencyKey: 'two' }],
+      scope
+    );
+  });
+});
+
+describe('a run', () => {
+  const record = (run: Partial<WorkflowRunRecord>) => run as WorkflowRunRecord;
+  const job = workflow({ name: 'job', client }, () => 'done');
+
+  it('is asked until it is over', async () => {
+    vi.useFakeTimers();
+    api.getRun
+      .mockResolvedValueOnce(record({ status: 'queued' }))
+      .mockResolvedValueOnce(record({ status: 'waiting' }))
+      .mockResolvedValue(record({ status: 'completed', output: 'done' }));
+    const result = job.run('run-1').result();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(result).resolves.toBe('done');
+    expect(api.getRun).toHaveBeenCalledTimes(3);
+  });
+
+  it('throws what it failed with', async () => {
+    api.getRun.mockResolvedValue(record({ status: 'failed', error: { name: 'TypeError', message: 'broken' } }));
+    const failure = await job
+      .run('run-1')
+      .result()
+      .catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(WorkflowRunFailedError);
+    expect(failure).toMatchObject({
+      runId: 'run-1',
+      status: 'failed',
+      cause: { name: 'TypeError', message: 'broken' },
+    });
+  });
+
+  it('is given up on after a while, or when the signal aborts', async () => {
+    api.getRun.mockResolvedValue(record({ status: 'running' }));
+    await expect(job.run('run-1').result({ timeout: 0.1 })).rejects.toThrow('still running');
+    const signal = AbortSignal.abort(new Error('enough'));
+    await expect(job.run('run-1').result({ signal })).rejects.toThrow('enough');
+  });
+
+  it('can be canceled, retried and sent events', async () => {
+    const run = job.run('run-1');
+    await run.cancel();
+    await run.retry();
+    await run.sendEvent('approved', { at: new Date(0) }, { id: 'event-1' });
+    await run.sendEvent('bare');
+    expect(api.cancelRun).toHaveBeenCalledWith('run-1', scope);
+    expect(api.retryRun).toHaveBeenCalledWith('run-1', scope);
+    expect(api.sendEvent.mock.calls).toEqual([
+      ['run-1', { name: 'approved', payload: { at: '1970-01-01T00:00:00.000Z' }, id: 'event-1' }, scope],
+      ['run-1', { name: 'bare' }, scope],
+    ]);
+  });
+});
+
+describe('without credentials', () => {
+  beforeEach(() => {
+    for (const name of ['CLIENT_ID', 'BEARER_TOKEN', 'DEPLOYMENT_ID']) vi.stubEnv(`GIGADRIVE_${name}`, '');
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+  });
+
+  it('runs workflows in this process, within their limits', async () => {
+    let executing = 0;
+    let most = 0;
+    const job = workflow<{ n: number }, number>(
+      { name: 'local-job', concurrency: { limit: 3, key: ({ n }) => String(n % 2), perKey: 1 } },
+      async ({ input, step }) => {
+        await step.run('work', async () => {
+          most = Math.max(most, (executing += 1));
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          executing -= 1;
+        });
+        const payload = await step.waitForEvent<number>('go');
+        return input.n + (payload ?? 0);
+      }
+    );
+    const runs = await job.triggerBatch([1, 2, 3, 4].map((n) => ({ input: { n } })));
+    await Promise.all(runs.map((run) => run.sendEvent('go', 10)));
+    await expect(Promise.all(runs.map((run) => run.result()))).resolves.toEqual([11, 12, 13, 14]);
+    expect(most).toBe(2);
+    await expect(job.listRuns({ status: 'completed', limit: 3 })).resolves.toMatchObject({ items: { length: 3 } });
+  });
+
+  it('cancels and retries runs, and knows idempotency keys', async () => {
+    const attempt = vi.fn();
+    const job = workflow({ name: 'local-retry', maxAttempts: 1 }, async ({ step }) => {
+      await step.run('once', attempt);
+      if (attempt.mock.calls.length > 0 && !(await step.waitForEvent('go', { timeout: '1h' }))) throw new Error('late');
+      return 'done';
+    });
+    const run = await job.trigger(undefined, { idempotencyKey: 'k' });
+    await expect(job.trigger(undefined, { idempotencyKey: 'k' })).resolves.toMatchObject({
+      id: run.id,
+      created: false,
+    });
+    await vi.waitFor(async () => expect((await run.get()).status).toBe('waiting'));
+    await expect(run.cancel()).resolves.toMatchObject({ status: 'canceled', idempotencyKey: 'k' });
+    await expect(run.result()).rejects.toThrow('was canceled');
+    await expect(run.sendEvent('go')).rejects.toMatchObject({ status: 409, code: 'run_finished' });
+    await run.retry();
+    await run.sendEvent('go', true);
+    await expect(run.result()).resolves.toBe('done');
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses the platform in production', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    await expect(workflow({ name: 'job' }, () => 1).trigger()).rejects.toThrow(/credentials/i);
+  });
+});
