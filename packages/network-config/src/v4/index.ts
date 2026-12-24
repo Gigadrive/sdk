@@ -109,7 +109,7 @@ export interface ConfigV4 extends Config {
    *
    * Either a list of service entries (databases only), or an object keyed by
    * service kind. Use the object form to combine databases with storage
-   * buckets or queues.
+   * buckets, queues or workflows.
    *
    * @example
    * ```yaml
@@ -301,6 +301,12 @@ export interface ConfigV4Database {
   engine?: 'sqlite';
 }
 
+/** The route that executes the deployment's workflows. */
+export interface ConfigV4ServiceWorkflows {
+  /** Deployment-relative path of the route that `serve()` from `@gigadrive/sdk/workflows` handles. */
+  path?: string;
+}
+
 /** Managed services accepted in the object form of the v4 `services` key. */
 export interface ConfigV4Services {
   /** @deprecated Redis is not available yet; declaring it fails validation. */
@@ -324,6 +330,18 @@ export interface ConfigV4Services {
   databases?: Record<string, ConfigV4Database | null>;
   /** Declarative File Storage buckets for the deployment environment. */
   storage?: ConfigV4ServiceStorage;
+  /**
+   * Where the deployment serves its background workflows. `null` means the
+   * default path, `/api/workflows`.
+   *
+   * @example
+   * ```yaml
+   * services:
+   *   workflows:
+   *     path: /api/workflows
+   * ```
+   */
+  workflows?: ConfigV4ServiceWorkflows | null;
   /**
    * Queues for the deployment environment, keyed by name. `null` declares a
    * pull queue with default settings.
