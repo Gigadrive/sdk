@@ -252,12 +252,13 @@ export class Database {
   }
 }
 
-async function schemaVersion(client: DatabaseClient): Promise<number> {
+async function readSchema(client: DatabaseClient): Promise<{ version: number; compatible: number }> {
   try {
     const [result] = await client.batch([READ_SCHEMA_VERSION], 'read');
-    return Number(result?.rows[0]?.version ?? 0);
+    const row = result?.rows[0];
+    return { version: Number(row?.version ?? 0), compatible: Number(row?.compatible_version ?? 0) };
   } catch (error) {
-    if (isLibsqlError(error) && /no such table/i.test(error.message)) return 0;
+    if (isLibsqlError(error) && /no such table/i.test(error.message)) return { version: 0, compatible: 0 };
     throw error;
   }
 }
@@ -266,11 +267,12 @@ async function migrate(client: DatabaseClient): Promise<void> {
   const retries = new RetryWindow();
   for (;;) {
     try {
-      const version = await schemaVersion(client);
-      if (version > SCHEMA_VERSION) {
+      const { version, compatible } = await readSchema(client);
+      // A newer schema is fine as long as the release that brought it says so.
+      if (compatible > SCHEMA_VERSION) {
         throw new WorkflowWorldError(
           `The workflow database was written by a newer version of @gigadrive/workflow-world (schema ${version}, ` +
-            `this version knows schema ${SCHEMA_VERSION}). Update @gigadrive/workflow-world.`,
+            `this version knows schema ${SCHEMA_VERSION}, and at least ${compatible} is needed). Update @gigadrive/workflow-world.`,
           { status: 500, code: 'schema-too-new' }
         );
       }

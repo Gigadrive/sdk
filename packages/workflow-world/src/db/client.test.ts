@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startDatabaseServer, type DatabaseServer } from '../test-support/database-server.js';
 import { count, logOf, recordingQueue, slotsOf, startRun } from '../test-support/world.js';
 import { createWorld } from '../world.js';
-import { SCHEMA_VERSION } from './schema.js';
+import { COMPATIBLE_VERSION, SCHEMA_VERSION } from './schema.js';
 
 const servers: DatabaseServer[] = [];
 const startServer = async (file?: string): Promise<DatabaseServer> => {
@@ -31,7 +31,9 @@ describe('the workflow database', () => {
     for (const [index, runId] of runIds.entries()) {
       expect(slotsOf(await logOf(worlds[(index + 1) % 12]!, runId))).toEqual([1, 2]);
     }
-    expect(server.query('SELECT version FROM wf_meta')).toEqual([{ version: SCHEMA_VERSION }]);
+    expect(server.query('SELECT version, compatible_version FROM wf_meta')).toEqual([
+      { version: SCHEMA_VERSION, compatible_version: COMPATIBLE_VERSION },
+    ]);
   });
 
   it('is checked once per instance, however many calls arrive first', async () => {
@@ -53,10 +55,20 @@ describe('the workflow database', () => {
     expect((await world.runs.get(runId)).status).toBe('running');
   });
 
-  it('is not touched when a newer version of this package wrote it', async () => {
+  it('still serves the release before a migration, which runs next to the new one and after a rollback', async () => {
+    const server = await startServer();
+    const runId = await startRun(worldOn(server));
+    server.query('UPDATE wf_meta SET version = 1000');
+    const older = worldOn(server);
+    expect((await older.runs.get(runId)).runId).toBe(runId);
+    await startRun(older);
+    expect(server.query('SELECT version FROM wf_meta')).toEqual([{ version: 1000 }]);
+  });
+
+  it('is not touched when only a newer version of this package can work with it', async () => {
     const server = await startServer();
     await startRun(worldOn(server));
-    server.query('UPDATE wf_meta SET version = 1000');
+    server.query('UPDATE wf_meta SET version = 1000, compatible_version = 1000');
     await expect(worldOn(server).runs.list()).rejects.toThrow(/newer version.*Update @gigadrive\/workflow-world/);
   });
 

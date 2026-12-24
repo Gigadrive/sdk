@@ -66,6 +66,14 @@ const DEFAULT_QUEUE_SETTINGS = {
   deadLetter: true,
 } satisfies QueueSettings;
 
+/**
+ * The Workflow runtime counts the deliveries of a message, and records why the
+ * run failed when one arrives for the 49th time (`MAX_QUEUE_DELIVERIES` in
+ * `@workflow/core`). A queue that gives up first leaves the run unfinished
+ * forever, so it never gets fewer attempts than that.
+ */
+const MIN_QUEUE_ATTEMPTS = 50;
+
 /** From this spec version on, one orchestrator at a time runs a workflow run, and the queue has to see to it. */
 const SPEC_VERSION_SINGLE_ORCHESTRATOR = 9;
 
@@ -143,12 +151,15 @@ export interface WorkflowQueueOptions extends QueueScopeOptions {
   /** Deployment id the Workflow runtime stamps on runs. Defaults to `GIGADRIVE_DEPLOYMENT_ID`. */
   deploymentId?: string;
   /**
-   * Settings for the backing queue. Without them the queue is created once
-   * with 100 attempts (the Workflow runtime gives up earlier on its own), a
-   * 900 second delivery timeout, seven days of retention and retries at most
-   * two minutes apart, and later changes made in the console are kept. With
-   * them, every cold start applies them, so declare them here or in the
-   * console, not both.
+   * Settings for the backing queue. The queue is created once, with 100
+   * attempts (the Workflow runtime gives up earlier on its own), a 900 second
+   * delivery timeout, seven days of retention and retries at most two minutes
+   * apart for everything you leave out, and later changes made in the console
+   * are kept. What you set here is applied again on every cold start, so
+   * declare a setting here or in the console, not both.
+   *
+   * `maxAttempts` below 50 is raised to 50: the runtime has to see a message
+   * that keeps failing often enough to record why the run failed.
    */
   queueSettings?: Omit<QueueSettings, 'consumerPath'>;
   /** Push signing secret. Defaults to `GIGADRIVE_QUEUE_SIGNING_SECRET`. */
@@ -301,16 +312,25 @@ export function createWorkflowQueue<TMessageId extends string = string>(
     let ready = ensured.get(prefix);
     if (!ready) {
       const mounted = options.consumerPath === undefined ? mountedConsumerPath() : undefined;
-      const consumerPath = options.consumerPath ?? mounted ?? WORKFLOW_CONSUMER_PATH;
-      const { queueSettings } = options;
+      const known = options.consumerPath ?? mounted;
+      const settings: QueueSettings | undefined = options.queueSettings && { ...options.queueSettings };
+      if (settings?.maxAttempts !== undefined)
+        settings.maxAttempts = Math.max(settings.maxAttempts, MIN_QUEUE_ATTEMPTS);
       ready = withSendRetry(() =>
-        queueSettings
-          ? resource().ensure(prefix, { ...queueSettings, consumerPath }, scope)
-          : // Create-only: a queue that exists keeps the settings someone gave it in the console.
-            resource().create(prefix, { ...DEFAULT_QUEUE_SETTINGS, consumerPath }, scope)
+        resource().create(
+          prefix,
+          { ...DEFAULT_QUEUE_SETTINGS, ...settings, consumerPath: known ?? WORKFLOW_CONSUMER_PATH },
+          scope
+        )
       ).catch(async (error: unknown) => {
-        if (queueSettings || !(error instanceof ApiError) || error.code !== 'queue_exists') throw error;
-        // The one setting that is not the user's to choose: the handler moves with the base path.
+        if (!(error instanceof ApiError) || error.code !== 'queue_exists') throw error;
+        if (settings) {
+          if (known !== undefined) settings.consumerPath = known;
+          await withSendRetry(() => resource().update(prefix, settings, scope));
+          return;
+        }
+        // Without settings from the code, a queue that exists keeps what someone gave it in the console, but
+        // for the one setting that is not theirs to choose: the handler moves with the base path.
         if (mounted === undefined) return;
         const existing = await withSendRetry(() => resource().get(prefix, scope));
         if (existing.consumerPath !== mounted) {

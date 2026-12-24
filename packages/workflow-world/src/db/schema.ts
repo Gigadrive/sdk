@@ -2,7 +2,8 @@ import type { Statement } from './client.js';
 
 /**
  * The schema, as an ordered list of migrations. `wf_meta` records how many
- * have run. Append to the list; never edit a migration that was released.
+ * have run and the oldest release that still works with the result. Append to
+ * the list; never edit a migration that was released.
  *
  * Conventions:
  * - Tables start with `wf_`, so they can share a database with an app's own.
@@ -173,8 +174,20 @@ const MIGRATIONS: string[][] = [
 /** The schema version this release reads and writes. */
 export const SCHEMA_VERSION = MIGRATIONS.length;
 
-/** Reads the version of the schema in the database. Fails with "no such table" on an empty one. */
-export const READ_SCHEMA_VERSION: Statement = { sql: `SELECT version FROM wf_meta WHERE id = 1`, args: [] };
+/**
+ * The oldest schema version whose release still works on a database at {@link SCHEMA_VERSION}.
+ *
+ * Deployments of one environment share its database: while a release that brings a migration goes live,
+ * the one before it finishes its runs, and a rollback starts it again. So a migration should only add what
+ * an older release can ignore. Raise this only for one that an older release would do damage on.
+ */
+export const COMPATIBLE_VERSION = 1;
+
+/** Reads what the database says about its schema. Fails with "no such table" on an empty one. */
+export const READ_SCHEMA_VERSION: Statement = {
+  sql: `SELECT version, compatible_version FROM wf_meta WHERE id = 1`,
+  args: [],
+};
 
 /**
  * The statements that bring a database from schema `version` to {@link SCHEMA_VERSION}. They run in one
@@ -183,10 +196,15 @@ export const READ_SCHEMA_VERSION: Statement = { sql: `SELECT version FROM wf_met
  */
 export function migrationFrom(version: number): Statement[] {
   const statements = [
-    `CREATE TABLE IF NOT EXISTS wf_meta (id INTEGER PRIMARY KEY CHECK (id = 1), version INTEGER NOT NULL)`,
+    `CREATE TABLE IF NOT EXISTS wf_meta (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      version INTEGER NOT NULL,
+      compatible_version INTEGER NOT NULL
+    )`,
     ...MIGRATIONS.slice(version).flat(),
-    `INSERT INTO wf_meta (id, version) VALUES (1, ${SCHEMA_VERSION})
-      ON CONFLICT (id) DO UPDATE SET version = max(version, excluded.version)`,
+    `INSERT INTO wf_meta (id, version, compatible_version) VALUES (1, ${SCHEMA_VERSION}, ${COMPATIBLE_VERSION})
+      ON CONFLICT (id) DO UPDATE SET version = max(version, excluded.version),
+        compatible_version = max(compatible_version, excluded.compatible_version)`,
   ];
   return statements.map((sql) => ({ sql, args: [] }));
 }

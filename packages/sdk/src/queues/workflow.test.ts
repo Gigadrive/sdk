@@ -122,20 +122,37 @@ describe('createWorkflowQueue', () => {
     expect(sends[1]![1]).not.toHaveProperty('deploymentId');
   });
 
-  it('keeps an existing queue untouched, and applies explicit settings on every start', async () => {
-    routePost({ messageId: 'msg-1', deduplicated: false, deliverAt: '2026-01-01T00:00:00.000Z' }, () =>
-      Promise.reject(new ApiError('exists', 409, 'queue_exists'))
-    );
+  it('keeps an existing queue untouched without settings', async () => {
+    routePost(SENT, () => Promise.reject(new ApiError('exists', 409, 'queue_exists')));
     await expect(createWorkflowQueue({ client }).queue(QUEUE, {})).resolves.toEqual({ messageId: 'msg-1' });
-    expect(http.put).not.toHaveBeenCalled();
+    expect(http.patch).not.toHaveBeenCalled();
+  });
 
-    http.put.mockResolvedValue({});
-    await createWorkflowQueue({ client, queueSettings: { concurrency: 5 } }).queue(QUEUE, {});
-    expect(http.put).toHaveBeenCalledWith(`/applications/${APP}/queues/__wkf_workflow_`, {
-      environment: undefined,
-      concurrency: 5,
-      consumerPath: '/.well-known/workflow/v1/flow',
-    });
+  it('creates a queue with explicit settings over the defaults, and applies only those to an existing one', async () => {
+    const queueSettings = { concurrency: 5 };
+    const creates = routePost(SENT);
+    await createWorkflowQueue({ client, queueSettings }).queue(QUEUE, {});
+    expect(creates).toEqual([expect.objectContaining({ concurrency: 5, maxAttempts: 100, retentionSeconds: 604_800 })]);
+    expect(http.patch).not.toHaveBeenCalled();
+
+    routePost(SENT, () => Promise.reject(new ApiError('exists', 409, 'queue_exists')));
+    http.patch.mockResolvedValue({});
+    await createWorkflowQueue({ client, queueSettings }).queue(QUEUE, {});
+    await createWorkflowQueue({ client, queueSettings, consumerPath: '/custom' }).queue(QUEUE, {});
+    const path = `/applications/${APP}/queues/__wkf_workflow_`;
+    expect(http.patch.mock.calls).toEqual([
+      [path, { environment: undefined, concurrency: 5 }],
+      [path, { environment: undefined, concurrency: 5, consumerPath: '/custom' }],
+    ]);
+  });
+
+  it.each([
+    [1, 50],
+    [200, 200],
+  ])('never gives up before the runtime can record why a run failed (%i attempts)', async (maxAttempts, applied) => {
+    const creates = routePost(SENT);
+    await createWorkflowQueue({ client, queueSettings: { maxAttempts } }).queue(QUEUE, {});
+    expect(creates).toEqual([expect.objectContaining({ maxAttempts: applied })]);
   });
 
   describe('in an application with a base path', () => {
