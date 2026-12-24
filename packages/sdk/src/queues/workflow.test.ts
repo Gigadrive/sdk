@@ -138,6 +138,47 @@ describe('createWorkflowQueue', () => {
     });
   });
 
+  describe('in an application with a base path', () => {
+    const BASE_PATH = Symbol.for('@workflow/core/basePath');
+    const mounted = '/docs/.well-known/workflow/v1/flow';
+    const queueExists = () => Promise.reject(new ApiError('exists', 409, 'queue_exists'));
+    const queuePath = `/applications/${APP}/queues/__wkf_workflow_`;
+    afterEach(() => Reflect.deleteProperty(globalThis, BASE_PATH));
+
+    it('delivers to the handler under the base path', async () => {
+      Reflect.set(globalThis, BASE_PATH, '/docs');
+      const creates = routePost(SENT);
+      await createWorkflowQueue({ client }).queue(QUEUE, {});
+      expect(creates).toEqual([expect.objectContaining({ consumerPath: mounted })]);
+      expect(http.get).not.toHaveBeenCalled();
+    });
+
+    it('moves the deliveries of an existing queue when the base path changed, and nothing else', async () => {
+      Reflect.set(globalThis, BASE_PATH, '/docs');
+      routePost(SENT, queueExists);
+      http.get.mockResolvedValue({ consumerPath: '/.well-known/workflow/v1/flow', concurrency: 5 });
+      http.patch.mockResolvedValue({});
+      const world = createWorkflowQueue({ client });
+      await world.queue(QUEUE, {});
+      await world.queue(QUEUE, {});
+      expect(http.patch.mock.calls).toEqual([[queuePath, { environment: undefined, consumerPath: mounted }]]);
+    });
+
+    it.each([
+      ['the queue already delivers there', '/docs', undefined],
+      ['the handler has not loaded, so the base path is unknown', undefined, undefined],
+      ['the application names the path itself', '/docs', '/custom'],
+    ])('leaves an existing queue alone when %s', async (_label, basePath, consumerPath) => {
+      if (basePath !== undefined) Reflect.set(globalThis, BASE_PATH, basePath);
+      routePost(SENT, queueExists);
+      http.get.mockResolvedValue({ consumerPath: mounted });
+      await expect(createWorkflowQueue({ client, consumerPath }).queue(QUEUE, {})).resolves.toEqual({
+        messageId: 'msg-1',
+      });
+      expect(http.patch).not.toHaveBeenCalled();
+    });
+  });
+
   it('hashes idempotency keys longer than a deduplication key allows', async () => {
     routePost({ messageId: 'msg-1', deduplicated: true, deliverAt: '2026-01-01T00:00:00.000Z' });
     const world = createWorkflowQueue({ client });

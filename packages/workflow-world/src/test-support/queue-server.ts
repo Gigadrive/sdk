@@ -178,8 +178,9 @@ export async function startQueueServer(): Promise<QueueServer> {
       response.end(JSON.stringify(body));
     };
     const handle = async () => {
-      const [, , , , name, action] = (request.url ?? '').split('/').map(decodeURIComponent);
-      const body = await readJson(request);
+      const { pathname } = new URL(request.url ?? '', 'http://queues.local');
+      const [, , , , name, action] = pathname.split('/').map(decodeURIComponent);
+      const body = request.method === 'GET' ? {} : await readJson(request);
       if (name === undefined) {
         const settings = body as unknown as StoredQueue;
         if (queues.has(settings.name)) return answer(409, { error: 'The queue exists', code: 'queue_exists' });
@@ -187,6 +188,9 @@ export async function startQueueServer(): Promise<QueueServer> {
         return answer(201, {});
       }
       const queue = queues.get(name);
+      if (queue && action === undefined && request.method === 'GET') {
+        return answer(200, { name, consumerPath: queue.consumerPath });
+      }
       if (!queue || action !== 'messages') return answer(404, { error: 'Not found', code: 'not_found' });
       const origin = String(request.headers[CONSUMER_ORIGIN_HEADER]);
       if (!Array.isArray(body.messages)) return answer(200, accept(queue, origin, body as unknown as SentMessage));

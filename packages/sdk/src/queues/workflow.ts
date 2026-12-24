@@ -9,6 +9,19 @@ import { QUEUE_SIGNATURE_HEADER, verifyQueueSignature } from './signature';
 /** Where the Workflow SDK serves its queue handler. */
 export const WORKFLOW_CONSUMER_PATH = '/.well-known/workflow/v1/flow';
 
+/**
+ * Where the Workflow SDK keeps the path its routes are mounted under, such as
+ * the `basePath` of a Next.js application (`setWorkflowBasePath` in
+ * `@workflow/utils`). It sets it when the handler's module loads, so a process
+ * that has not loaded the handler yet does not know it.
+ */
+const WORKFLOW_BASE_PATH = Symbol.for('@workflow/core/basePath');
+
+const mountedConsumerPath = (): string | undefined => {
+  const basePath: unknown = Reflect.get(globalThis, WORKFLOW_BASE_PATH);
+  return typeof basePath === 'string' ? `${basePath}${WORKFLOW_CONSUMER_PATH}` : undefined;
+};
+
 /** Carries the Workflow SDK's queue name, which Gigadrive queue names cannot always hold. */
 export const WORKFLOW_QUEUE_NAME_HEADER = 'x-workflow-queue-name';
 
@@ -122,7 +135,10 @@ export interface WorkflowQueue<TMessageId extends string = string> {
 export interface WorkflowQueueOptions extends QueueScopeOptions {
   /** Client for API calls. Defaults to a zero-config client, which works inside a deployment. */
   client?: GigadriveClient;
-  /** Path of the Workflow handler on your deployment. Default `/.well-known/workflow/v1/flow`. */
+  /**
+   * Path of the Workflow handler on your deployment. Defaults to
+   * `/.well-known/workflow/v1/flow` under the base path of the application.
+   */
   consumerPath?: string;
   /** Deployment id the Workflow runtime stamps on runs. Defaults to `GIGADRIVE_DEPLOYMENT_ID`. */
   deploymentId?: string;
@@ -253,7 +269,8 @@ const deduplicationKeyFor = async (idempotencyKey: string): Promise<string> =>
  *
  * Every Workflow queue with the same prefix shares one push queue named
  * after the prefix (such as `__wkf_workflow_`), created on first use and
- * delivering to `/.well-known/workflow/v1/flow`. Every message is pinned to
+ * delivering to `/.well-known/workflow/v1/flow` under the base path of the
+ * application. Every message is pinned to
  * the deployment that sent it (or the one the runtime names), and idempotency
  * keys become deduplication keys. The wakes of one run are delivered one at a
  * time, in an ordering group named after the run, while its steps run in
@@ -283,16 +300,22 @@ export function createWorkflowQueue<TMessageId extends string = string>(
     if (!prefix) throw new Error(`"${queueName}" is not a Workflow SDK queue name`);
     let ready = ensured.get(prefix);
     if (!ready) {
-      const consumerPath = options.consumerPath ?? WORKFLOW_CONSUMER_PATH;
+      const mounted = options.consumerPath === undefined ? mountedConsumerPath() : undefined;
+      const consumerPath = options.consumerPath ?? mounted ?? WORKFLOW_CONSUMER_PATH;
       const { queueSettings } = options;
       ready = withSendRetry(() =>
         queueSettings
           ? resource().ensure(prefix, { ...queueSettings, consumerPath }, scope)
           : // Create-only: a queue that exists keeps the settings someone gave it in the console.
             resource().create(prefix, { ...DEFAULT_QUEUE_SETTINGS, consumerPath }, scope)
-      ).catch((error: unknown) => {
-        if (!queueSettings && error instanceof ApiError && error.code === 'queue_exists') return undefined;
-        throw error;
+      ).catch(async (error: unknown) => {
+        if (queueSettings || !(error instanceof ApiError) || error.code !== 'queue_exists') throw error;
+        // The one setting that is not the user's to choose: the handler moves with the base path.
+        if (mounted === undefined) return;
+        const existing = await withSendRetry(() => resource().get(prefix, scope));
+        if (existing.consumerPath !== mounted) {
+          await withSendRetry(() => resource().update(prefix, { consumerPath: mounted }, scope));
+        }
       });
       ensured.set(prefix, ready);
       ready.catch(() => ensured.delete(prefix));
