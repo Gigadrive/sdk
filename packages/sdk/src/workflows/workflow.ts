@@ -70,7 +70,7 @@ const ask = async <T>(
   signal?.addEventListener('abort', abort, { once: true });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const watch = () => {
-    const left = giveUpAt - Date.now();
+    const left = Math.max(0, giveUpAt - Date.now());
     timer = left > TIMER_MAX_MS ? setTimeout(watch, TIMER_MAX_MS) : setTimeout(() => stop(tooLate()), left);
   };
   watch();

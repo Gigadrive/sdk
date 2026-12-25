@@ -47,9 +47,9 @@ setWorld(createWorld({ database: { client: createClient({ url: 'file:workflows.d
   to 1.95 MB, after the compression the Workflow SDK applies. A larger one fails with a message that says so. Keep large
   files in file storage and pass their path.
 - The arguments of `start()` can be up to about 750 KB, because they also travel in the first queue message.
-- The queue has to deliver a message at least 50 times (`maxAttempts`), which it does unless you lower the limit of the
-  queue. The Workflow SDK records why a run failed after 48 deliveries, so a queue that gives up earlier leaves the run
-  open.
+- The queue has to deliver a message at least 50 times (`maxAttempts`). A new queue does. A queue that exists already
+  keeps its own limit, so raise it if it is lower. The Workflow SDK records why a run failed after 48 deliveries, so a
+  queue that gives up earlier leaves the run open.
 - A database has one writer at a time, so all runs of an environment share its write speed.
 - Finished runs are kept until you delete them. `deleteRuns([runId])` from `workflow/api` deletes what they stored and
   makes room in the database again.

@@ -303,6 +303,15 @@ describe('other workflows', () => {
     return input.n * 2;
   });
 
+  it('gives an event its payload as the platform would', async () => {
+    const waits = workflow({ name: 'waits' }, ({ step }) => step.waitForEvent('go', { timeout: '1h' }));
+    const run = await simulateWorkflow(waits, undefined, { events: [{ name: 'go', payload: { at: new Date(0) } }] });
+    expect(run.output).toEqual({ at: '1970-01-01T00:00:00.000Z' });
+    await expect(simulateWorkflow(waits, undefined, { events: [{ name: 'go', payload: 1n }] })).rejects.toThrow(
+      'The payload of event "go" is not JSON'
+    );
+  });
+
   it('waits for the output of an invoked one', async () => {
     const run = await simulateWorkflow(
       workflow({ name: 'parent' }, async ({ step }) => {

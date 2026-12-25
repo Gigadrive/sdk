@@ -1,5 +1,6 @@
 import type { WorkflowErrorRecord, WorkflowRunRecord, WorkflowStepRecord } from '../resources/workflows';
 import { definitionOf, toStartInput } from './definition';
+import { serialize } from './json';
 import { LocalWorkflows } from './local';
 import type { Workflow } from './types';
 
@@ -40,9 +41,13 @@ export const simulateWorkflow = async <Input, Output>(
 ): Promise<SimulatedRun<Output>> => {
   const [input, { events = [] } = {}] = args;
   const definition = definitionOf(workflow);
+  const sent = events.map(({ name, payload }) => ({
+    name,
+    payload: serialize(`The payload of event "${name}"`, payload),
+  }));
   const local = new LocalWorkflows({ simulated: true, definition });
   const { runId } = await local.start(definition.manifest.name, await toStartInput(definition, input));
-  for (const event of events) await local.sendEvent(runId, event);
+  for (const event of sent) await local.sendEvent(runId, event);
   await local.settled(runId);
 
   const { status, output, error, steps } = await local.getRun(runId);

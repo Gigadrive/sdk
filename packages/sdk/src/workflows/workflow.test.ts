@@ -290,6 +290,19 @@ describe('a run', () => {
     await result;
   });
 
+  it('is given up on without a warning when the time was up before the last look', async () => {
+    vi.useFakeTimers();
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+    api.getRun.mockResolvedValueOnce(record({ status: 'running' })).mockReturnValue(new Promise(() => undefined));
+    const result = expect(job.run('run-1').result({ timeout: 0.3 })).rejects.toThrow('still running after 0.3');
+    await vi.advanceTimersByTimeAsync(100);
+    // The process was busy until after the deadline.
+    vi.setSystemTime(Date.now() + 1_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await result;
+    expect(setTimer.mock.calls.filter(([, delay]) => (delay ?? 0) < 0)).toEqual([]);
+  });
+
   it('cancels the request in flight when it is given up on', async () => {
     api.getRun.mockReturnValue(new Promise(() => undefined));
     const requestSignal = () => (api.getRun.mock.lastCall?.[1] as { signal: AbortSignal }).signal;
@@ -357,10 +370,9 @@ describe('without credentials', () => {
     await expect(job.listRuns({ status: 'completed', limit: 3 })).resolves.toMatchObject({ items: { length: 3 } });
   });
 
-  it('takes everything that JSON takes, however deeply it is nested', async () => {
+  it('takes input that is nested deeper than structuredClone allows', async () => {
     type Nested = { inner?: Nested };
     let input: Nested = {};
-    // More than `structuredClone` takes.
     for (let level = 0; level < 2_000; level += 1) input = { inner: input };
     const job = workflow<Nested, Nested>({ name: 'local-nested' }, ({ input }) => input);
     let output: Nested | undefined = await (await job.trigger(input)).result();
