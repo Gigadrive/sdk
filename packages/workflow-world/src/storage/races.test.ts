@@ -1,5 +1,10 @@
 import { EntityConflictError, InBandSupersededError, RunExpiredError } from '@workflow/errors';
-import { SPEC_VERSION_SUPPORTS_HOOK_FORCE_CLAIM, type EventResult, type World } from '@workflow/world';
+import {
+  SPEC_VERSION_LOCKS,
+  SPEC_VERSION_SUPPORTS_HOOK_FORCE_CLAIM,
+  type EventResult,
+  type World,
+} from '@workflow/world';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   count,
@@ -240,6 +245,25 @@ describe('locks and rate limits', () => {
       );
     }
     expect(new Set(held)).toEqual(new Set(runIds));
+  });
+
+  it('reserves one slot for a call that is in a batch twice', async () => {
+    const [world, runId] = [instance(0), await startRun(instance(0))];
+    const { snapshot } = await world.events.list({ runId });
+    const call = {
+      event: {
+        eventType: 'rate_created',
+        specVersion: SPEC_VERSION_LOCKS,
+        correlationId: 'rate_1',
+        eventData: { key: `twice ${runId}`, limit: 1, periodMs: 1000, expiresAt: new Date(Date.now() + 60_000) },
+      },
+    } as Parameters<NonNullable<World['events']['createBatch']>>[1][number];
+    const { results } = await world.events.createBatch!(runId, [call, call], {
+      inBand: true,
+      expectedSeqInBand: snapshot!.seqInBand,
+    });
+    expect(results.map(({ status }) => status)).toEqual([200, 409]);
+    expect((await logOf(world, runId)).filter(({ correlationId }) => correlationId === 'rate_1')).toHaveLength(1);
   });
 
   it('gives every call its own slot of a rate limit', async () => {

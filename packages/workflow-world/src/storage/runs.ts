@@ -1,4 +1,3 @@
-import type { ResultSet } from '@libsql/client/http';
 import { WorkflowRunNotFoundError } from '@workflow/errors';
 import type { DeleteRunDataResult, ResolveData, Storage, WorkflowRun } from '@workflow/world';
 import {
@@ -7,7 +6,7 @@ import {
   isTerminalWorkflowRunStatus,
   validateAttributeChanges,
 } from '@workflow/world';
-import type { Database, Statement } from '../db/client.js';
+import type { Database, ResultSet, Statement } from '../db/client.js';
 import { resolvePayloads, textOf, type StoredData } from '../db/codec.js';
 import { assertSafeEntityId } from '../ids.js';
 import { without } from '../objects.js';

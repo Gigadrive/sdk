@@ -1,14 +1,14 @@
-import type { ResultSet } from '@libsql/client/http';
 import type { Event, EventsResolveData } from '@workflow/world';
 import { eventIdToSlot, slotToEventId, stripEventDataRefs } from '@workflow/world';
-import type { Statement } from '../db/client.js';
+import type { ResultSet, Statement } from '../db/client.js';
 import { EVENT_COLUMNS, parseEvent } from './store.js';
 
 /**
  * The most payload bytes read at once. A page of events that would hold more ends early with `hasMore`.
- * The database refuses answers over 10 MB, and on the wire these bytes are a third larger.
+ * The database refuses answers over 10 MB, and on the wire these bytes are a third larger. The rest is for
+ * the run or step that an answer to a write holds as well, with an input and an output of up to 2 MB each.
  */
-const MAX_PAGE_BYTES = 5_000_000;
+const MAX_PAGE_BYTES = 3_000_000;
 
 /**
  * Splits what is read in full into groups whose payloads fit in one answer of the database. An item that

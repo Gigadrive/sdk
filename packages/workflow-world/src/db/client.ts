@@ -1,6 +1,19 @@
-import { createClient, type InValue, type LibsqlError, type ResultSet } from '@libsql/client/http';
+import { createClient, type LibsqlError } from '@libsql/client/http';
 import { ThrottleError, WorkflowWorldError } from '@workflow/errors';
 import { migrationFrom, READ_SCHEMA_VERSION, SCHEMA_VERSION } from './schema.js';
+
+// The types below are those of `@libsql/client`, as far as they are used. They are written down here because
+// they are part of this package's own declarations, and an app does not need that package.
+
+/** A value as the database returns it. */
+export type Value = null | string | number | bigint | ArrayBuffer;
+/** A value as a statement takes it. */
+export type InValue = Value | boolean | Uint8Array | Date;
+
+/** What one statement returned. */
+export interface ResultSet {
+  rows: Record<string, Value>[];
+}
 
 /** One SQL statement and its arguments. */
 export interface Statement {

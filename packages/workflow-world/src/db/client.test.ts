@@ -1,13 +1,15 @@
+import type { Client } from '@libsql/client';
 import { WorkflowRunNotFoundError } from '@workflow/errors';
 import type { World } from '@workflow/world';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import { startDatabaseServer, type DatabaseServer } from '../test-support/database-server.js';
 import { count, logOf, recordingQueue, slotsOf, startRun } from '../test-support/world.js';
 import { createWorld } from '../world.js';
+import type { DatabaseClient } from './client.js';
 import { COMPATIBLE_VERSION, SCHEMA_VERSION } from './schema.js';
 
 const servers: DatabaseServer[] = [];
@@ -24,6 +26,10 @@ afterEach(async () => {
 });
 
 describe('the workflow database', () => {
+  it('can be a client of the app', () => {
+    expectTypeOf<Client>().toExtend<DatabaseClient>();
+  });
+
   it('is set up once by many instances that start at the same time on an empty one', async () => {
     const server = await startServer();
     const worlds = count(12).map(() => worldOn(server));

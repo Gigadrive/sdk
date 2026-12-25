@@ -2,7 +2,6 @@
  * `world.events`: the log of a run, and everything that is written to it.
  */
 
-import type { ResultSet } from '@libsql/client/http';
 import {
   EntityConflictError,
   InBandSupersededError,
@@ -37,7 +36,7 @@ import {
   stripEventDataRefs,
 } from '@workflow/world';
 import { monotonicFactory } from 'ulid';
-import type { Database, Statement } from '../db/client.js';
+import type { Database, ResultSet, Statement } from '../db/client.js';
 import { resolvePayloads } from '../db/codec.js';
 import { assertSafeEntityId } from '../ids.js';
 import { runEnded, signal } from '../signals.js';
@@ -193,14 +192,19 @@ const appendedAt = (tx: Transaction, runId: string, known: number): Statement =>
   args: [runId, known, tx.writeId],
 });
 
-/** Asks for what an outcome says about the run or step it changed. */
+/**
+ * Asks for what an outcome says about the run or step it changed.
+ *
+ * @param stepData - What to read of the step's payloads
+ */
 function askForEntities(
   answer: Answer,
   store: Store,
   runId: string,
   stepId: string | undefined,
   outcome: Outcome,
-  resolveData: EventsResolveData | undefined
+  resolveData: EventsResolveData | undefined,
+  stepData = entityResolveData(resolveData)
 ): (rows: Rows) => Partial<EventResult> {
   const { run, hook, wait } = outcome;
   const entityData = entityResolveData(resolveData);
@@ -214,9 +218,9 @@ function askForEntities(
   }
   const stepOf =
     outcome.changedStep &&
-    answer.ask([stepEvents(runId, stepId!)], ([events]) => {
+    answer.ask([stepEvents(runId, stepId!, stepData)], ([events]) => {
       const step = foldStep(events.rows.map(parseEvent));
-      return step && filterStep(step, entityData);
+      return step && filterStep(step, stepData);
     });
   return (rows) => {
     const step = stepOf ? stepOf(rows) : undefined;
@@ -516,7 +520,9 @@ export function createEvents({ db, runs }: EventsOptions): Storage['events'] {
               const outcome = applyEvent(store, runId, data, { inBand, occurredAt, consumedThrough });
               admitted += 1;
               if (isTerminalRunEventType(eventType)) runHasEnded = true;
-              const entitiesOf = askForEntities(answer, store, runId, correlationId, outcome, resolveData);
+              // Without the steps' payloads: together they may be more than an answer holds, and the caller has
+              // those it sent.
+              const entitiesOf = askForEntities(answer, store, runId, correlationId, outcome, resolveData, 'none');
               return (rows) => {
                 const { run, step, wait } = entitiesOf(rows);
                 return {

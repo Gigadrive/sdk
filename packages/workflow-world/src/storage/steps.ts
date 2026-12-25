@@ -1,19 +1,37 @@
-import type { ResultSet } from '@libsql/client/http';
 import { WorkflowWorldError } from '@workflow/errors';
 import type { Event, ResolveData, Step, Storage } from '@workflow/world';
 import { isTerminalStepStatus, slotToEventId } from '@workflow/world';
-import type { Database, Statement } from '../db/client.js';
+import type { Database, ResultSet, Statement } from '../db/client.js';
 import { textOf } from '../db/codec.js';
 import { assertSafeEntityId } from '../ids.js';
 import { eventCursor, groupBySize, pageLimit, parseEventCursor } from './pages.js';
 import { EVENT_COLUMNS, parseEvent } from './store.js';
 
-/** The events of one step, for {@link foldStep}. */
-export const stepEvents = (runId: string, stepId: string): Statement => ({
-  sql: `SELECT ${EVENT_COLUMNS}, data FROM wf_events
-    WHERE run_id = ? AND correlation_id = ? AND event_type GLOB 'step_*' ORDER BY seq`,
-  args: [runId, stepId],
-});
+/**
+ * The events of one step, for {@link foldStep}. Of their payloads only those that end up on the step: the
+ * input of the first event, the error of the last retry and the outcome. A step that was tried often has
+ * more of them than one answer of the database holds.
+ */
+export function stepEvents(runId: string, stepId: string, resolveData: ResolveData | undefined): Statement {
+  const isWanted = resolveData === 'none' ? `event_type IN ('step_failed', 'step_retrying') AND` : '';
+  return {
+    sql: `WITH step AS (
+        SELECT seq, event_type FROM wf_events WHERE run_id = ? AND correlation_id = ? AND event_type GLOB 'step_*'
+      ), first AS (
+        SELECT min(seq) AS seq FROM step WHERE event_type IN ('step_created', 'step_started')
+      ), last AS (
+        SELECT min(seq) AS seq FROM step
+        WHERE event_type IN ('step_completed', 'step_failed') AND seq > (SELECT seq FROM first)
+      ), retry AS (
+        SELECT max(seq) AS seq FROM step
+        WHERE event_type = 'step_retrying' AND seq < coalesce((SELECT seq FROM last), 9e18)
+      )
+      SELECT ${EVENT_COLUMNS}, CASE WHEN ${isWanted}
+          seq IN ((SELECT seq FROM first), (SELECT seq FROM retry), (SELECT seq FROM last)) THEN data END AS data
+      FROM wf_events WHERE run_id = ? AND seq IN (SELECT seq FROM step) ORDER BY seq`,
+    args: [runId, stepId, runId],
+  };
+}
 
 /**
  * A step as its events leave it. The log is the only place a step's payloads are in, and from spec
@@ -82,7 +100,7 @@ export function createSteps(db: Database): Storage['steps'] {
     get: (async (runId, stepId, params) => {
       assertSafeEntityId('runId', runId);
       assertSafeEntityId('stepId', stepId);
-      const [events] = await db.read([stepEvents(runId, stepId)]);
+      const [events] = await db.read([stepEvents(runId, stepId, params?.resolveData)]);
       const step = foldStep(parseEvents(events));
       if (!step) throw new WorkflowWorldError(`Step ${stepId} in run ${runId} not found`, { status: 404 });
       return filterStep(step, params?.resolveData);
@@ -95,9 +113,11 @@ export function createSteps(db: Database): Storage['steps'] {
       const limit = pageLimit(pagination?.limit, 20);
       const ascending = pagination?.sortOrder === 'asc';
       const after = parseEventCursor(pagination?.cursor);
+      // More than is read of a step that was tried again, which only makes for smaller groups.
+      const bytes = `length(${resolveData === 'none' ? `CASE WHEN event_type IN ('step_failed', 'step_retrying') THEN data END` : 'data'})`;
       const [created] = await db.read([
         {
-          sql: `SELECT correlation_id, min(seq) AS first, sum(length(data)) AS bytes FROM wf_events
+          sql: `SELECT correlation_id, min(seq) AS first, sum(${bytes}) AS bytes FROM wf_events
             WHERE run_id = ? AND correlation_id IS NOT NULL AND event_type GLOB 'step_*'
             GROUP BY correlation_id
             ${after === undefined ? '' : `HAVING first ${ascending ? '>' : '<'} ?`}
@@ -109,7 +129,7 @@ export function createSteps(db: Database): Storage['steps'] {
       const last = page.at(-1);
       const data: Step[] = [];
       for (const group of groupBySize(page, ({ bytes }) => Number(bytes ?? 0))) {
-        const results = await db.read(group.map((row) => stepEvents(runId, textOf(row.correlation_id))));
+        const results = await db.read(group.map((row) => stepEvents(runId, textOf(row.correlation_id), resolveData)));
         for (const result of results) {
           const step = foldStep(parseEvents(result));
           if (step) data.push(filterStep(step, resolveData));

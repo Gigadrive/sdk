@@ -6,9 +6,8 @@
  * at once.
  */
 
-import type { ResultSet } from '@libsql/client/http';
 import type { Streamer } from '@workflow/world';
-import type { Database, Statement } from './db/client.js';
+import type { Database, ResultSet, Statement } from './db/client.js';
 import { databaseError, failureKind, payloadTooLarge, RetryWindow } from './db/client.js';
 import { textOf } from './db/codec.js';
 import { assertSafeEntityId, randomId } from './ids.js';

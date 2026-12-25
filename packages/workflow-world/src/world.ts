@@ -48,9 +48,28 @@ function deadlineOf(request: Request): number | undefined {
   return limits.length === 0 ? undefined : Math.min(...limits);
 }
 
+/** Everything a queue may have. Listed, because a spread leaves out the methods of a class. */
+const QUEUE_MEMBERS: Record<keyof Queue, true> = {
+  getDeploymentId: true,
+  queueAuthMode: true,
+  invoke: true,
+  isDeploymentUnavailableError: true,
+  queue: true,
+  queueBatch: true,
+  createQueueHandler: true,
+  registerHandler: true,
+  registerRoute: true,
+};
+
+/** The queue as a part of the World, which records the deadline of each delivery. */
 function withDeadline(queue: Queue): Queue {
+  const members = (Object.keys(QUEUE_MEMBERS) as (keyof Queue)[]).flatMap((name) => {
+    const member: unknown = Reflect.get(queue, name);
+    if (member === undefined) return [];
+    return [[name, typeof member === 'function' ? (member.bind(queue) as unknown) : member]];
+  });
   return {
-    ...queue,
+    ...(Object.fromEntries(members) as Queue),
     createQueueHandler(prefix, handler) {
       const serve = queue.createQueueHandler(prefix, handler);
       return (request) => deliveries().run({ deadline: deadlineOf(request) }, () => serve(request));

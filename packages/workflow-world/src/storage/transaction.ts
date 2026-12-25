@@ -19,8 +19,15 @@
  * used came from one snapshot of the database.
  */
 
-import type { InValue, ResultSet } from '@libsql/client/http';
-import { databaseError, failureKind, RetryWindow, type Database, type Statement } from '../db/client.js';
+import {
+  databaseError,
+  failureKind,
+  RetryWindow,
+  type Database,
+  type InValue,
+  type ResultSet,
+  type Statement,
+} from '../db/client.js';
 import { textOf } from '../db/codec.js';
 import { randomId } from '../ids.js';
 
@@ -73,7 +80,7 @@ export class RecordedRefusal extends Error {
   }
 }
 
-const EMPTY = { rows: [], columns: [], columnTypes: [], rowsAffected: 0 } as unknown as ResultSet;
+const EMPTY: ResultSet = { rows: [] };
 
 /** A `Read` of the row with `key` in `table`, guarded by the row's `rev`. */
 export function rowRead<T>(
@@ -138,6 +145,11 @@ export class Transaction {
   /** Whether `read` was read from the database for this transaction, as opposed to known or assumed. */
   isFresh(read: Read<unknown>): boolean {
     return (this.#entries.get(read.id)?.request ?? 0) > 0;
+  }
+
+  /** Lets later reads see what `read` will read after the commit, where another write brings that about. */
+  foresee<T>(read: Read<T>, value: T): void {
+    this.#values.set(read.id, value);
   }
 
   /** Writes over what `read` reads. A later write to the same row replaces this one. */
@@ -293,7 +305,8 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
   for (let attempt = 1; ; attempt += 1) {
     const tx = new Transaction(entries, `${operation}.${attempt}`);
     let decision: Decision<T>;
-    let refusal: { error: unknown } | undefined;
+    // A refusal writes nothing, unless it says so.
+    let commits = true;
     try {
       decision = options.decide(tx);
     } catch (error) {
@@ -303,24 +316,23 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
         attempt -= 1;
         continue;
       }
-      refusal = { error: error instanceof RecordedRefusal ? error.refusal : error };
+      commits = error instanceof RecordedRefusal;
+      const refusal = error instanceof RecordedRefusal ? error.refusal : error;
       decision = {
         result: () => {
-          throw refusal!.error;
+          throw refusal;
         },
       };
-      if (!(error instanceof RecordedRefusal) || !tx.hasWrites) {
-        if (tx.isOneSnapshot) throw refusal.error;
-        await loadAgain();
-        continue;
-      }
     }
 
-    if (!tx.hasWrites) {
+    if (!commits || !tx.hasWrites) {
       if (!tx.isOneSnapshot) {
         await loadAgain();
         continue;
       }
+      // The rows may show this operation's own write: one that was given up on, and landed after all.
+      const committed = await recover();
+      if (committed) return committed.value;
       return decision.result(decision.answer?.length ? await db.read(decision.answer) : []);
     }
 

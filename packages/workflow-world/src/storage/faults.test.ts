@@ -1,3 +1,4 @@
+import { createClient } from '@libsql/client/http';
 import type { World } from '@workflow/world';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Fault } from '../test-support/database-server.js';
@@ -5,12 +6,14 @@ import {
   count,
   logOf,
   newRunId,
+  recordingQueue,
   send,
   slotsOf,
   startDatabase,
   startRun,
   type TestDatabase,
 } from '../test-support/world.js';
+import { createWorld } from '../world.js';
 
 let database: TestDatabase;
 let world: World;
@@ -152,6 +155,39 @@ describe.skipIf(process.env.WORKFLOW_WORLD_TEST_DATABASE_URL)('under faults of e
       const own = written.filter((id) => id.startsWith(`step_${String(writer)}_`));
       expect(own).toEqual(count(10).map((index) => `step_${String(writer)}_${String(index)}`));
     }
+  });
+
+  it('knows its own write that lands only after it was looked for', async () => {
+    const client = createClient({ url: database.url });
+    let late: (() => Promise<unknown>) | undefined;
+    let looks = 0;
+    const slow = createWorld({
+      queue: recordingQueue(),
+      database: {
+        client: {
+          close: () => client.close(),
+          async batch(statements, mode) {
+            // The first write is on its way for longer than anybody waits for its answer.
+            if (mode === 'write' && !late) {
+              late = () => client.batch(statements, mode);
+              throw new TypeError('fetch failed');
+            }
+            // It lands between the search for it and the rows the next attempt is decided from.
+            if (late && ++looks === 2) await late();
+            return client.batch(statements, mode);
+          },
+        },
+      },
+    });
+    const runId = newRunId();
+    const { run } = await send(slow, runId, {
+      eventType: 'run_created',
+      eventData: { deploymentId: 'test', workflowName: 'workflow', input: new Uint8Array([1]) },
+    });
+    expect(run).toMatchObject({ runId, status: 'pending' });
+    expect(looks).toBeGreaterThan(2);
+    expect(slotsOf(await logOf(world, runId))).toEqual([1]);
+    client.close();
   });
 
   it('reports a failure that will not pass at once, as one the queue tries again later', async () => {

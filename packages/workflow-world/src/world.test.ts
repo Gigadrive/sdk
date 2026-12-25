@@ -1,3 +1,4 @@
+import type { MessageId, Queue } from '@workflow/world';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import createWorldByDefault, { createWorld } from './index.js';
 import { recordingQueue } from './test-support/world.js';
@@ -17,6 +18,25 @@ describe('createWorld', () => {
     expect(createWorld()).toMatchObject({ queue: expect.any(Function) as unknown, streamFlushIntervalMs: 25 });
     expect(fetch).not.toHaveBeenCalled();
     fetch.mockRestore();
+  });
+
+  it('takes a queue whose methods are those of a class', async () => {
+    class AppQueue implements Queue {
+      readonly #sent: string[] = [];
+      getDeploymentId = () => Promise.resolve('app');
+      queue(queueName: string) {
+        this.#sent.push(queueName);
+        return Promise.resolve({ messageId: `msg_${String(this.#sent.length)}` as MessageId });
+      }
+      createQueueHandler() {
+        return () => Promise.resolve(Response.json({ sent: this.#sent }));
+      }
+    }
+    const world = createWorld({ queue: new AppQueue() });
+    await world.queue('__wkf_workflow_a', { runId: 'wrun_1' });
+    expect(await world.getDeploymentId()).toBe('app');
+    expect(world.queueBatch).toBeUndefined();
+    expect(await answer(world)).toEqual({ sent: ['__wkf_workflow_a'] });
   });
 
   it('creates runs of the newest spec version, unless the app opts out', () => {

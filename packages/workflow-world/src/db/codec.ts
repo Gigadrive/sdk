@@ -65,7 +65,9 @@ class Encoder {
     if (value === null || typeof value !== 'object') return value as Json;
     if (types.isUint8Array(value)) {
       const offset = this.#lengths.get(part) ?? 0;
-      this.#chunks.set(part, [...(this.#chunks.get(part) ?? []), value]);
+      const chunks = this.#chunks.get(part);
+      if (chunks) chunks.push(value);
+      else this.#chunks.set(part, [value]);
       this.#lengths.set(part, offset + value.byteLength);
       return { [BYTES]: [part, offset, value.byteLength] };
     }

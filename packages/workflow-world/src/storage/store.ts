@@ -7,7 +7,6 @@
  * `create.ts`, `hooks.ts` and `limits.ts` are written in.
  */
 
-import type { InValue, ResultSet } from '@libsql/client/http';
 import type {
   Event,
   Hook,
@@ -25,7 +24,7 @@ import {
   readRunRetention,
   slotToEventId,
 } from '@workflow/world';
-import { payloadTooLarge, type Statement } from '../db/client.js';
+import { payloadTooLarge, type InValue, type ResultSet, type Statement } from '../db/client.js';
 import { decode, encode, textOf, type Encoded, type StoredData } from '../db/codec.js';
 import { without } from '../objects.js';
 import { rowRead, type Loaded, type Read, type Transaction } from './transaction.js';
@@ -501,6 +500,11 @@ export class Store {
           }
     );
     this.#putRun({ ...pending, appended: place + 1, appendedBytes: pending.appendedBytes + bytes });
+    if (correlationId !== undefined) {
+      // Only where it was asked for. Its position is not known yet, but it is after all the others.
+      const read = correlationRead(runId, correlationId);
+      if (this.tx.loaded(read)) this.tx.foresee(read, [...this.tx.get(read), { seq: Infinity, eventType }]);
+    }
     return {
       place,
       at: (seq) =>
