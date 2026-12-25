@@ -336,6 +336,12 @@ export class InvalidMicroVmOptionsError extends Schema.TaggedError<InvalidMicroV
   { message: Schema.String }
 ) {}
 
+/** A `workflows` flag holds something that is not JSON or not a duration. */
+export class InvalidWorkflowOptionsError extends Schema.TaggedError<InvalidWorkflowOptionsError>()(
+  'InvalidWorkflowOptionsError',
+  { message: Schema.String }
+) {}
+
 /** `microvms cp` needs exactly one side in the form `vm:<id>:<path>`. */
 export class InvalidCopyTargetError extends Schema.TaggedError<InvalidCopyTargetError>()('InvalidCopyTargetError', {
   message: Schema.String,

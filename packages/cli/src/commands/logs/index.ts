@@ -2,7 +2,7 @@ import type { ApplicationLogEntry, ListApplicationLogsQuery } from '@gigadrive/s
 import { Console, Effect, Option } from 'effect';
 import { Command, Flag } from 'effect/cli';
 import { InvalidLogsOptionsError } from '../../errors';
-import { printable } from '../../lib/terminal';
+import { printable, printableJson } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 import { resolveEnvironment } from '../env';
@@ -100,7 +100,7 @@ export const showLogs = (input: {
       query.environmentId = (yield* resolveEnvironment(input.applicationId, input.environment.value)).id;
     }
     const page = yield* apiClient.request((client) => client.applications.logs.list(input.applicationId, query));
-    if (input.json) return yield* Console.log(JSON.stringify(page, null, 2));
+    if (input.json) return yield* Console.log(printableJson(page));
     if (page.items.length === 0) return yield* Console.log('No log entries match.');
     for (const entry of [...page.items].reverse()) yield* Console.log(printable(formatLogEntry(entry)));
     if (page.nextCursor !== null) {

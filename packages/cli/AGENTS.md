@@ -46,6 +46,7 @@ packages/cli/
       domains/index.ts          # `gigadrive domains list|add|update|claim|inspect|check|rm|owners`
       logs/index.ts             # `gigadrive logs` (requests + runtime stdout/stderr)
       queues/index.ts           # `gigadrive queues list|messages|dead-letters|redrive`
+      workflows/index.ts        # `gigadrive workflows list|runs|get|start|cancel|retry|event`
       ai/index.ts               # `gigadrive ai usage|budgets|policies|models|chat`
       microvms/index.ts         # `gigadrive microvms|vm create|ls|get|exec|shell|cp|stop|rm|extend|pause|resume|snapshot|snapshots|fork|images`
       build/index.ts            # `gigadrive build`

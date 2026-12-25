@@ -83,13 +83,15 @@ const OpenIdDiscoveryDocument = Schema.Struct({
   token_endpoint: Schema.optional(Schema.String),
   userinfo_endpoint: Schema.optional(Schema.String),
   device_authorization_endpoint: Schema.optional(Schema.String),
+  scopes_supported: Schema.optional(Schema.Array(Schema.String)),
 });
 
 /**
  * Scopes requested at login: identity, organization discovery, API-key
- * management, and every Network API scope except the five AI Gateway
- * governance scopes, which the IdP grants only to OAuth clients bound to a
- * Network application (requesting one would reject the whole login).
+ * management, and every Network API scope, with two exceptions. The IdP grants
+ * the five AI Gateway governance scopes only to OAuth clients bound to a
+ * Network application (requesting one would reject the whole login), and
+ * `network:workflows:execute` is of use to deployed Functions only.
  *
  * The CLI token is the user's own credential for the Network API, and the API
  * caps every API key minted with it at the token's scopes. A narrower list
@@ -146,6 +148,8 @@ export const CLI_SCOPES = [
   'network:queues:delete',
   'network:queues:send',
   'network:queues:consume',
+  'network:workflows:read',
+  'network:workflows:write',
   'network:databases:read',
   'network:databases:write',
   'network:databases:delete',
@@ -158,7 +162,12 @@ export const CLI_SCOPES = [
   'network:microvm_images:delete',
 ] as const;
 
-const DEFAULT_SCOPE = CLI_SCOPES.join(' ');
+/**
+ * The scopes to request from an IdP. It rejects a login that asks for a single
+ * scope it does not know, so a CLI newer than the IdP leaves those out.
+ */
+const requestedScope = (supported: readonly string[] | undefined) =>
+  CLI_SCOPES.filter((scope) => supported === undefined || supported.includes(scope)).join(' ');
 
 // ---------------------------------------------------------------------------
 // OAuthConfigService
@@ -236,7 +245,7 @@ export class OAuthConfigService extends Context.Service<OAuthConfigService>()('O
           authorizeUrl: decoded.authorization_endpoint,
           tokenUrl: decoded.token_endpoint,
           deviceAuthorizeUrl: decoded.device_authorization_endpoint,
-          scope: DEFAULT_SCOPE,
+          scope: requestedScope(decoded.scopes_supported),
           userinfoUrl: decoded.userinfo_endpoint,
         };
         return config;
