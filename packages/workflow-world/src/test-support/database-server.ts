@@ -137,6 +137,7 @@ export async function startDatabaseServer(file = ':memory:'): Promise<DatabaseSe
   const runBatch = (steps: { stmt: HranaStatement; condition?: Condition | null }[], stored: Map<number, string>) => {
     const results: (ReturnType<typeof execute> | null)[] = [];
     const errors: (HranaError | null)[] = [];
+    let bytes = 0;
     const holds = (condition: Condition): boolean => {
       switch (condition.type) {
         case 'ok':
@@ -158,7 +159,11 @@ export async function startDatabaseServer(file = ':memory:'): Promise<DatabaseSe
       let failure: HranaError | null = null;
       if (!condition || holds(condition)) {
         try {
-          result = execute(stmt, stored);
+          const rows = execute(stmt, stored);
+          // Like on the platform, the statement whose rows do not fit any more fails, and so the transaction.
+          bytes += Buffer.byteLength(JSON.stringify(rows));
+          if (bytes > MAX_RESPONSE_BYTES) throw new SqlError('The response is too large', 'RESPONSE_TOO_LARGE');
+          result = rows;
         } catch (error) {
           failure = { message: (error as SqlError).message, code: (error as SqlError).code };
         }

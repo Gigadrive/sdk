@@ -1,4 +1,4 @@
-import type { World } from '@workflow/world';
+import type { CreateEventParams, World } from '@workflow/world';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { count, logOf, send, slotsOf, startDatabase, startRun, type TestDatabase } from '../test-support/world.js';
@@ -139,6 +139,86 @@ describe('large values', () => {
     expect(data.map(({ metadata }) => (metadata as Uint8Array).length)).toEqual(count(6).map(() => 1_800_000));
     const light = await world.hooks.list({ runId, resolveData: 'none' });
     expect(light.data.map(({ metadata }) => metadata)).toEqual(count(6).map(() => undefined));
+  });
+
+  it('finishes a step whose values and log are more than one answer of the database holds', async () => {
+    const runId = await startRun(world, { specVersion: 8 });
+    const step = (eventType: string, eventData?: object, params?: CreateEventParams) =>
+      send(
+        world,
+        runId,
+        { eventType, specVersion: 8, correlationId: 'step_1', eventData: { stepName: 's', ...eventData } },
+        params
+      );
+    const [input, error, result] = count(3).map(() => bytes(1_900_000));
+    await step('step_created', { input });
+    await step('step_started');
+    await step('step_retrying', { error, retryAfter: new Date() });
+    await step('step_started');
+    const answer = await step('step_completed', { result }, { sinceCursor: '' });
+    expect(answer.step).toMatchObject({ status: 'completed', attempt: 2 });
+    const { step: done } = answer;
+    expect([done!.input, done!.error, done!.output].map((value) => (value as Uint8Array).length)).toEqual(
+      count(3).map(() => 1_900_000)
+    );
+    expect(answer.event).toMatchObject({ eventType: 'step_completed' });
+    expect(answer.events![0]).toMatchObject({ eventType: 'run_created' });
+    const log = await logOf(world, runId);
+    expect(log.filter(({ eventType }) => eventType === 'step_completed')).toHaveLength(1);
+  });
+
+  it('writes a batch of failures once, and answers with all of them', async () => {
+    const runId = await startRun(world, { specVersion: 8 });
+    const ids = count(7).map((index) => `step_${String(index)}`);
+    for (const correlationId of ids) {
+      for (const eventType of ['step_created', 'step_started']) {
+        const eventData = { stepName: 's', ...(eventType === 'step_created' && { input: bytes(1) }) };
+        await send(world, runId, { eventType, specVersion: 8, correlationId, eventData });
+      }
+    }
+    const { results } = await world.events.createBatch!(
+      runId,
+      ids.map((correlationId) => ({
+        event: {
+          eventType: 'step_failed',
+          specVersion: 8,
+          correlationId,
+          eventData: { stepName: 's', error: bytes(1_500_000) },
+        },
+      })) as Parameters<NonNullable<World['events']['createBatch']>>[1]
+    );
+    expect(results.map(({ step }) => [step?.stepId, step?.status, (step?.error as Uint8Array).length])).toEqual(
+      ids.map((id) => [id, 'failed', 1_500_000])
+    );
+    expect((await logOf(world, runId)).filter(({ eventType }) => eventType === 'step_failed')).toHaveLength(7);
+  });
+
+  it('lists and resumes hooks with large metadata that is not binary', async () => {
+    const runId = await startRun(world);
+    const ids = count(6).map((index) => `hook_${String(index)}_${runId}`);
+    const metadata = { text: '"'.repeat(900_000) };
+    for (const id of ids) {
+      await send(world, runId, { eventType: 'hook_created', correlationId: id, eventData: { token: id, metadata } });
+    }
+    const { data } = await world.hooks.list({ runId });
+    expect(data.map(({ hookId }) => hookId)).toEqual(ids);
+    expect(data.every((hook) => (hook.metadata as typeof metadata).text === metadata.text)).toBe(true);
+    const light = await world.hooks.list({ runId, resolveData: 'none' });
+    expect(light.data.map(({ hookId, metadata }) => [hookId, metadata])).toEqual(ids.map((id) => [id, undefined]));
+
+    const { results } = await world.events.createBatch!(
+      runId,
+      ids.map((id) => ({
+        event: {
+          eventType: 'hook_received',
+          specVersion: 11,
+          correlationId: id,
+          eventData: { token: id, payload: bytes(1) },
+        },
+      })) as Parameters<NonNullable<World['events']['createBatch']>>[1]
+    );
+    expect(results.map(({ status }) => status)).toEqual(ids.map(() => 200));
+    expect(((await world.hooks.get(ids[0]!)).metadata as typeof metadata).text).toBe(metadata.text);
   });
 
   it('ends a run with large values, and answers with the log it was written to', async () => {

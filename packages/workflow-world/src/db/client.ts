@@ -84,6 +84,12 @@ const statusOf = (error: LibsqlError): number | undefined => {
   return typeof status === 'number' ? status : undefined;
 };
 
+/**
+ * Whether the rows a request asked for are more than one answer holds. A write is then rolled back, or its
+ * answer is lost.
+ */
+export const isOversized = (error: unknown): boolean => isLibsqlError(error) && error.code === 'RESPONSE_TOO_LARGE';
+
 /** Sorts a failed database request into a {@link FailureKind}. */
 export function failureKind(error: unknown): FailureKind {
   // From opening the database: it is not configured, or everything that helps was tried already.
@@ -231,6 +237,21 @@ export class Database {
         if (failureKind(error) === 'permanent') throw databaseError(error);
         await retries.next(error);
       }
+    }
+  }
+
+  /**
+   * Like {@link read}, but when one answer cannot hold all the rows, the statements run in several requests
+   * and may see different states.
+   */
+  async readInParts(statements: Statement[]): Promise<ResultSet[]> {
+    try {
+      return await this.read(statements);
+    } catch (error) {
+      if (statements.length < 2 || !isOversized((error as Error).cause)) throw error;
+      const half = Math.ceil(statements.length / 2);
+      const first = await this.readInParts(statements.slice(0, half));
+      return [...first, ...(await this.readInParts(statements.slice(half)))];
     }
   }
 

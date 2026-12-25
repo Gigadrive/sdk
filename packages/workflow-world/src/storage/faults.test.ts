@@ -201,3 +201,42 @@ describe.skipIf(process.env.WORKFLOW_WORLD_TEST_DATABASE_URL)('under faults of e
     expect(Date.now() - started).toBeLessThan(1000);
   });
 });
+
+describe('hooks.list', () => {
+  const createHooks = async (metadata: Uint8Array) => {
+    const runId = await startRun(world);
+    const ids = count(3).map((index) => `hook_${String(index)}_${runId}`);
+    for (const id of ids) {
+      await send(world, runId, { eventType: 'hook_created', correlationId: id, eventData: { token: id, metadata } });
+    }
+    return { runId, ids };
+  };
+
+  it('tells empty metadata from none', async () => {
+    const { runId, ids } = await createHooks(new Uint8Array(0));
+    const { data } = await world.hooks.list({ runId });
+    expect(data.map(({ metadata }) => metadata)).toEqual(ids.map(() => new Uint8Array(0)));
+    expect((await world.hooks.get(ids[0]!)).metadata).toEqual(new Uint8Array(0));
+  });
+
+  // Changes the database between two requests of one call.
+  it.skipIf(process.env.WORKFLOW_WORLD_TEST_DATABASE_URL)(
+    'leaves out a hook that goes away while it reads, and goes on behind it',
+    async () => {
+      const { runId, ids } = await createHooks(new Uint8Array([1]));
+      const { server } = database;
+      let requests = 0;
+      server!.fault = () => {
+        requests += 1;
+        if (requests === 2) server!.query('DELETE FROM wf_hooks WHERE hook_id = ?', ids[1]!);
+        return undefined;
+      };
+      const first = await world.hooks.list({ runId, pagination: { limit: 2 } });
+      server!.fault = undefined;
+      expect(first.data.map(({ hookId, metadata }) => [hookId, metadata])).toEqual([[ids[0], new Uint8Array([1])]]);
+      expect(first.hasMore).toBe(true);
+      const second = await world.hooks.list({ runId, pagination: { limit: 2, cursor: first.cursor! } });
+      expect(second.data.map(({ hookId }) => hookId)).toEqual([ids[2]]);
+    }
+  );
+});

@@ -22,6 +22,7 @@
 import {
   databaseError,
   failureKind,
+  isOversized,
   RetryWindow,
   type Database,
   type InValue,
@@ -227,7 +228,10 @@ export class Transaction {
 
 /** What a decision came to, besides the writes it made on its transaction. */
 export interface Decision<T> {
-  /** Statements whose rows the result needs. They run after the writes, in the same transaction. */
+  /**
+   * Statements whose rows the result needs. They run after the writes, in the same transaction unless one
+   * answer of the database cannot hold their rows.
+   */
   answer?: Statement[];
   /** Builds the result once the writes are committed. `rows` are the results of `answer`. */
   result(rows: ResultSet[]): T;
@@ -255,6 +259,9 @@ export interface TransactOptions<T> {
  *
  * A write whose answer was lost may have been committed. Before such an operation is sent again it
  * looks for its own write, and the next attempt's guard refuses if the lost one lands after all.
+ *
+ * A write is rolled back when the database cannot send what it answers, and would be each time. It is then
+ * sent without its answer, which is read once the write is committed.
  */
 export async function transact<T>(db: Database, options: TransactOptions<T>): Promise<T> {
   const operation = randomId();
@@ -265,6 +272,7 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
   const unanswered = new Map<string, Decision<T>>();
   let absent: Statement | undefined;
   let findCommitted: Statement | undefined;
+  let answersApart = false;
   let requests = 0;
 
   const load = async (reads: Read<unknown>[]) => {
@@ -293,13 +301,16 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
   for (const read of options.prefetch ?? []) asked.set(read.id, read);
   await load(prefetch);
 
+  const readResult = async (decision: Decision<T>): Promise<T> =>
+    decision.result(decision.answer?.length ? await db.readInParts(decision.answer) : []);
+
   /** The result of an earlier attempt that was committed after all, if there is one. */
   const recover = async (): Promise<{ value: T } | undefined> => {
     if (!findCommitted) return undefined;
     const [found] = await db.read([findCommitted]);
     const decision = unanswered.get(textOf(found?.rows[0]?.write_id ?? ''));
     if (!decision) return undefined;
-    return { value: decision.result(decision.answer?.length ? await db.read(decision.answer) : []) };
+    return { value: await readResult(decision) };
   };
 
   for (let attempt = 1; ; attempt += 1) {
@@ -333,17 +344,20 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
       // The rows may show this operation's own write: one that was given up on, and landed after all.
       const committed = await recover();
       if (committed) return committed.value;
-      return decision.result(decision.answer?.length ? await db.read(decision.answer) : []);
+      return readResult(decision);
     }
 
     const written = options.written(tx, pattern);
     const guard = tx.guard(absent ? [absent] : []);
     const writes = tx.writes;
+    const answer = answersApart ? [] : (decision.answer ?? []);
     let rows: ResultSet[];
     try {
-      rows = await db.write([...guard, ...writes, ...(decision.answer ?? [])]);
+      rows = await db.write([...guard, ...writes, ...answer]);
     } catch (error) {
-      const kind = failureKind(error);
+      const oversized = answer.length > 0 && isOversized(error);
+      if (oversized) answersApart = true;
+      const kind = oversized ? 'unknown' : failureKind(error);
       if (kind === 'permanent') throw databaseError(error);
       if (kind === 'unknown') {
         unanswered.set(tx.writeId, decision);
@@ -356,10 +370,10 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
         if (committed) return committed.value;
       }
       // A guard that refused needs no wait: the rows are read again, which takes long enough.
-      if (kind !== 'conflict' || attempt > 2) await retries.next(error);
+      if (!oversized && (kind !== 'conflict' || attempt > 2)) await retries.next(error);
       if (kind !== 'busy') await loadAgain();
       continue;
     }
-    return decision.result(rows.slice(guard.length + writes.length));
+    return answersApart ? readResult(decision) : decision.result(rows.slice(guard.length + writes.length));
   }
 }

@@ -1,7 +1,7 @@
 import { HookNotFoundError } from '@workflow/errors';
 import type { Hook, ResolveData, Storage } from '@workflow/world';
 import { TERMINAL_WORKFLOW_RUN_STATUSES } from '@workflow/world';
-import type { Database, Statement, Value } from '../db/client.js';
+import type { Database, Statement } from '../db/client.js';
 import { textOf } from '../db/codec.js';
 import { assertSafeEntityId } from '../ids.js';
 import { afterEntityCursor, entityCursor, groupBySize, pageLimit } from './pages.js';
@@ -39,18 +39,6 @@ export function createHooks(db: Database): Storage['hooks'] {
     return row && parseHook(row);
   }
 
-  /** The metadata of hooks by hook id, read in as many requests as the size of an answer allows. */
-  async function readMetadata(hooks: { hookId: string; bytes: number }[]): Promise<Map<string, Value>> {
-    const metadata = new Map<string, Value>();
-    for (const group of groupBySize(hooks, ({ bytes }) => bytes)) {
-      const results = await db.read(
-        group.map(({ hookId }) => ({ sql: 'SELECT data FROM wf_hooks WHERE hook_id = ?', args: [hookId] }))
-      );
-      group.forEach(({ hookId }, index) => metadata.set(hookId, results[index]?.rows[0]?.data ?? null));
-    }
-    return metadata;
-  }
-
   return {
     async get(hookId, params) {
       assertSafeEntityId('hookId', hookId);
@@ -76,25 +64,32 @@ export function createHooks(db: Database): Storage['hooks'] {
       const after = afterEntityCursor(pagination?.cursor, sortOrder, 'hook_id');
       if (after) conditions.push(after);
       const direction = sortOrder === 'asc' ? 'ASC' : 'DESC';
-      const [result] = await db.read([
+      const payload = resolveData === 'none' ? 'NULL' : 'data';
+      const [found] = await db.read([
         {
-          sql: `SELECT h.hook_id, h.doc, length(h.data) AS bytes FROM wf_hooks h
-            WHERE ${conditions.map(({ sql }) => sql).join(' AND ')}
+          sql: `SELECT h.hook_id, h.created_at, length(CAST(doc AS BLOB)) + coalesce(length(${payload}), 0) AS bytes
+            FROM wf_hooks h WHERE ${conditions.map(({ sql }) => sql).join(' AND ')}
             ORDER BY h.created_at ${direction}, h.hook_id ${direction} LIMIT ?`,
           args: [...conditions.flatMap(({ args }) => args), limit + 1],
         },
       ]);
-      const rows = result.rows.slice(0, limit);
-      const sizes = rows.map((row) => ({ hookId: textOf(row.hook_id), bytes: Number(row.bytes ?? 0) }));
-      const metadata = await readMetadata(resolveData === 'none' ? [] : sizes.filter(({ bytes }) => bytes > 0));
-      const data = rows.map((row, index) =>
-        present(parseHook({ doc: row.doc, data: metadata.get(sizes[index].hookId) ?? null }), resolveData)
-      );
-      const last = data.at(-1);
+      const page = found.rows.slice(0, limit);
+      const data: Hook[] = [];
+      for (const group of groupBySize(page, ({ bytes }) => Number(bytes))) {
+        const hooks = await db.read(
+          group.map((row) => ({
+            sql: `SELECT doc, ${payload} AS data FROM wf_hooks WHERE hook_id = ?`,
+            args: [textOf(row.hook_id)],
+          }))
+        );
+        // One that is gone by now is left out.
+        data.push(...hooks.flatMap(({ rows }) => rows.map((row) => present(parseHook(row), resolveData))));
+      }
+      const last = page.at(-1);
       return {
         data,
-        cursor: last ? entityCursor(last.createdAt, last.hookId) : null,
-        hasMore: result.rows.length > limit,
+        cursor: last ? entityCursor(new Date(Number(last.created_at)), textOf(last.hook_id)) : null,
+        hasMore: found.rows.length > limit,
       };
     },
   };

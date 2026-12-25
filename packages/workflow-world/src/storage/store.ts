@@ -134,8 +134,9 @@ export const waitRead = (runId: string, waitId: string): Read<Wait | null> =>
 
 export const parseHook = (row: Row): Hook => decode<Hook>(textOf(row.doc), storedData(row.data));
 
+/** A hook without its metadata, which no decision depends on. */
 export const hookRead = (hookId: string): Read<Hook | null> =>
-  rowRead('wf_hooks', { hook_id: hookId }, 'doc, data', parseHook);
+  rowRead('wf_hooks', { hook_id: hookId }, `json_remove(doc, '$.metadata') AS doc`, parseHook);
 
 export const disposalRead = (hookId: string): Read<HookDisposal | null> =>
   rowRead('wf_hook_disposals', { hook_id: hookId }, 'claimed_by_run_id, claimed_by_hook_id', (row) =>
