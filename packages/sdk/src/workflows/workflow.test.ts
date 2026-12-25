@@ -278,6 +278,33 @@ describe('a run', () => {
     await result;
   });
 
+  it('is given up on in time also when that is later than a timer can be set for', async () => {
+    vi.useFakeTimers();
+    api.getRun.mockReturnValue(new Promise(() => undefined));
+    const over = vi.fn();
+    const result = expect(job.run('run-1').result({ timeout: '30d' }).finally(over)).rejects.toThrow('after 30d');
+    await vi.advanceTimersByTimeAsync(30 * 86_400_000 - 1);
+    expect(over).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(over).toHaveBeenCalled();
+    await result;
+  });
+
+  it('cancels the request in flight when it is given up on', async () => {
+    api.getRun.mockReturnValue(new Promise(() => undefined));
+    const requestSignal = () => (api.getRun.mock.lastCall?.[1] as { signal: AbortSignal }).signal;
+
+    await expect(job.run('run-1').result({ timeout: 0.05 })).rejects.toThrow('after 0.05');
+    expect(requestSignal().aborted).toBe(true);
+
+    const controller = new AbortController();
+    const aborted = expect(job.run('run-1').result({ signal: controller.signal })).rejects.toThrow('enough');
+    expect(requestSignal().aborted).toBe(false);
+    controller.abort(new Error('enough'));
+    await aborted;
+    expect(requestSignal().aborted).toBe(true);
+  });
+
   it('is given up on when the signal aborts while the request is made', async () => {
     const controller = new AbortController();
     api.getRun.mockImplementation(() => {

@@ -75,7 +75,8 @@ describe('WorkflowsResource', () => {
     await resource.list({ environment: 'staging' });
     await resource.get('crawl');
     await resource.listRuns({ workflow: 'crawl', status: 'failed', limit: 10 });
-    await resource.getRun('run/1', { applicationId: 'other' });
+    const { signal } = new AbortController();
+    await resource.getRun('run/1', { applicationId: 'other', signal });
     expect(http.get.mock.calls.map(([path]) => path as string)).toEqual([
       '/applications/app%201/workflows',
       '/applications/app%201/workflows/crawl',
@@ -85,6 +86,7 @@ describe('WorkflowsResource', () => {
     expect(http.get.mock.calls[2]?.[1]).toEqual({
       query: { environment: undefined, workflow: 'crawl', status: 'failed', cursor: undefined, limit: 10 },
     });
+    expect(http.get.mock.calls[3]?.[1]).toEqual({ query: { environment: undefined }, signal });
   });
 
   it('controls runs', async () => {

@@ -27,6 +27,7 @@ const RESULT_POLL_MS = [250, 500, 1_000, 2_000, 5_000];
 const LATE_LOOK_MS = 250;
 const SHORTEST_LOOK_MS = 20;
 
+/** The longest time a timer can be set for, about 25 days. */
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
 const abortReason = (signal: AbortSignal | undefined): Error =>
@@ -46,25 +47,35 @@ const pause = (ms: number, signal: AbortSignal | undefined) =>
     else signal?.addEventListener('abort', abort, { once: true });
   });
 
-/** Waits for `work`, but not past `giveUpAt` or the signal's abort: a request may hang for longer. */
-const waitFor = async <T>(
-  work: Promise<T>,
+/**
+ * Makes a request, but does not wait for its answer past `giveUpAt` or the signal's abort: it may hang for longer.
+ * The request is canceled then.
+ */
+const ask = async <T>(
+  request: (signal: AbortSignal) => Promise<T>,
   giveUpAt: number,
   tooLate: () => Error,
   signal: AbortSignal | undefined
 ): Promise<T> => {
+  if (signal?.aborted) throw abortReason(signal);
+  const controller = new AbortController();
   let stop!: (error: Error) => void;
   const stopped = new Promise<never>((_resolve, reject) => {
-    stop = reject;
+    stop = (error) => {
+      reject(error);
+      controller.abort(error);
+    };
   });
   const abort = () => stop(abortReason(signal));
-  const left = giveUpAt - Date.now();
-  const timer = left > TIMER_MAX_MS ? undefined : setTimeout(() => stop(tooLate()), left);
-  // It may have been aborted while the request was made.
-  if (signal?.aborted) abort();
-  else signal?.addEventListener('abort', abort, { once: true });
+  signal?.addEventListener('abort', abort, { once: true });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watch = () => {
+    const left = giveUpAt - Date.now();
+    timer = left > TIMER_MAX_MS ? setTimeout(watch, TIMER_MAX_MS) : setTimeout(() => stop(tooLate()), left);
+  };
+  watch();
   try {
-    return await Promise.race([work, stopped]);
+    return await Promise.race([request(controller.signal), stopped]);
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener('abort', abort);
@@ -85,9 +96,13 @@ const toRun = <Output>(
     const lateLookAt = giveUpAt - Math.min(LATE_LOOK_MS, wait / 2);
     let state = 'not known to be over';
     const tooLate = () => new GigadriveError(`Run ${runId} is ${state} after ${String(timeout)}. It goes on.`);
-    if (signal?.aborted) throw abortReason(signal);
     for (let look = 0; ; look += 1) {
-      const run = await waitFor(api().getRun(runId, scope), giveUpAt, tooLate, signal);
+      const run = await ask(
+        (inFlight) => api().getRun(runId, { ...scope, signal: inFlight }),
+        giveUpAt,
+        tooLate,
+        signal
+      );
       // The declared output is the workflow's own claim about what it returned.
       if (run.status === 'completed') return run.output as Output;
       if (run.status === 'failed' || run.status === 'canceled') {

@@ -323,8 +323,11 @@ export class WorkflowsResource extends BaseResource {
   }
 
   /** Fetches a run with its steps. */
-  async getRun(runId: string, options?: WorkflowScopeOptions): Promise<WorkflowRunRecord> {
-    return this.httpClient.get(this.runPath(runId, options), { query: { environment: options?.environment } });
+  async getRun(runId: string, options?: WorkflowScopeOptions & { signal?: AbortSignal }): Promise<WorkflowRunRecord> {
+    return this.httpClient.get(this.runPath(runId, options), {
+      query: { environment: options?.environment },
+      signal: options?.signal,
+    });
   }
 
   /** Ends a run and the runs it waits for. A run that is over is returned unchanged. */
