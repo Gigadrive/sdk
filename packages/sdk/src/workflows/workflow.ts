@@ -19,6 +19,9 @@ import type {
 /** Pauses between two looks at a run that is not over, the last one repeating. */
 const RESULT_POLL_MS = [250, 500, 1_000, 2_000, 5_000];
 
+/** How long before its deadline a wait looks for the last time, so that the answer is there in time. */
+const LAST_LOOK_MS = 250;
+
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
 const abortReason = (signal: AbortSignal | undefined): Error =>
@@ -52,7 +55,9 @@ const waitFor = async <T>(
   const abort = () => stop(abortReason(signal));
   const left = giveUpAt - Date.now();
   const timer = left > TIMER_MAX_MS ? undefined : setTimeout(() => stop(tooLate()), left);
-  signal?.addEventListener('abort', abort, { once: true });
+  // It may have been aborted while the request was made.
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
   try {
     return await Promise.race([work, stopped]);
   } finally {
@@ -82,8 +87,9 @@ const toRun = <Output>(
         throw new WorkflowRunFailedError(runId, run.status, run.error);
       }
       const delay = RESULT_POLL_MS[Math.min(look, RESULT_POLL_MS.length - 1)] ?? 0;
-      if (Date.now() + delay > giveUpAt) throw tooLate(`still ${run.status}`);
-      await pause(delay, signal);
+      const left = giveUpAt - LAST_LOOK_MS - Date.now();
+      if (left <= 0) throw tooLate(`still ${run.status}`);
+      await pause(Math.min(delay, left), signal);
     }
   },
   cancel: () => api().cancelRun(runId, scope),

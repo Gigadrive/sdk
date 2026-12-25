@@ -134,6 +134,25 @@ describe('trigger', () => {
     expect(api.start).toHaveBeenCalledWith('crawl', { input: sent, concurrencyKey: `${sent.at}/1` }, scope);
   });
 
+  it('starts a run with the input it was given, whatever the schema and the key do to theirs', async () => {
+    const schema: StandardSchema<{ ids: string[] }> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: (value) => {
+          (value as { ids: string[] }).ids.push('z');
+          return { value: value as { ids: string[] } };
+        },
+      },
+    };
+    const merge = workflow(
+      { name: 'merge', input: schema, concurrency: { key: ({ ids }) => ids.sort().join() }, client },
+      () => undefined
+    );
+    await merge.trigger({ ids: ['b', 'a'] });
+    expect(api.start).toHaveBeenCalledWith('merge', { input: { ids: ['b', 'a'] }, concurrencyKey: 'a,b,z' }, scope);
+  });
+
   it('refuses input that does not match the schema before anything is sent', async () => {
     const crawl = workflow({ name: 'crawl', input: pageSchema, client }, () => undefined);
     await expect(crawl.trigger({ page: 'x' })).rejects.toThrow(
@@ -210,6 +229,26 @@ describe('a run', () => {
     expect(api.getRun).toHaveBeenCalledTimes(2);
     await expect(job.run('run-1').result({ signal: controller.signal })).rejects.toThrow('enough');
     expect(api.getRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('is looked for once more shortly before the time is up', async () => {
+    vi.useFakeTimers();
+    const endsAt = Date.now() + 5_000;
+    api.getRun.mockImplementation(async () =>
+      record(Date.now() < endsAt ? { status: 'running' } : { status: 'completed', output: 'done' })
+    );
+    const result = job.run('run-1').result({ timeout: '6s' });
+    await vi.advanceTimersByTimeAsync(6_000);
+    await expect(result).resolves.toBe('done');
+  });
+
+  it('is given up on when the signal aborts while the request is made', async () => {
+    const controller = new AbortController();
+    api.getRun.mockImplementation(() => {
+      controller.abort(new Error('enough'));
+      return new Promise(() => undefined);
+    });
+    await expect(job.run('run-1').result({ signal: controller.signal })).rejects.toThrow('enough');
   });
 
   it('can be canceled, retried and sent events', async () => {

@@ -172,10 +172,10 @@ export const toStartInput = async (
   const { name } = definition.manifest;
   // What is checked is what the run will read: the input as JSON keeps it, at the time of this call.
   const value = serialize(`The input of workflow "${name}"`, input);
-  const validated = await validateInput(name, definition.schema, value);
   const start: WorkflowStartInput = {};
-  // The run gets it from before a transform of the schema, which it applies itself.
-  if (value !== undefined) start.input = value;
+  // The run applies the schema itself, so it gets a copy from before the schema and the key had it in hand.
+  if (value !== undefined) start.input = structuredClone(value);
+  const validated = await validateInput(name, definition.schema, value);
   const key = options.concurrencyKey ?? definition.concurrencyKey(validated);
   if (key) start.concurrencyKey = key;
   if (options.idempotencyKey !== undefined) start.idempotencyKey = options.idempotencyKey;

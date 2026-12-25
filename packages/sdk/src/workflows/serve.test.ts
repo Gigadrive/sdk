@@ -261,6 +261,29 @@ describe('serve', () => {
     );
   });
 
+  it('gives the handler of a scheduled run the input as it is, also when the key changes its own', async () => {
+    const seen: unknown[] = [];
+    const merge = workflow<{ ids: string[] }>(
+      { name: 'merge', concurrency: { key: ({ ids }) => ids.sort().join() } },
+      ({ input }) => void seen.push(input)
+    );
+    const { POST } = serve([merge], { client: { workflows: api }, allowUnsigned: true });
+    const begun = turnResult();
+    api.beginTurn.mockResolvedValue({
+      ...begun,
+      run: { ...begun.run, workflow: 'merge', trigger: 'schedule', schedule: 'nightly', input: { ids: ['b', 'a'] } },
+    });
+    const response = await POST(
+      new Request('https://app.example.com/api/workflows', {
+        method: 'POST',
+        body: JSON.stringify(turn),
+        headers: { 'x-gigadrive-queue-name': 'workflow.merge', 'x-gigadrive-queue-message-id': 'message-1' },
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(seen).toEqual([{ ids: ['b', 'a'] }]);
+  });
+
   it('gives a workflow it does not serve up for good', async () => {
     const response = await deliver(turn, { queue: 'workflow.unknown' });
     expect(response.headers.get('x-gigadrive-queue-action')).toBe('dead-letter');

@@ -166,9 +166,12 @@ class Turn {
     const { run } = turn;
     const { name } = definition.manifest;
     const handle = async () => {
+      // A schedule starts its run also when its key throws, so that the run fails here, where it can be seen.
+      // The key gets an input of its own, which it may change without the handler seeing it.
+      if (run.trigger === 'schedule' && definition.manifest.concurrencyPerKey !== undefined) {
+        definition.concurrencyKey(await validateInput(name, definition.schema, structuredClone(run.input)));
+      }
       const input = await validateInput(name, definition.schema, run.input);
-      // A schedule starts its run also when this throws, so that the run fails here, where it can be seen.
-      if (run.trigger === 'schedule') definition.concurrencyKey(input);
       return definition.handler({
         input,
         step: this.steps(),
