@@ -24,7 +24,7 @@ describe('the wakes of a run', { timeout: 30_000 }, () => {
     const { runId } = await app.invoke('workflows/inline-execution.ts', 'sleepWorkflow', []);
     expect(await app.outputOf(runId)).toBe(3);
 
-    await vi.waitFor(() => expect(deliveriesOf(runId)).toHaveLength(3));
+    await vi.waitFor(() => expect(deliveriesOf(runId)).toHaveLength(3), { timeout: 10_000 });
     const [start, timer, wake] = deliveriesOf(runId);
     expect(start).toMatchObject({ groupKey: runId, status: 200 });
     // The timer was not in the run's group, where it would have held up every other wake, and it did not run

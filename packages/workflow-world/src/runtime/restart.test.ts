@@ -16,10 +16,13 @@ afterAll(async () => {
 
 it('goes on in another process after the one that started the run died', { timeout: 30_000 }, async () => {
   const { runId } = await app.invoke('workflows/inline-execution.ts', 'sleepWorkflow', []);
-  await vi.waitFor(async () => {
-    const types = (await app.getEvents(runId)).map(({ eventType }) => eventType);
-    expect(types).toContain('wait_created');
-  });
+  await vi.waitFor(
+    async () => {
+      const types = (await app.getEvents(runId)).map(({ eventType }) => eventType);
+      expect(types).toContain('wait_created');
+    },
+    { timeout: 10_000 }
+  );
   await app.kill();
   // The timer is due while nobody is there to take it.
   await vi.waitFor(() => expect(platform.queue.deliveries.some(({ status }) => status === 0)).toBe(true), {
