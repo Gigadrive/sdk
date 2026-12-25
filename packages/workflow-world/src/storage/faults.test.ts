@@ -1,4 +1,5 @@
 import { createClient } from '@libsql/client/http';
+import { EntityConflictError } from '@workflow/errors';
 import type { World } from '@workflow/world';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Fault } from '../test-support/database-server.js';
@@ -157,37 +158,68 @@ describe.skipIf(process.env.WORKFLOW_WORLD_TEST_DATABASE_URL)('under faults of e
     }
   });
 
-  it('knows its own write that lands only after it was looked for', async () => {
+  /** A World whose next write lands between the search for it and the rows the next attempt is decided from. */
+  const startSlowWorld = (landed: () => Promise<unknown> = async () => {}) => {
     const client = createClient({ url: database.url });
+    let slow = false;
     let late: (() => Promise<unknown>) | undefined;
     let looks = 0;
-    const slow = createWorld({
+    const world = createWorld({
       queue: recordingQueue(),
       database: {
         client: {
           close: () => client.close(),
           async batch(statements, mode) {
-            // The first write is on its way for longer than anybody waits for its answer.
-            if (mode === 'write' && !late) {
+            // The write is on its way for longer than anybody waits for its answer.
+            if (mode === 'write' && slow) {
+              slow = false;
               late = () => client.batch(statements, mode);
               throw new TypeError('fetch failed');
             }
-            // It lands between the search for it and the rows the next attempt is decided from.
-            if (late && ++looks === 2) await late();
+            if (late && ++looks === 2) {
+              await late();
+              await landed();
+            }
             return client.batch(statements, mode);
           },
         },
       },
     });
+    return { world, slowDown: () => void (slow = true), looks: () => looks, close: () => client.close() };
+  };
+
+  it('knows its own write that lands only after it was looked for', async () => {
+    const slow = startSlowWorld();
+    slow.slowDown();
     const runId = newRunId();
-    const { run } = await send(slow, runId, {
+    const { run } = await send(slow.world, runId, {
       eventType: 'run_created',
       eventData: { deploymentId: 'test', workflowName: 'workflow', input: new Uint8Array([1]) },
     });
     expect(run).toMatchObject({ runId, status: 'pending' });
-    expect(looks).toBeGreaterThan(2);
+    expect(slow.looks()).toBeGreaterThan(2);
     expect(slotsOf(await logOf(world, runId))).toEqual([1]);
-    client.close();
+    slow.close();
+  });
+
+  it('does not take a run for running that ended while its own write was on its way', async () => {
+    const stepCreated = (id: string) => ({
+      eventType: 'step_created',
+      correlationId: id,
+      eventData: { stepName: 's', input: new Uint8Array([1]) },
+    });
+    const slow = startSlowWorld(() =>
+      send(world, runId, { eventType: 'run_completed', eventData: { output: new Uint8Array([1]) } })
+    );
+    const runId = await startRun(slow.world);
+    slow.slowDown();
+    await send(slow.world, runId, stepCreated('step_1'));
+    await expect(send(slow.world, runId, stepCreated('step_2'))).rejects.toThrow(EntityConflictError);
+    expect((await logOf(world, runId)).slice(2).map(({ eventType }) => eventType)).toEqual([
+      'step_created',
+      'run_completed',
+    ]);
+    slow.close();
   });
 
   it('reports a failure that will not pass at once, as one the queue tries again later', async () => {

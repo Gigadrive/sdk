@@ -192,9 +192,17 @@ const appendedAt = (tx: Transaction, runId: string, known: number): Statement =>
   args: [runId, known, tx.writeId],
 });
 
+/** The position of one of the events that `own` finds. */
+const positionOf = (own: Statement, { place }: { place: number }): Statement => ({
+  sql: `SELECT first + ${place} FROM (${own.sql})`,
+  args: own.args,
+});
+
 /**
  * Asks for what an outcome says about the run or step it changed.
  *
+ * @param own - Finds what the transaction appended. An answer that is read later must not tell of a later
+ *   state of the step, whose number of attempts the runtime goes by.
  * @param stepData - What to read of the step's payloads
  */
 function askForEntities(
@@ -203,6 +211,7 @@ function askForEntities(
   runId: string,
   stepId: string | undefined,
   outcome: Outcome,
+  own: Statement,
   resolveData: EventsResolveData | undefined,
   stepData = entityResolveData(resolveData)
 ): (rows: Rows) => Partial<EventResult> {
@@ -218,10 +227,13 @@ function askForEntities(
   }
   const stepOf =
     outcome.changedStep &&
-    answer.ask([stepEvents(runId, stepId!, stepData)], ([events]) => {
-      const step = foldStep(events.rows.map(parseEvent));
-      return step && filterStep(step, stepData);
-    });
+    answer.ask(
+      [stepEvents(runId, stepId!, stepData, outcome.appended && positionOf(own, outcome.appended))],
+      ([events]) => {
+        const step = foldStep(events.rows.map(parseEvent));
+        return step && filterStep(step, stepData);
+      }
+    );
   return (rows) => {
     const step = stepOf ? stepOf(rows) : undefined;
     return {
@@ -414,7 +426,7 @@ export function createEvents({ db, runs }: EventsOptions): Storage['events'] {
         const known = store.knownSeq(runId);
         const own = appendedAt(tx, runId, known);
         const firstOf = appended && answer.ask([own], ([result]) => Number(result.rows[0]?.first));
-        const entitiesOf = askForEntities(answer, store, runId, data.correlationId, outcome, resolveData);
+        const entitiesOf = askForEntities(answer, store, runId, data.correlationId, outcome, own, resolveData);
 
         const wantsDelta = typeof params.sinceCursor === 'string';
         const page =
@@ -435,9 +447,7 @@ export function createEvents({ db, runs }: EventsOptions): Storage['events'] {
                 answer,
                 runId,
                 eventCount,
-                recordedAt === undefined
-                  ? { sql: `SELECT first + ${appended!.place} FROM (${own.sql})`, args: own.args }
-                  : { sql: 'SELECT ?', args: [recordedAt] },
+                recordedAt === undefined ? positionOf(own, appended!) : { sql: 'SELECT ?', args: [recordedAt] },
                 resolveData
               )
             : undefined;
@@ -522,7 +532,7 @@ export function createEvents({ db, runs }: EventsOptions): Storage['events'] {
               if (isTerminalRunEventType(eventType)) runHasEnded = true;
               // Without the steps' payloads: together they may be more than an answer holds, and the caller has
               // those it sent.
-              const entitiesOf = askForEntities(answer, store, runId, correlationId, outcome, resolveData, 'none');
+              const entitiesOf = askForEntities(answer, store, runId, correlationId, outcome, own, resolveData, 'none');
               return (rows) => {
                 const { run, step, wait } = entitiesOf(rows);
                 return {

@@ -1,7 +1,18 @@
+import { createClient } from '@libsql/client/http';
 import type { CreateEventParams, World } from '@workflow/world';
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { count, logOf, send, slotsOf, startDatabase, startRun, type TestDatabase } from '../test-support/world.js';
+import {
+  count,
+  logOf,
+  recordingQueue,
+  send,
+  slotsOf,
+  startDatabase,
+  startRun,
+  type TestDatabase,
+} from '../test-support/world.js';
+import { createWorld } from '../world.js';
 
 let database: TestDatabase;
 let world: World;
@@ -167,6 +178,59 @@ describe('large values', () => {
     expect(log.filter(({ eventType }) => eventType === 'step_completed')).toHaveLength(1);
   });
 
+  it('answers with the steps as the write left them, also when one is written to again before that is read', async () => {
+    const runId = await startRun(world, { specVersion: 8 });
+    const ids = count(7).map((index) => `step_${String(index)}`);
+    const event = (eventType: string, correlationId: string, eventData?: object) => ({
+      eventType,
+      specVersion: 8,
+      correlationId,
+      eventData: { stepName: 's', ...eventData },
+    });
+    for (const id of ids) {
+      await send(world, runId, event('step_created', id, { input: bytes(1) }));
+      await send(world, runId, event('step_started', id));
+    }
+
+    const client = createClient({ url: database.url });
+    let isApart = false;
+    let isWritten = false;
+    let attemptOfOther: number | undefined;
+    const slow = createWorld({
+      queue: recordingQueue(),
+      database: {
+        client: {
+          close: () => client.close(),
+          async batch(statements, mode) {
+            if (isWritten && attemptOfOther === undefined) {
+              attemptOfOther = (await send(world, runId, event('step_started', ids[0]!))).step?.attempt;
+            }
+            try {
+              const results = await client.batch(statements, mode);
+              // The write that was sent again without its answer.
+              isWritten = isApart && mode === 'write';
+              return results;
+            } catch (error) {
+              isApart = (error as { code?: string }).code === 'RESPONSE_TOO_LARGE';
+              throw error;
+            }
+          },
+        },
+      },
+    });
+    const { results } = await slow.events.createBatch!(
+      runId,
+      ids.map((id) => ({
+        event: event('step_retrying', id, { error: bytes(1_500_000), retryAfter: new Date() }),
+      })) as Parameters<NonNullable<World['events']['createBatch']>>[1]
+    );
+    expect(attemptOfOther).toBe(2);
+    expect(results.map(({ step }) => [step?.stepId, step?.status, step?.attempt])).toEqual(
+      ids.map((id) => [id, 'pending', 1])
+    );
+    client.close();
+  });
+
   it('writes a batch of failures once, and answers with all of them', async () => {
     const runId = await startRun(world, { specVersion: 8 });
     const ids = count(7).map((index) => `step_${String(index)}`);
@@ -219,6 +283,24 @@ describe('large values', () => {
     );
     expect(results.map(({ status }) => status)).toEqual(ids.map(() => 200));
     expect(((await world.hooks.get(ids[0]!)).metadata as typeof metadata).text).toBe(metadata.text);
+  });
+
+  it('resumes a hook whose metadata is nested deeper than the database parses', async () => {
+    const runId = await startRun(world);
+    const token = `hook_${runId}`;
+    let metadata: unknown = 'innermost';
+    for (let level = 0; level < 1100; level += 1) metadata = [metadata];
+    await send(world, runId, {
+      eventType: 'hook_created',
+      correlationId: token,
+      eventData: { token, metadata },
+    });
+    await send(world, runId, {
+      eventType: 'hook_received',
+      correlationId: token,
+      eventData: { token, payload: bytes(1) },
+    });
+    expect((await logOf(world, runId)).at(-1)).toMatchObject({ eventType: 'hook_received', correlationId: token });
   });
 
   it('ends a run with large values, and answers with the log it was written to', async () => {

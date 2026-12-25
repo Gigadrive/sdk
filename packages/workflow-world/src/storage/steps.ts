@@ -11,12 +11,23 @@ import { EVENT_COLUMNS, parseEvent } from './store.js';
  * The events of one step, for {@link foldStep}. Of their payloads only those that end up on the step: the
  * input of the first event, the error of the last retry and the outcome. A step that was tried often has
  * more of them than one answer of the database holds.
+ *
+ * This is about payloads in bytes, which the runtime makes of all of them. Any other is part of its event's
+ * document and always read.
+ *
+ * @param until - Reads the position of the last event to take into account, if not all count
  */
-export function stepEvents(runId: string, stepId: string, resolveData: ResolveData | undefined): Statement {
+export function stepEvents(
+  runId: string,
+  stepId: string,
+  resolveData: ResolveData | undefined,
+  until?: Statement
+): Statement {
   const isWanted = resolveData === 'none' ? `event_type IN ('step_failed', 'step_retrying') AND` : '';
   return {
     sql: `WITH step AS (
         SELECT seq, event_type FROM wf_events WHERE run_id = ? AND correlation_id = ? AND event_type GLOB 'step_*'
+          ${until ? `AND seq <= (${until.sql})` : ''}
       ), first AS (
         SELECT min(seq) AS seq FROM step WHERE event_type IN ('step_created', 'step_started')
       ), last AS (
@@ -29,7 +40,7 @@ export function stepEvents(runId: string, stepId: string, resolveData: ResolveDa
       SELECT ${EVENT_COLUMNS}, CASE WHEN ${isWanted}
           seq IN ((SELECT seq FROM first), (SELECT seq FROM retry), (SELECT seq FROM last)) THEN data END AS data
       FROM wf_events WHERE run_id = ? AND seq IN (SELECT seq FROM step) ORDER BY seq`,
-    args: [runId, stepId, runId],
+    args: [runId, stepId, ...(until?.args ?? []), runId],
   };
 }
 

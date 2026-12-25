@@ -267,7 +267,7 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
   const operation = randomId();
   const pattern = `${operation}.*`;
   const retries = new RetryWindow();
-  const entries = new Map<string, Entry>();
+  let entries = new Map<string, Entry>();
   // The attempts whose answer was lost, with what each of them decided.
   const unanswered = new Map<string, Decision<T>>();
   let absent: Statement | undefined;
@@ -285,7 +285,8 @@ export async function transact<T>(db: Database, options: TransactOptions<T>): Pr
   // Every row a decision asked for, so that it can be read again in one request.
   const asked = new Map<string, Read<unknown>>();
   const loadAgain = async () => {
-    entries.clear();
+    // A new map: the result of an earlier attempt is built from the rows it was decided from.
+    entries = new Map();
     await load([...asked.values()]);
   };
 

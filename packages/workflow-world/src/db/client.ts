@@ -41,7 +41,7 @@ export interface DatabaseOptions {
 export const URL_VARIABLE = 'GIGADRIVE_DATABASE_WORKFLOW_SDK_URL';
 export const TOKEN_VARIABLE = 'GIGADRIVE_DATABASE_WORKFLOW_SDK_TOKEN';
 
-/** After this long a request is given up. A statement is stopped by the platform well before. */
+/** After this long a request is given up. The platform stops a single statement after the same time. */
 const REQUEST_TIMEOUT_MS = 30_000;
 /** For how long an operation is sent again while the database does not answer it. */
 const RETRY_WINDOW_MS = 20_000;
