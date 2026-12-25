@@ -253,6 +253,31 @@ describe('a run', () => {
     await result;
   });
 
+  it.each([
+    [0.3, 200],
+    [0.3, 270],
+    [6, 5_900],
+  ])('is waited for until the time is up, with a timeout of %d s and a run of %d ms', async (timeout, ms) => {
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    api.getRun.mockImplementation(async () =>
+      record(Date.now() - startedAt < ms ? { status: 'running' } : { status: 'completed', output: 'done' })
+    );
+    const result = expect(job.run('run-1').result({ timeout })).resolves.toBe('done');
+    await vi.advanceTimersByTimeAsync(timeout * 1_000);
+    await result;
+  });
+
+  it('is still running when the time is up during the last look', async () => {
+    vi.useFakeTimers();
+    api.getRun.mockResolvedValueOnce(record({ status: 'running' })).mockReturnValue(new Promise(() => undefined));
+    const result = expect(job.run('run-1').result({ timeout: 0.3 })).rejects.toThrow(
+      'Run run-1 is still running after 0.3. It goes on.'
+    );
+    await vi.advanceTimersByTimeAsync(300);
+    await result;
+  });
+
   it('is given up on when the signal aborts while the request is made', async () => {
     const controller = new AbortController();
     api.getRun.mockImplementation(() => {
@@ -303,6 +328,18 @@ describe('without credentials', () => {
     await expect(Promise.all(runs.map((run) => run.result()))).resolves.toEqual([11, 12, 13, 14]);
     expect(most).toBe(2);
     await expect(job.listRuns({ status: 'completed', limit: 3 })).resolves.toMatchObject({ items: { length: 3 } });
+  });
+
+  it('takes everything that JSON takes, however deeply it is nested', async () => {
+    type Nested = { inner?: Nested };
+    let input: Nested = {};
+    // More than `structuredClone` takes.
+    for (let level = 0; level < 2_000; level += 1) input = { inner: input };
+    const job = workflow<Nested, Nested>({ name: 'local-nested' }, ({ input }) => input);
+    let output: Nested | undefined = await (await job.trigger(input)).result();
+    let levels = 0;
+    for (; output?.inner; output = output.inner) levels += 1;
+    expect(levels).toBe(2_000);
   });
 
   it('cancels and retries runs, and knows idempotency keys', async () => {

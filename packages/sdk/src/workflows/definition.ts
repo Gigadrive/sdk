@@ -1,7 +1,7 @@
 import { ConfigurationError } from '../errors';
 import { durationToMilliseconds, durationToSeconds, type QueueDuration } from '../queues/encoding';
 import type { WorkflowStartInput } from '../resources/workflows';
-import { serialize } from './json';
+import { copyJson, serialize } from './json';
 import { type StandardSchema, validateInput } from './schema';
 import type {
   RetryDelay,
@@ -174,7 +174,7 @@ export const toStartInput = async (
   const value = serialize(`The input of workflow "${name}"`, input);
   const start: WorkflowStartInput = {};
   // The run applies the schema itself, so it gets a copy from before the schema and the key had it in hand.
-  if (value !== undefined) start.input = structuredClone(value);
+  if (value !== undefined) start.input = copyJson(value);
   const validated = await validateInput(name, definition.schema, value);
   const key = options.concurrencyKey ?? definition.concurrencyKey(validated);
   if (key) start.concurrencyKey = key;

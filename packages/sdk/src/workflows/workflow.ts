@@ -20,10 +20,12 @@ import type {
 const RESULT_POLL_MS = [250, 500, 1_000, 2_000, 5_000];
 
 /**
- * How long before its deadline a wait looks for the last time, so that the answer is there in time. For a
- * short wait it is half of the whole.
+ * How long before its deadline a wait looks again in any case, so that a slow answer is there in time. For a
+ * short wait it is half of the whole. After a fast answer it goes on looking, each time after half of what is
+ * left, until that is less than `SHORTEST_LOOK_MS`.
  */
-const LAST_LOOK_MS = 250;
+const LATE_LOOK_MS = 250;
+const SHORTEST_LOOK_MS = 20;
 
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
@@ -80,21 +82,23 @@ const toRun = <Output>(
   async result({ timeout, signal }: RunResultOptions = {}) {
     const wait = timeout === undefined ? Infinity : durationToMilliseconds(timeout);
     const giveUpAt = Date.now() + wait;
-    const lastLookAt = giveUpAt - Math.min(LAST_LOOK_MS, wait / 2);
-    const tooLate = (state: string) =>
-      new GigadriveError(`Run ${runId} is ${state} after ${String(timeout)}. It goes on.`);
+    const lateLookAt = giveUpAt - Math.min(LATE_LOOK_MS, wait / 2);
+    let state = 'not known to be over';
+    const tooLate = () => new GigadriveError(`Run ${runId} is ${state} after ${String(timeout)}. It goes on.`);
     if (signal?.aborted) throw abortReason(signal);
     for (let look = 0; ; look += 1) {
-      const run = await waitFor(api().getRun(runId, scope), giveUpAt, () => tooLate('not known to be over'), signal);
+      const run = await waitFor(api().getRun(runId, scope), giveUpAt, tooLate, signal);
       // The declared output is the workflow's own claim about what it returned.
       if (run.status === 'completed') return run.output as Output;
       if (run.status === 'failed' || run.status === 'canceled') {
         throw new WorkflowRunFailedError(runId, run.status, run.error);
       }
+      state = `still ${run.status}`;
       const delay = RESULT_POLL_MS[Math.min(look, RESULT_POLL_MS.length - 1)] ?? 0;
-      const left = lastLookAt - Date.now();
-      if (left <= 0) throw tooLate(`still ${run.status}`);
-      await pause(Math.min(delay, left), signal);
+      const now = Date.now();
+      const left = giveUpAt - now;
+      if (left < SHORTEST_LOOK_MS) throw tooLate();
+      await pause(Math.min(delay, now < lateLookAt ? lateLookAt - now : left / 2), signal);
     }
   },
   cancel: () => api().cancelRun(runId, scope),

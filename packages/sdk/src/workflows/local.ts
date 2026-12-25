@@ -19,6 +19,7 @@ import type {
 import { definitions, type WorkflowDefinition } from './definition';
 import { executeTurn } from './engine';
 import { toErrorRecord } from './errors';
+import { copyJson } from './json';
 import { TurnLostError } from './progress';
 
 interface LocalRun {
@@ -43,7 +44,6 @@ const DEFAULT_LIST_LIMIT = 50;
 
 const isOver = (status: WorkflowRunStatus) => status === 'completed' || status === 'failed' || status === 'canceled';
 const isDone = ({ status }: WorkflowStepRecord) => status === 'completed' || status === 'failed';
-const copy = <T>(value: T): T => structuredClone(value);
 
 /** The same errors as the API's, so code that handles them works the same here. */
 const runNotFound = (runId: string) => new ApiError(`Run ${runId} does not exist`, 404, 'run_not_found');
@@ -105,7 +105,7 @@ export class LocalWorkflows implements WorkflowsApi {
   }
 
   private summary({ record }: LocalRun): WorkflowRunSummary {
-    const summary = copy(record);
+    const summary = copyJson(record);
     delete summary.input;
     delete summary.output;
     if (summary.idempotencyKey?.startsWith('$')) summary.idempotencyKey = null;
@@ -184,9 +184,9 @@ export class LocalWorkflows implements WorkflowsApi {
 
   async getRun(runId: string): Promise<WorkflowRunRecord> {
     const run = this.find(runId);
-    const record: WorkflowRunRecord = { ...this.summary(run), steps: copy([...run.steps.values()]) };
-    if (run.record.input !== undefined) record.input = copy(run.record.input);
-    if (run.record.output !== undefined) record.output = copy(run.record.output);
+    const record: WorkflowRunRecord = { ...this.summary(run), steps: copyJson([...run.steps.values()]) };
+    if (run.record.input !== undefined) record.input = copyJson(run.record.input);
+    if (run.record.output !== undefined) record.output = copyJson(run.record.output);
     return record;
   }
 
@@ -276,7 +276,7 @@ export class LocalWorkflows implements WorkflowsApi {
       epoch: 0,
       retryAt: 0,
     };
-    if (input.input !== undefined) run.record.input = copy(input.input);
+    if (input.input !== undefined) run.record.input = copyJson(input.input);
     this.runs.set(id, run);
     // A simulation is about one workflow: what it only triggers is not executed.
     const isPassive = this.simulated && parentRunId === null && this.runs.size > 1;
@@ -356,8 +356,8 @@ export class LocalWorkflows implements WorkflowsApi {
         turn: {
           status: 'execute',
           epoch,
-          run: copy(record),
-          steps: copy([...finished, ...[...steps.values()].filter((step) => !isDone(step))]),
+          run: copyJson(record),
+          steps: copyJson([...finished, ...[...steps.values()].filter((step) => !isDone(step))]),
         },
         api: this,
         deadline: null,
@@ -404,7 +404,7 @@ export class LocalWorkflows implements WorkflowsApi {
       const child = step.childRunId === null ? undefined : this.runs.get(step.childRunId)?.record;
       if (!child || !isOver(child.status)) return;
       if (child.status === 'completed') {
-        if (child.output !== undefined) step.output = copy(child.output);
+        if (child.output !== undefined) step.output = copyJson(child.output);
       } else {
         step.error = child.error ?? { name: 'WorkflowCanceledError', message: `Run ${child.id} was canceled` };
       }
@@ -441,7 +441,7 @@ export class LocalWorkflows implements WorkflowsApi {
       startedAt: known?.startedAt ?? report.startedAt ?? null,
       finishedAt: report.finishedAt ?? null,
     };
-    if (output !== undefined) step.output = copy(output);
+    if (output !== undefined) step.output = copyJson(output);
     if (invoke) {
       step.childRunId = this.create(
         invoke.workflow,
@@ -458,7 +458,7 @@ export class LocalWorkflows implements WorkflowsApi {
     const { record, steps } = run;
     switch (outcome.type) {
       case 'complete':
-        if (outcome.output !== undefined) record.output = copy(outcome.output);
+        if (outcome.output !== undefined) record.output = copyJson(outcome.output);
         record.error = null;
         return this.finish(run, 'completed');
       case 'fail':

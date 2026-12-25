@@ -63,3 +63,11 @@ export const serialize = (what: string, value: unknown): unknown => {
   }
   return JSON.parse(text) as unknown;
 };
+
+/**
+ * Copies a value that is JSON already. `structuredClone` would refuse a value that is nested deeper than its
+ * own limit, which is lower than the one of JSON.
+ *
+ * @internal
+ */
+export const copyJson = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T));

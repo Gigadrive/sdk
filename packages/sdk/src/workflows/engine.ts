@@ -20,7 +20,7 @@ import {
   type WorkflowDefinition,
 } from './definition';
 import { StepFailedError, StepTimeoutError, toErrorRecord } from './errors';
-import { serialize } from './json';
+import { copyJson, serialize } from './json';
 import { ProgressLog, type SendCheckpoint, TurnLostError } from './progress';
 import { validateInput } from './schema';
 import type { StartedRun, StepContext, StepOptions, TriggerOptions, WorkflowSteps } from './types';
@@ -169,7 +169,7 @@ class Turn {
       // A schedule starts its run also when its key throws, so that the run fails here, where it can be seen.
       // The key gets an input of its own, which it may change without the handler seeing it.
       if (run.trigger === 'schedule' && definition.manifest.concurrencyPerKey !== undefined) {
-        definition.concurrencyKey(await validateInput(name, definition.schema, structuredClone(run.input)));
+        definition.concurrencyKey(await validateInput(name, definition.schema, copyJson(run.input)));
       }
       const input = await validateInput(name, definition.schema, run.input);
       return definition.handler({
