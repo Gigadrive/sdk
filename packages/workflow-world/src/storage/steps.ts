@@ -3,6 +3,7 @@ import type { Event, ResolveData, Step, Storage } from '@workflow/world';
 import { isTerminalStepStatus, slotToEventId } from '@workflow/world';
 import type { Database, ResultSet, Statement } from '../db/client.js';
 import { textOf } from '../db/codec.js';
+import { EVENTS_BY_CORRELATION } from '../db/schema.js';
 import { assertSafeEntityId } from '../ids.js';
 import { eventCursor, groupBySize, pageLimit, parseEventCursor } from './pages.js';
 import { EVENT_COLUMNS, parseEvent } from './store.js';
@@ -26,7 +27,8 @@ export function stepEvents(
   const isWanted = resolveData === 'none' ? `event_type IN ('step_failed', 'step_retrying') AND` : '';
   return {
     sql: `WITH step AS (
-        SELECT seq, event_type FROM wf_events WHERE run_id = ? AND correlation_id = ? AND event_type GLOB 'step_*'
+        SELECT seq, event_type FROM ${EVENTS_BY_CORRELATION}
+          WHERE run_id = ? AND correlation_id = ? AND event_type GLOB 'step_*'
           ${until ? `AND seq <= (${until.sql})` : ''}
       ), first AS (
         SELECT min(seq) AS seq FROM step WHERE event_type IN ('step_created', 'step_started')

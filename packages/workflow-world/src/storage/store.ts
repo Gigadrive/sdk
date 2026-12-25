@@ -26,6 +26,7 @@ import {
 } from '@workflow/world';
 import { payloadTooLarge, type InValue, type ResultSet, type Statement } from '../db/client.js';
 import { decode, encode, textOf, type Encoded, type StoredData } from '../db/codec.js';
+import { EVENTS_BY_CORRELATION } from '../db/schema.js';
 import { without } from '../objects.js';
 import { rowRead, type Loaded, type Read, type Transaction } from './transaction.js';
 
@@ -248,13 +249,13 @@ export const eventRead = (runId: string, seq: number): Read<Event | null> => ({
 export const correlationRead = (runId: string, correlationId: string): Read<{ seq: number; eventType: string }[]> => ({
   id: `wf_events:${JSON.stringify([runId, 'correlation', correlationId])}`,
   statement: {
-    sql: 'SELECT seq, event_type FROM wf_events WHERE run_id = ? AND correlation_id = ? ORDER BY seq',
+    sql: `SELECT seq, event_type FROM ${EVENTS_BY_CORRELATION} WHERE run_id = ? AND correlation_id = ? ORDER BY seq`,
     args: [runId, correlationId],
   },
   parse: ({ rows }) => ({
     value: rows.map((row) => ({ seq: Number(row.seq), eventType: textOf(row.event_type) })),
     current: {
-      sql: '(SELECT max(seq) FROM wf_events WHERE run_id = ? AND correlation_id = ?) IS ?',
+      sql: `(SELECT max(seq) FROM ${EVENTS_BY_CORRELATION} WHERE run_id = ? AND correlation_id = ?) IS ?`,
       args: [runId, correlationId, rows.length ? Number(rows.at(-1)!.seq) : null],
     },
   }),

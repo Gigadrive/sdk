@@ -1,6 +1,7 @@
 import type { Event, EventsResolveData } from '@workflow/world';
 import { eventIdToSlot, slotToEventId, stripEventDataRefs } from '@workflow/world';
 import type { ResultSet, Statement } from '../db/client.js';
+import { EVENTS_BY_CORRELATION } from '../db/schema.js';
 import { EVENT_COLUMNS, parseEvent } from './store.js';
 
 /**
@@ -77,6 +78,7 @@ export function eventPageStatements(options: EventPageOptions): Statement[] {
     conditions.push('correlation_id = ?');
     args.push(correlationId);
   }
+  const events = correlationId === undefined ? 'wf_events' : EVENTS_BY_CORRELATION;
   const entries = { where: conditions.join(' AND '), args: [...args] };
   if (after !== undefined) {
     conditions.push(sortOrder === 'asc' ? 'seq > ?' : 'seq < ?');
@@ -94,13 +96,13 @@ export function eventPageStatements(options: EventPageOptions): Statement[] {
     {
       // Only a log that is larger than a page is measured, up to where the page is full. Its first event
       // is always returned, or a reader would never get past it.
-      sql: `SELECT ${EVENT_COLUMNS}, ${data} AS data FROM wf_events
+      sql: `SELECT ${EVENT_COLUMNS}, ${data} AS data FROM ${events}
         WHERE ${where} AND (
           (SELECT log_bytes FROM wf_runs WHERE run_id = ?) <= ${MAX_PAGE_BYTES}
           OR seq IN (
             SELECT seq FROM (
               SELECT seq, bytes, sum(bytes) OVER (ORDER BY seq ${direction}) AS total
-              FROM (SELECT seq, ${bytes} AS bytes FROM wf_events WHERE ${where} ORDER BY seq ${direction} LIMIT ?)
+              FROM (SELECT seq, ${bytes} AS bytes FROM ${events} WHERE ${where} ORDER BY seq ${direction} LIMIT ?)
             ) WHERE total <= ${MAX_PAGE_BYTES} OR total = bytes
           )
         )
@@ -108,7 +110,7 @@ export function eventPageStatements(options: EventPageOptions): Statement[] {
       args: [...args, runId, ...args, limit, limit],
     },
     {
-      sql: `SELECT ${sortOrder === 'asc' ? 'max' : 'min'}(seq) AS last FROM wf_events WHERE ${entries.where}`,
+      sql: `SELECT ${sortOrder === 'asc' ? 'max' : 'min'}(seq) AS last FROM ${events} WHERE ${entries.where}`,
       args: entries.args,
     },
   ];

@@ -1,6 +1,12 @@
 import type { Statement } from './client.js';
 
 /**
+ * `wf_events` for reading the events of one step, wait, hook or call. Without statistics SQLite takes the
+ * primary key for as selective as this index, and reads the whole log of the run.
+ */
+export const EVENTS_BY_CORRELATION = 'wf_events INDEXED BY wf_events_by_correlation';
+
+/**
  * The schema, as an ordered list of migrations. `wf_meta` records how many
  * have run and the oldest release that still works with the result. Append to
  * the list; never edit a migration that was released.
