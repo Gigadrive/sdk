@@ -242,6 +242,17 @@ describe('a run', () => {
     await expect(result).resolves.toBe('done');
   });
 
+  it('is looked for more than once within a short time', async () => {
+    vi.useFakeTimers();
+    const endsAt = Date.now() + 200;
+    api.getRun.mockImplementation(async () =>
+      record(Date.now() < endsAt ? { status: 'running' } : { status: 'completed', output: 'done' })
+    );
+    const result = expect(job.run('run-1').result({ timeout: 0.3 })).resolves.toBe('done');
+    await vi.advanceTimersByTimeAsync(300);
+    await result;
+  });
+
   it('is given up on when the signal aborts while the request is made', async () => {
     const controller = new AbortController();
     api.getRun.mockImplementation(() => {
