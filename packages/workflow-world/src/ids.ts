@@ -1,6 +1,7 @@
 import { WorkflowWorldError } from '@workflow/errors';
 
-const ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyz';
+/** 32 characters, so the low five bits of a random byte pick each one equally often. */
+const ALPHABET = '0123456789abcdefghijklmnopqrstuv';
 
 /**
  * Refuses ids that no World accepts: empty ones, and ones with a character
@@ -26,6 +27,6 @@ export function assertSafeEntityId(kind: string, value: string): void {
  */
 export function randomId(length = 12): string {
   let id = '';
-  for (const byte of crypto.getRandomValues(new Uint8Array(length))) id += ALPHABET[byte % ALPHABET.length];
+  for (const byte of crypto.getRandomValues(new Uint8Array(length))) id += ALPHABET[byte & 31];
   return id;
 }
