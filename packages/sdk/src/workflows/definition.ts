@@ -198,6 +198,9 @@ export interface ScheduleProblem {
   message: string;
 }
 
+/** A schema can explain at length, and the platform reads at most 2 MB of workflows and problems. */
+const PROBLEM_MESSAGE_MAX_LENGTH = 1_000;
+
 /**
  * Describes a workflow to the platform, which asks when a deployment goes live. A
  * schedule that cannot start runs, with the input and the concurrency key it would start
@@ -217,7 +220,11 @@ export const describeWorkflow = async (
       schedules.push(schedule);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      problems.push({ workflow: manifest.name, schedule: schedule.name, message });
+      problems.push({
+        workflow: manifest.name,
+        schedule: schedule.name,
+        message: message.slice(0, PROBLEM_MESSAGE_MAX_LENGTH),
+      });
     }
   }
   return { manifest: { ...manifest, schedules }, problems };

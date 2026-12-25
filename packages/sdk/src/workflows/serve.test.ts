@@ -150,6 +150,22 @@ describe('serve', () => {
       ),
       'Cannot destructure',
     ],
+    [
+      'the concurrency key complains about at length',
+      workflow<{ url: string }>(
+        {
+          name: 'crawl',
+          concurrency: {
+            key: () => {
+              throw new Error('x'.repeat(100_000));
+            },
+          },
+          schedule: '0 3 * * *',
+        },
+        () => undefined
+      ),
+      /^x{1000}$/,
+    ],
   ])('leaves out a schedule with an input %s, and says why', async (_name, crawl, reason) => {
     const { POST } = serve([greet, crawl], { allowUnsigned: true });
     const response = await POST(
@@ -166,7 +182,7 @@ describe('serve', () => {
         expect.objectContaining({ name: 'greet', schedules: [expect.objectContaining({ name: 'default' })] }),
         expect.objectContaining({ name: 'crawl', schedules: [] }),
       ],
-      problems: [{ workflow: 'crawl', schedule: 'default', message: expect.stringContaining(reason) as string }],
+      problems: [{ workflow: 'crawl', schedule: 'default', message: expect.stringMatching(reason) as string }],
     });
   });
 
