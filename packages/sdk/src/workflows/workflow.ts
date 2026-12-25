@@ -21,7 +21,7 @@ const RESULT_POLL_MS = [250, 500, 1_000, 2_000, 5_000];
 
 /**
  * How long before its deadline a wait looks for the last time, so that the answer is there in time. For a
- * short wait it is a quarter of the whole.
+ * short wait it is half of the whole.
  */
 const LAST_LOOK_MS = 250;
 
@@ -80,7 +80,7 @@ const toRun = <Output>(
   async result({ timeout, signal }: RunResultOptions = {}) {
     const wait = timeout === undefined ? Infinity : durationToMilliseconds(timeout);
     const giveUpAt = Date.now() + wait;
-    const lastLookAt = giveUpAt - Math.min(LAST_LOOK_MS, wait / 4);
+    const lastLookAt = giveUpAt - Math.min(LAST_LOOK_MS, wait / 2);
     const tooLate = (state: string) =>
       new GigadriveError(`Run ${runId} is ${state} after ${String(timeout)}. It goes on.`);
     if (signal?.aborted) throw abortReason(signal);

@@ -244,7 +244,7 @@ describe('a run', () => {
 
   it('is looked for more than once within a short time', async () => {
     vi.useFakeTimers();
-    const endsAt = Date.now() + 200;
+    const endsAt = Date.now() + 100;
     api.getRun.mockImplementation(async () =>
       record(Date.now() < endsAt ? { status: 'running' } : { status: 'completed', output: 'done' })
     );
