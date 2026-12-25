@@ -48,7 +48,8 @@ setWorld(createWorld({ database: { client: createClient({ url: 'file:workflows.d
   files in file storage and pass their path.
 - The arguments of `start()` can be up to about 750 KB, because they also travel in the first queue message.
 - A database has one writer at a time, so all runs of an environment share its write speed.
-- Finished runs are kept until you delete them.
+- Finished runs are kept until you delete them. `deleteRuns([runId])` from `workflow/api` deletes what they stored and
+  makes room in the database again.
 
 ## License
 
