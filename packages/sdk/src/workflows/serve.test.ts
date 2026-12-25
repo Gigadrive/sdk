@@ -150,7 +150,7 @@ describe('serve', () => {
       ),
       'Cannot destructure',
     ],
-  ])('refuses a schedule with an input %s, before it ever runs', async (_name, crawl, reason) => {
+  ])('leaves out a schedule with an input %s, and says why', async (_name, crawl, reason) => {
     const { POST } = serve([greet, crawl], { allowUnsigned: true });
     const response = await POST(
       new Request('https://app.example.com/api/workflows', {
@@ -159,9 +159,15 @@ describe('serve', () => {
         headers: { 'x-gigadrive-queue-name': '$workflows-manifest', 'x-gigadrive-queue-message-id': 'message-1' },
       })
     );
-    expect(response.status).toBe(422);
-    const { error } = (await response.json()) as { error: string };
-    expect(error).toContain(`Schedule "default" of workflow "crawl" cannot start a run: ${reason}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      protocol: 1,
+      workflows: [
+        expect.objectContaining({ name: 'greet', schedules: [expect.objectContaining({ name: 'default' })] }),
+        expect.objectContaining({ name: 'crawl', schedules: [] }),
+      ],
+      problems: [{ workflow: 'crawl', schedule: 'default', message: expect.stringContaining(reason) as string }],
+    });
   });
 
   it('executes a turn and saves it under the numbers it was given', async () => {

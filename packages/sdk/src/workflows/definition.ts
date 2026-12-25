@@ -191,23 +191,36 @@ export const toStartInput = async (
   return start;
 };
 
+/** @internal A schedule that is left out of the manifest, and why. */
+export interface ScheduleProblem {
+  workflow: string;
+  schedule: string;
+  message: string;
+}
+
 /**
- * Checks that every schedule can start runs, with the input and the concurrency key it
- * would start them with. The platform asks for this when a deployment goes live.
+ * Describes a workflow to the platform, which asks when a deployment goes live. A
+ * schedule that cannot start runs, with the input and the concurrency key it would start
+ * them with, is a problem of its own: the workflow and its other schedules go ahead.
  *
- * @throws {@link ConfigurationError} for the first schedule that cannot.
  * @internal
  */
-export const checkSchedules = async (definition: WorkflowDefinition): Promise<void> => {
-  const { name, schedules } = definition.manifest;
-  for (const schedule of schedules) {
+export const describeWorkflow = async (
+  definition: WorkflowDefinition
+): Promise<{ manifest: WorkflowManifest; problems: ScheduleProblem[] }> => {
+  const { manifest } = definition;
+  const schedules: ScheduleManifest[] = [];
+  const problems: ScheduleProblem[] = [];
+  for (const schedule of manifest.schedules) {
     try {
       await toStartInput(definition, schedule.input);
+      schedules.push(schedule);
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new ConfigurationError(`Schedule "${schedule.name}" of workflow "${name}" cannot start a run: ${reason}`);
+      const message = error instanceof Error ? error.message : String(error);
+      problems.push({ workflow: manifest.name, schedule: schedule.name, message });
     }
   }
+  return { manifest: { ...manifest, schedules }, problems };
 };
 
 /** @internal */

@@ -4,7 +4,7 @@ import { QUEUE_DELIVERY_HEADERS, QUEUE_RESPONSE_HEADERS, readSigningSecret } fro
 import { QUEUE_SIGNATURE_HEADER, QUEUE_SIGNING_SECRET_ENV, verifyQueueSignature } from '../queues/signature';
 import type { WorkflowScopeOptions, WorkflowTurnsApi } from '../resources/workflows';
 import { platformWorkflows } from './backend';
-import { checkSchedules, definitionOf, toStartInput, type WorkflowDefinition } from './definition';
+import { definitionOf, describeWorkflow, toStartInput, type WorkflowDefinition } from './definition';
 import { executeTurn } from './engine';
 
 /** Options for {@link serve}. */
@@ -142,16 +142,14 @@ export const serve = (
     return Response.json({ status });
   };
 
-  /** Lists the workflows, or says which one is set up in a way that cannot work. */
+  /** Lists the workflows, and the schedules that cannot start runs. */
   const describeWorkflows = async (): Promise<Response> => {
-    try {
-      for (const definition of served.values()) await checkSchedules(definition);
-    } catch (error) {
-      return refuse(422, error instanceof Error ? error.message : String(error));
-    }
+    const described = await Promise.all([...served.values()].map(describeWorkflow));
+    const problems = described.flatMap((workflow) => workflow.problems);
     return Response.json({
       protocol: PROTOCOL,
-      workflows: [...served.values()].map(({ manifest }) => manifest),
+      workflows: described.map(({ manifest }) => manifest),
+      ...(problems.length > 0 ? { problems } : {}),
     });
   };
 

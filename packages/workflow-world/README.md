@@ -11,7 +11,7 @@ and delivers their messages.
 ## On Gigadrive Network
 
 There is nothing to install or configure. A deployment that contains workflows gets this package, a database and a queue
-by itself.
+by itself. The console lists the runs under **Workflows**, with the steps, output and errors of each.
 
 ## Anywhere else
 

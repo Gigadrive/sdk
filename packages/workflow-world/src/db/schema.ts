@@ -18,6 +18,17 @@ export const EVENTS_BY_CORRELATION = 'wf_events INDEXED BY wf_events_by_correlat
  *   `codec.ts`). The other columns are what rows are found, ordered and guarded by.
  * - `rev` is the id of the write that last changed the row. A write is guarded by the `rev` of every
  *   row it was decided on (see `storage/transaction.ts`).
+ *
+ * The console of Gigadrive Network reads these tables to show runs, also those an older release wrote:
+ * - `wf_meta (compatible_version)`
+ * - `wf_runs (run_id, workflow_name, status, created_at, doc)`, and of `doc`: `deploymentId`, `startedAt`,
+ *   `completedAt`, `input`, `output`, `error`, `attributes`
+ * - `wf_run_data (run_id, part, data)`
+ * - `wf_events (run_id, seq, event_type, correlation_id, doc, data)`, and of `doc`: `createdAt` and
+ *   `eventData` with `stepName`, `retryAfter`, `resumeAt`, `result`, `error`
+ *
+ * Keep them, and the `$date` and `$bytes` markers of `codec.ts`, as they are. A change that a reader of
+ * the old layout would misunderstand has to raise {@link COMPATIBLE_VERSION}.
  */
 const MIGRATIONS: string[][] = [
   [
