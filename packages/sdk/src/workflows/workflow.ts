@@ -19,11 +19,16 @@ import type {
 /** Pauses between two looks at a run that is not over, the last one repeating. */
 const RESULT_POLL_MS = [250, 500, 1_000, 2_000, 5_000];
 
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
+const abortReason = (signal: AbortSignal | undefined): Error =>
+  signal?.reason instanceof Error ? signal.reason : new GigadriveError('Aborted');
+
 const pause = (ms: number, signal: AbortSignal | undefined) =>
   new Promise<void>((resolve, reject) => {
     const abort = () => {
       clearTimeout(timer);
-      reject(signal?.reason instanceof Error ? signal.reason : new GigadriveError('Aborted'));
+      reject(abortReason(signal));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', abort);
@@ -32,6 +37,29 @@ const pause = (ms: number, signal: AbortSignal | undefined) =>
     if (signal?.aborted) abort();
     else signal?.addEventListener('abort', abort, { once: true });
   });
+
+/** Waits for `work`, but not past `giveUpAt` or the signal's abort: a request may hang for longer. */
+const waitFor = async <T>(
+  work: Promise<T>,
+  giveUpAt: number,
+  tooLate: () => Error,
+  signal: AbortSignal | undefined
+): Promise<T> => {
+  let stop!: (error: Error) => void;
+  const stopped = new Promise<never>((_resolve, reject) => {
+    stop = reject;
+  });
+  const abort = () => stop(abortReason(signal));
+  const left = giveUpAt - Date.now();
+  const timer = left > TIMER_MAX_MS ? undefined : setTimeout(() => stop(tooLate()), left);
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    return await Promise.race([work, stopped]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+  }
+};
 
 const toRun = <Output>(
   api: () => WorkflowsApi,
@@ -43,17 +71,18 @@ const toRun = <Output>(
   get: () => api().getRun(runId, scope),
   async result({ timeout, signal }: RunResultOptions = {}) {
     const giveUpAt = timeout === undefined ? Infinity : Date.now() + durationToMilliseconds(timeout);
+    const tooLate = (state: string) =>
+      new GigadriveError(`Run ${runId} is ${state} after ${String(timeout)}. It goes on.`);
+    if (signal?.aborted) throw abortReason(signal);
     for (let look = 0; ; look += 1) {
-      const run = await api().getRun(runId, scope);
+      const run = await waitFor(api().getRun(runId, scope), giveUpAt, () => tooLate('not known to be over'), signal);
       // The declared output is the workflow's own claim about what it returned.
       if (run.status === 'completed') return run.output as Output;
       if (run.status === 'failed' || run.status === 'canceled') {
         throw new WorkflowRunFailedError(runId, run.status, run.error);
       }
       const delay = RESULT_POLL_MS[Math.min(look, RESULT_POLL_MS.length - 1)] ?? 0;
-      if (Date.now() + delay > giveUpAt) {
-        throw new GigadriveError(`Run ${runId} is still ${run.status} after ${String(timeout)}. It goes on.`);
-      }
+      if (Date.now() + delay > giveUpAt) throw tooLate(`still ${run.status}`);
       await pause(delay, signal);
     }
   },
@@ -61,7 +90,7 @@ const toRun = <Output>(
   retry: () => api().retryRun(runId, scope),
   async sendEvent(name, payload, options) {
     const event: Parameters<WorkflowsApi['sendEvent']>[1] = { name };
-    const { value } = serialize(`The payload of event "${name}"`, payload);
+    const value = serialize(`The payload of event "${name}"`, payload);
     if (value !== undefined) event.payload = value;
     if (options?.id !== undefined) event.id = options.id;
     await api().sendEvent(runId, event, scope);

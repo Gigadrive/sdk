@@ -102,7 +102,7 @@ const toSchedules = (label: string, schedule: WorkflowOptions['schedule']): Sche
     names.add(resolved);
     const manifest: ScheduleManifest = { name: resolved, cron };
     if (timezone !== undefined) manifest.timezone = timezone;
-    if (input !== undefined) manifest.input = serialize(`The input of schedule "${resolved}"`, input).value;
+    if (input !== undefined) manifest.input = serialize(`The input of schedule "${resolved}"`, input);
     return manifest;
   });
 };
@@ -170,10 +170,11 @@ export const toStartInput = async (
   options: TriggerOptions = {}
 ): Promise<WorkflowStartInput> => {
   const { name } = definition.manifest;
-  // The run gets the input as it was given, so that a schema with a transform sees it only once.
-  const validated = await validateInput(name, definition.schema, input);
+  // What is checked is what the run will read: the input as JSON keeps it, at the time of this call.
+  const value = serialize(`The input of workflow "${name}"`, input);
+  const validated = await validateInput(name, definition.schema, value);
   const start: WorkflowStartInput = {};
-  const { value } = serialize(`The input of workflow "${name}"`, input);
+  // The run gets it from before a transform of the schema, which it applies itself.
   if (value !== undefined) start.input = value;
   const key = options.concurrencyKey ?? definition.concurrencyKey(validated);
   if (key) start.concurrencyKey = key;

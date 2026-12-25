@@ -1,5 +1,6 @@
 import { ConfigurationError } from '../errors';
 import { durationToMilliseconds, durationToSeconds } from '../queues/encoding';
+import { isNonRetryable, retryLaterSeconds } from '../queues/errors';
 import type {
   WorkflowErrorRecord,
   WorkflowStepRecord,
@@ -18,7 +19,7 @@ import {
   toTime,
   type WorkflowDefinition,
 } from './definition';
-import { isNonRetryable, retryLaterSeconds, StepFailedError, StepTimeoutError, toErrorRecord } from './errors';
+import { StepFailedError, StepTimeoutError, toErrorRecord } from './errors';
 import { serialize } from './json';
 import { ProgressLog, type SendCheckpoint, TurnLostError } from './progress';
 import { validateInput } from './schema';
@@ -76,6 +77,8 @@ const stepScope: StepScope | undefined = (() => {
   return hooks ? new hooks.AsyncLocalStorage() : undefined;
 })();
 
+const stepIdOf = (name: string, count: number) => (count === 1 ? name : `${name}#${String(count)}`);
+
 /** Idempotency keys may have 256 characters, step names alone as many. */
 const stepKey = async (runId: string, stepId: string) => {
   const key = `$step:${runId}:${stepId}`;
@@ -107,6 +110,8 @@ class Turn {
   private readonly reached = new Map<string, () => void>();
   private handingOut = false;
 
+  /** The ids given out so far, and how many steps of each name there are. */
+  private readonly ids = new Set<string>();
   private readonly names = new Map<string, number>();
   /** Steps that wait for something outside of this turn. */
   private readonly waiting = new Map<string, { wakeAt: number | null }>();
@@ -162,6 +167,8 @@ class Turn {
     const { name } = definition.manifest;
     const handle = async () => {
       const input = await validateInput(name, definition.schema, run.input);
+      // A schedule starts its run also when this throws, so that the run fails here, where it can be seen.
+      if (run.trigger === 'schedule') definition.concurrencyKey(input);
       return definition.handler({
         input,
         step: this.steps(),
@@ -178,7 +185,7 @@ class Turn {
     };
     // A run that a step started in this very process is not part of that step.
     (stepScope ? stepScope.run(undefined, handle) : handle()).then(
-      (output) => this.end(() => ({ type: 'complete', output: serialize(`The output of "${name}"`, output).value })),
+      (output) => this.end(() => ({ type: 'complete', output: serialize(`The output of "${name}"`, output) })),
       (error: unknown) => this.end(() => this.failure(error))
     );
     return this.result;
@@ -340,9 +347,12 @@ class Turn {
         `Step "${name}" was started inside step "${outer}". Steps cannot be nested: call it from the workflow function.`
       );
     }
-    const count = (this.names.get(name) ?? 0) + 1;
+    let count = (this.names.get(name) ?? 0) + 1;
+    // The name of another step may look like the id of a repeated one: `load`, `load#2`, `load`.
+    while (this.ids.has(stepIdOf(name, count))) count += 1;
+    const id = stepIdOf(name, count);
     this.names.set(name, count);
-    const id = count === 1 ? name : `${name}#${String(count)}`;
+    this.ids.add(id);
     const record = this.records.get(id);
     if (record && record.type !== type) {
       throw new ConfigurationError(
@@ -364,8 +374,8 @@ class Turn {
   }
 
   /** Saves how a step ended, and returns it to the workflow in its turn. */
-  private async finish(report: WorkflowStepReport, bytes = 0): Promise<unknown> {
-    await this.log.save({ ...report, finishedAt: this.iso(this.now()) }, bytes);
+  private async finish(report: WorkflowStepReport): Promise<unknown> {
+    await this.log.save({ ...report, finishedAt: this.iso(this.now()) });
     if (this.over) return never();
     const { id, error, output } = report;
     return this.handOut(id, () => {
@@ -539,7 +549,7 @@ class Turn {
 
     for (; ; attempt += 1) {
       const ended = await this.attempt(id, attempt, maxAttempts, timeoutMs, fn);
-      if ('report' in ended) return this.finish(ended.report, ended.bytes);
+      if ('report' in ended) return this.finish(ended.report);
       const { error, laterSeconds } = ended;
       const base = { id, type: 'run', attempt } as const;
       const final = isNonRetryable(error) || error instanceof ConfigurationError;
@@ -575,7 +585,7 @@ class Turn {
     maxAttempts: number,
     timeoutMs: number,
     fn: (context: StepContext) => unknown
-  ): Promise<{ report: WorkflowStepReport; bytes: number } | { error: unknown; laterSeconds: number | null }> {
+  ): Promise<{ report: WorkflowStepReport } | { error: unknown; laterSeconds: number | null }> {
     if (this.over) return never();
     if (!this.hasTime(timeoutMs)) {
       this.outOfTime = true;
@@ -600,8 +610,10 @@ class Turn {
         idempotencyKey: (await stepKey(this.options.turn.run.id, id)).slice(1),
         signal: controller.signal,
       };
-      // Within a promise, so that a function that throws at once rejects like any other.
-      const call = () => Promise.resolve().then(() => fn(context));
+      // The run may have ended while the step was put on record.
+      if (this.over) return await never();
+      // Async, so that a function that throws at once rejects like any other.
+      const call = async () => await fn(context);
       const work = stepScope ? stepScope.run(id, call) : call();
       const leftMs = this.cutoff - Date.now();
       const limitMs = Math.min(timeoutMs, leftMs);
@@ -622,10 +634,10 @@ class Turn {
             }),
           ]));
       if (this.over) return await never();
-      const { value, bytes } = serialize(`The result of step "${id}"`, output);
+      const value = serialize(`The result of step "${id}"`, output);
       const report: WorkflowStepReport = { ...base, status: 'completed' };
       if (value !== undefined) report.output = value;
-      return { report, bytes };
+      return { report };
     } catch (error) {
       if (this.over) return await never();
       return { error, laterSeconds: retryLaterSeconds(error) };

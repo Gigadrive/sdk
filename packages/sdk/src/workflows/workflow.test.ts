@@ -64,6 +64,15 @@ describe('workflow()', () => {
     expectTypeOf(typed.trigger).parameter(0).toEqualTypeOf<{ page: string }>();
     expectTypeOf(typed.run).returns.toEqualTypeOf<WorkflowRun<{ at: string; count: number }>>();
 
+    // An array keeps the places of values that JSON does not know.
+    workflow({ name: 'arrays' }, async ({ step }) => {
+      const loaded = await step.run('load', () => ({
+        list: [1, undefined] as (number | undefined)[],
+        pair: [new Date(), () => 1] as [Date, () => number],
+      }));
+      expectTypeOf(loaded).toEqualTypeOf<{ list: (number | null)[]; pair: [string, null] }>();
+    });
+
     const bare = workflow({ name: 'bare' }, () => 1);
     expectTypeOf(bare.trigger).toBeCallableWith();
     expectTypeOf<Awaited<ReturnType<typeof bare.trigger>>>().toEqualTypeOf<WorkflowRun<number>>();
@@ -97,6 +106,32 @@ describe('trigger', () => {
       },
       { applicationId: undefined, environment: 'staging' }
     );
+  });
+
+  it('checks and sends the input as it was at the time of the call, and as JSON keeps it', async () => {
+    const seen: unknown[] = [];
+    const slow: StandardSchema<{ at: Date; page: number }, { at: string; page: number }> = {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        validate: async (value) => {
+          await Promise.resolve();
+          seen.push(value);
+          return { value: value as { at: string; page: number } };
+        },
+      },
+    };
+    const crawl = workflow(
+      { name: 'crawl', input: slow, concurrency: { key: ({ at, page }) => `${at}/${String(page)}` }, client },
+      () => undefined
+    );
+    const input = { at: new Date(0), page: 1 };
+    const triggered = crawl.trigger(input);
+    input.page = 2;
+    await triggered;
+    const sent = { at: '1970-01-01T00:00:00.000Z', page: 1 };
+    expect(seen).toEqual([sent]);
+    expect(api.start).toHaveBeenCalledWith('crawl', { input: sent, concurrencyKey: `${sent.at}/1` }, scope);
   });
 
   it('refuses input that does not match the schema before anything is sent', async () => {
@@ -161,6 +196,20 @@ describe('a run', () => {
     await expect(job.run('run-1').result({ timeout: 0.1 })).rejects.toThrow('still running');
     const signal = AbortSignal.abort(new Error('enough'));
     await expect(job.run('run-1').result({ signal })).rejects.toThrow('enough');
+  });
+
+  it('is given up on in time when the platform does not answer', async () => {
+    api.getRun.mockReturnValue(new Promise(() => undefined));
+    await expect(job.run('run-1').result({ timeout: 0.05 })).rejects.toThrow(
+      'Run run-1 is not known to be over after 0.05. It goes on.'
+    );
+    const controller = new AbortController();
+    const aborted = expect(job.run('run-1').result({ signal: controller.signal })).rejects.toThrow('enough');
+    controller.abort(new Error('enough'));
+    await aborted;
+    expect(api.getRun).toHaveBeenCalledTimes(2);
+    await expect(job.run('run-1').result({ signal: controller.signal })).rejects.toThrow('enough');
+    expect(api.getRun).toHaveBeenCalledTimes(2);
   });
 
   it('can be canceled, retried and sent events', async () => {

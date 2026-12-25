@@ -1,5 +1,5 @@
 import { type ApiError, GigadriveError } from '../errors';
-import { NonRetryableError, RetryLaterError } from '../queues/errors';
+import { NonRetryableError } from '../queues/errors';
 import type { WorkflowErrorRecord } from '../resources/workflows';
 
 /** Rebuilds a stored error, so `cause` reads like the one that was thrown. */
@@ -82,26 +82,13 @@ export class WorkflowRunFailedError extends GigadriveError {
 }
 
 /**
- * The checks below also accept errors of another copy of the SDK. Each entry point
- * of the package contains its own classes, so a `RetryLaterError` imported from
- * `@gigadrive/sdk` is no `instanceof` the one here.
+ * Whether an error is an `ApiError` of any copy of the SDK. A client from `@gigadrive/sdk`
+ * throws the one of that entry point, which is no `instanceof` the class here.
+ *
+ * @internal
  */
-const isNamed = (error: unknown, name: string): error is Error => error instanceof Error && error.name === name;
-
-/** @internal */
 export const isApiError = (error: unknown): error is ApiError =>
-  isNamed(error, 'ApiError') && 'status' in error && typeof error.status === 'number';
-
-/** @internal */
-export const isNonRetryable = (error: unknown): error is Error =>
-  error instanceof NonRetryableError || isNamed(error, 'NonRetryableError');
-
-/** @internal The delay a `RetryLaterError` asks for, or null for any other error. */
-export const retryLaterSeconds = (error: unknown): number | null =>
-  error instanceof RetryLaterError ||
-  (isNamed(error, 'RetryLaterError') && 'delaySeconds' in error && typeof error.delaySeconds === 'number')
-    ? Number(error.delaySeconds)
-    : null;
+  error instanceof Error && error.name === 'ApiError' && 'status' in error && typeof error.status === 'number';
 
 const MESSAGE_MAX = 4_000;
 const STACK_MAX = 8_000;

@@ -1,5 +1,5 @@
 import type { WorkflowErrorRecord, WorkflowRunRecord, WorkflowStepRecord } from '../resources/workflows';
-import { definitionOf, definitions, toStartInput } from './definition';
+import { definitionOf, toStartInput } from './definition';
 import { LocalWorkflows } from './local';
 import type { Workflow } from './types';
 
@@ -40,9 +40,7 @@ export const simulateWorkflow = async <Input, Output>(
 ): Promise<SimulatedRun<Output>> => {
   const [input, { events = [] } = {}] = args;
   const definition = definitionOf(workflow);
-  // Two workflows of the same name may exist across test files; this one is meant.
-  definitions().set(definition.manifest.name, definition);
-  const local = new LocalWorkflows({ simulated: true });
+  const local = new LocalWorkflows({ simulated: true, definition });
   const { runId } = await local.start(definition.manifest.name, await toStartInput(definition, input));
   for (const event of events) await local.sendEvent(runId, event);
   await local.settled(runId);

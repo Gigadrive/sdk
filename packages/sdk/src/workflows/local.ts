@@ -57,11 +57,15 @@ export interface LocalWorkflowsOptions {
    * that are only triggered stay queued.
    */
   simulated?: boolean;
+  /** Used for its name instead of the workflow this process defined last under it. */
+  definition?: WorkflowDefinition;
 }
 
 /**
- * Keeps and executes runs in this process, with the same rules as the platform. For
- * development without credentials, and for tests.
+ * Keeps and executes runs in this process. For development without credentials, and for
+ * tests. Steps, retries, waits, events and concurrency work as on the platform. Schedules,
+ * `rateLimit` and a workflow's `timeout` are not applied: they are about the load and the
+ * Functions of a deployment.
  *
  * @internal
  */
@@ -75,9 +79,17 @@ export class LocalWorkflows implements WorkflowsApi {
   private offsetMs = 0;
   private dispatching = false;
   private readonly simulated: boolean;
+  private readonly own: WorkflowDefinition | undefined;
 
-  constructor({ simulated = false }: LocalWorkflowsOptions = {}) {
+  constructor({ simulated = false, definition }: LocalWorkflowsOptions = {}) {
     this.simulated = simulated;
+    this.own = definition;
+  }
+
+  private definition(workflow: string): WorkflowDefinition {
+    const definition = this.own?.manifest.name === workflow ? this.own : definitions().get(workflow);
+    if (!definition) throw workflowNotFound(workflow);
+    return definition;
   }
 
   private now = (): number => Date.now() + this.offsetMs;
@@ -231,8 +243,7 @@ export class LocalWorkflows implements WorkflowsApi {
     trigger: WorkflowRunSummary['trigger'],
     parentRunId: string | null
   ): WorkflowStartResult {
-    const definition = definitions().get(workflow);
-    if (!definition) throw workflowNotFound(workflow);
+    const definition = this.definition(workflow);
     const key = input.idempotencyKey === undefined ? undefined : `${workflow}:${input.idempotencyKey}`;
     const existing = key === undefined ? undefined : this.idempotencyKeys.get(key);
     if (existing !== undefined) return { runId: existing, created: false };
@@ -408,9 +419,8 @@ export class LocalWorkflows implements WorkflowsApi {
 
   private save(run: LocalRun, epoch: number, { steps = [], outcome }: Pick<WorkflowCheckpoint, 'steps' | 'outcome'>) {
     if (run.epoch !== epoch) throw new TurnLostError();
-    for (const { invoke } of steps) {
-      if (invoke && !definitions().has(invoke.workflow)) throw workflowNotFound(invoke.workflow);
-    }
+    // Before anything is saved: an unknown workflow refuses the whole checkpoint.
+    for (const { invoke } of steps) if (invoke) this.definition(invoke.workflow);
     for (const report of steps) this.saveStep(run, report);
     if (outcome) this.endTurn(run, outcome);
   }

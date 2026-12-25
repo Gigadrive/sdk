@@ -2,6 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { NonRetryableError, RetryLaterError, simulateWorkflow, StepFailedError, workflow } from './index';
 
+/** The errors of another entry point of the package, which contains classes of its own. */
+const errorsOfAnotherEntryPoint = async () => {
+  vi.resetModules();
+  const other = await import('../queues/errors');
+  expect(other.NonRetryableError).not.toBe(NonRetryableError);
+  return other;
+};
+
 const failTimes = (times: number, result = 'ok') => {
   const fn = vi.fn(() => {
     if (fn.mock.calls.length <= times) throw new Error(`failure ${String(fn.mock.calls.length)}`);
@@ -95,6 +103,27 @@ describe('steps', () => {
     const run = await simulateWorkflow(workflow({ name: 'final' }, ({ step }) => step.run('x', fn)));
     expect(run.status).toBe('failed');
     expect(fn).toHaveBeenCalledTimes(1);
+  });
+
+  it('knows the errors of another entry point, also below a class of the app', async () => {
+    const other = await errorsOfAnotherEntryPoint();
+    class CardDeclined extends other.NonRetryableError {
+      override name = 'CardDeclined';
+    }
+    class RateLimited extends other.RetryLaterError {
+      override name = 'RateLimited';
+    }
+    const attempts: number[] = [];
+    const run = await simulateWorkflow(
+      workflow({ name: 'other-errors' }, ({ step }) =>
+        step.run('charge', ({ attempt }) => {
+          attempts.push(attempt);
+          throw attempts.length === 1 ? new RateLimited('1m') : new CardDeclined('declined');
+        })
+      )
+    );
+    expect(run.steps).toMatchObject([{ status: 'failed', error: { name: 'CardDeclined', message: 'declined' } }]);
+    expect(attempts).toEqual([1, 1]);
   });
 
   it('spends no attempt on a RetryLaterError', async () => {
@@ -319,6 +348,16 @@ describe('other workflows', () => {
 });
 
 describe('the workflow itself', () => {
+  it('is the one given, also when another of its name is simulated at the same time', async () => {
+    const outputs = await Promise.all(
+      ['first', 'second'].map(async (answer) => {
+        const { output } = await simulateWorkflow(workflow({ name: 'twin' }, () => answer));
+        return output;
+      })
+    );
+    expect(outputs).toEqual(['first', 'second']);
+  });
+
   it('is tried again when it fails outside a step, and keeps finished steps', async () => {
     const work = vi.fn(() => 1);
     const run = await simulateWorkflow(

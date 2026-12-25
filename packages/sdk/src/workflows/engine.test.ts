@@ -120,6 +120,18 @@ describe('replay', () => {
     expect(outcome).toMatchObject({ type: 'fail', error: { name: 'ConfigurationError' } });
   });
 
+  it('never gives two steps the same id', async () => {
+    const names = ['a', 'a', 'a#2', 'a', 'b#2', 'b', 'b'];
+    const { outcome, reports } = await execute(async ({ step }) => {
+      const results: number[] = [];
+      for (const [index, name] of names.entries()) results.push(await step.run(name, () => index));
+      return results;
+    });
+    const done = reports.filter(({ status }) => status === 'completed').map(({ id }) => id);
+    expect(done).toEqual(['a', 'a#2', 'a#2#2', 'a#3', 'b#2', 'b', 'b#3']);
+    expect(outcome).toEqual({ type: 'complete', output: [0, 1, 2, 3, 4, 5, 6] });
+  });
+
   it('counts a step that was running when the Function died as an attempt', async () => {
     const attempts: number[] = [];
     await execute(({ step }) => step.run('a', ({ attempt }) => void attempts.push(attempt)), {
@@ -150,6 +162,21 @@ describe('saving', () => {
     expect(seen).toMatchObject([{ id: 'charge', status: 'running', attempt: 1 }]);
   });
 
+  it('does not run a step whose run ended while it was put on record', async () => {
+    const charge = vi.fn();
+    const { outcome } = await execute(
+      async ({ step }) => {
+        void step.run('charge', { maxAttempts: 1 }, charge);
+        await later(10);
+        return 'done';
+      },
+      { send: () => later(50) }
+    );
+    await later(100);
+    expect(outcome).toEqual({ type: 'complete', output: 'done' });
+    expect(charge).not.toHaveBeenCalled();
+  });
+
   it('saves a step before the workflow sees its result', async () => {
     let isSaved = false;
     const seen: boolean[] = [];
@@ -174,6 +201,21 @@ describe('saving', () => {
       { send: () => later(30) }
     );
     expect(saved.length).toBeLessThan(6);
+  });
+
+  it('keeps every request below the size the platform takes', async () => {
+    const bytesOf = (checkpoint: Saved) => new TextEncoder().encode(JSON.stringify(checkpoint)).byteLength;
+    // Three bytes per character: 900 kB each.
+    const large = '€'.repeat(300_000);
+    const target = workflow<{ text: string }>({ name: 'target' }, () => undefined);
+    const { saved, reports } = await execute(async ({ step }) => {
+      await Promise.all(Array.from({ length: 10 }, (_, n) => step.run(`result ${String(n)}`, () => large)));
+      await Promise.all(
+        Array.from({ length: 10 }, (_, n) => step.invoke(`input ${String(n)}`, target, { text: large }))
+      );
+    });
+    expect(reports.filter(({ output, invoke }) => output ?? invoke)).toHaveLength(20);
+    expect(Math.max(...saved.map(bytesOf))).toBeLessThan(6 * 1024 * 1024);
   });
 
   it('repeats a request that fails, and goes on', async () => {

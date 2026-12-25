@@ -224,9 +224,12 @@ describe('serve', () => {
     );
   });
 
-  it('starts the run of a schedule whose input is refused, so that it fails where it can be seen', async () => {
+  it.each([
+    ['whose input is refused', { uri: 'x' }, 'WorkflowInputError'],
+    ['whose concurrency key cannot be told', { url: 'no address' }, 'TypeError'],
+  ])('starts the run of a schedule %s, so that it fails where it can be seen', async (_case, input, error) => {
     const crawl = workflow(
-      { name: 'crawl', input: urlSchema, concurrency: { key: ({ url }) => new URL(url).hostname } },
+      { name: 'crawl', input: urlSchema, maxAttempts: 1, concurrency: { key: ({ url }) => new URL(url).hostname } },
       () => undefined
     );
     const { POST } = serve([crawl], { client: { workflows: api }, allowUnsigned: true });
@@ -238,21 +241,22 @@ describe('serve', () => {
           headers: { 'x-gigadrive-queue-name': 'workflow.crawl', 'x-gigadrive-queue-message-id': 'message-1' },
         })
       );
-    expect((await send({ v: 1, kind: 'schedule', schedule: 'nightly', input: { uri: 'x' } })).status).toBe(200);
+    expect((await send({ v: 1, kind: 'schedule', schedule: 'nightly', input })).status).toBe(200);
     expect(api.start).toHaveBeenCalledWith(
       'crawl',
-      { input: { uri: 'x' }, idempotencyKey: '$schedule:message-1', schedule: 'nightly' },
+      { input, idempotencyKey: '$schedule:message-1', schedule: 'nightly' },
       expect.anything()
     );
 
     const begun = turnResult();
-    api.beginTurn.mockResolvedValue({ ...begun, run: { ...begun.run, workflow: 'crawl', input: { uri: 'x' } } });
+    api.beginTurn.mockResolvedValue({
+      ...begun,
+      run: { ...begun.run, workflow: 'crawl', trigger: 'schedule', schedule: 'nightly', input },
+    });
     expect((await send(turn)).status).toBe(200);
     expect(api.checkpoint).toHaveBeenLastCalledWith(
       'run-1',
-      expect.objectContaining({
-        outcome: { type: 'fail', error: expect.objectContaining({ name: 'WorkflowInputError' }) },
-      }),
+      expect.objectContaining({ outcome: { type: 'fail', error: expect.objectContaining({ name: error }) } }),
       expect.anything()
     );
   });

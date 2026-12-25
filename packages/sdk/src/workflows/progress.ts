@@ -1,3 +1,4 @@
+import { utf8Encode } from '../queues/encoding';
 import type { WorkflowCheckpoint, WorkflowStepReport, WorkflowTurnOutcome } from '../resources/workflows';
 import { isApiError } from './errors';
 
@@ -32,6 +33,8 @@ interface Entry {
 /** Whether the API understood the request and will refuse it again. */
 const isRefusal = (error: unknown) =>
   isApiError(error) && error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status);
+
+const sizeOf = (report: WorkflowStepReport) => utf8Encode(JSON.stringify(report)).byteLength;
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -76,7 +79,7 @@ export class ProgressLog {
   note(report: WorkflowStepReport): void {
     if (this.closed) return;
     this.queue.delete(report.id);
-    this.queue.set(report.id, { report, bytes: 0 });
+    this.queue.set(report.id, { report, bytes: sizeOf(report) });
     this.flushTimer ??= setTimeout(() => this.flush(), NOTE_FLUSH_MS);
   }
 
@@ -84,10 +87,10 @@ export class ProgressLog {
    * Saves a report. Rejects when the API refuses this very report; any other failure
    * ends the turn, and the promise stays pending.
    */
-  save(report: WorkflowStepReport, bytes = 0): Promise<void> {
+  save(report: WorkflowStepReport): Promise<void> {
     return new Promise((saved, refused) => {
       this.queue.delete(report.id);
-      this.queue.set(report.id, { report, bytes, settle: { saved, refused } });
+      this.queue.set(report.id, { report, bytes: sizeOf(report), settle: { saved, refused } });
       this.flush();
     });
   }

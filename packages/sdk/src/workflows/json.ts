@@ -18,7 +18,7 @@ export type Jsonify<T> = 0 extends 1 & T
         : T extends bigint | symbol | ((...args: never[]) => unknown)
           ? never
           : T extends readonly unknown[]
-            ? { -readonly [K in keyof T]: Jsonify<T[K]> }
+            ? { -readonly [K in keyof T]: JsonifyElement<T[K]> }
             : T extends object
               ? {
                   [
@@ -26,6 +26,9 @@ export type Jsonify<T> = 0 extends 1 & T
                   ]: Jsonify<T[K]>;
                 }
               : never;
+
+/** An array keeps its length: what an object would drop becomes `null` in it. */
+type JsonifyElement<T> = T extends undefined | void | symbol | ((...args: never[]) => unknown) ? null : Jsonify<T>;
 
 type IsDropped<T> = [T] extends [symbol | ((...args: never[]) => unknown)]
   ? [T] extends [never]
@@ -36,19 +39,13 @@ type IsDropped<T> = [T] extends [symbol | ((...args: never[]) => unknown)]
 /** Largest input, step result, event payload or output the platform keeps, in bytes. */
 export const PAYLOAD_BYTES_MAX = 1024 * 1024;
 
-/** @internal A value as JSON keeps it, and its size. */
-export interface Serialized {
-  value: unknown;
-  bytes: number;
-}
-
 /**
  * Passes a value through JSON, so that a step returns the same on its first run as
  * on every replay.
  *
  * @internal
  */
-export const serialize = (what: string, value: unknown): Serialized => {
+export const serialize = (what: string, value: unknown): unknown => {
   let text: string | undefined;
   try {
     text = JSON.stringify(value);
@@ -56,7 +53,7 @@ export const serialize = (what: string, value: unknown): Serialized => {
     // A BigInt or a cycle.
     throw new WorkflowPayloadError(`${what} is not JSON: ${error instanceof Error ? error.message : String(error)}`);
   }
-  if (text === undefined) return { value: undefined, bytes: 0 };
+  if (text === undefined) return undefined;
   // Encoding is only needed near the limit: UTF-8 takes one to three bytes per character.
   const bytes = text.length * 3 <= PAYLOAD_BYTES_MAX ? text.length : utf8Encode(text).byteLength;
   if (bytes > PAYLOAD_BYTES_MAX) {
@@ -64,5 +61,5 @@ export const serialize = (what: string, value: unknown): Serialized => {
       `${what} is ${String(bytes)} bytes, and at most ${String(PAYLOAD_BYTES_MAX)} are kept. Store large data in File Storage and pass a reference.`
     );
   }
-  return { value: JSON.parse(text) as unknown, bytes };
+  return JSON.parse(text) as unknown;
 };

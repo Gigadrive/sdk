@@ -358,7 +358,7 @@ Steps can do more than run code:
 | `step.invoke(name, workflow, input)` | Runs another workflow and returns its output                  |
 | `step.trigger` / `step.triggerBatch` | Starts runs of another workflow and goes on                   |
 
-Without Gigadrive credentials, as in local development, workflows run inside your own process. In tests, `simulateWorkflow(crawlSite, input)` runs one to its end and skips every wait.
+In local development, workflows run inside your own process: as long as there are no Gigadrive credentials in the environment, `GIGADRIVE_DEPLOYMENT_ID` is not set and `NODE_ENV` is not `production`. In tests, `simulateWorkflow(crawlSite, input)` runs one to its end and skips every wait.
 
 `client.workflows` is the REST API by workflow name, for scripts that do not contain the workflow's code.
 
