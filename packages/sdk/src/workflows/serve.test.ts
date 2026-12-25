@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../errors';
 import { signQueueDelivery } from '../queues/signature';
 import type { WorkflowTurnResult } from '../resources/workflows';
-import { serve, type ServeOptions, workflow } from './index';
+import { serve, type ServeOptions, type StandardSchema, workflow } from './index';
 
 const SECRET = 'test-signing-secret';
 
@@ -20,6 +20,17 @@ const greet = workflow(
   async ({ input, step }: { input: { name: string }; step: import('./index').WorkflowSteps }) =>
     step.run('greet', () => `Hello ${input.name}`)
 );
+
+const urlSchema: StandardSchema<{ url: string }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (value) =>
+      typeof (value as { url?: unknown } | undefined)?.url === 'string'
+        ? { value: value as { url: string } }
+        : { issues: [{ message: 'Required', path: ['url'] }] },
+  },
+};
 
 const turnResult = (): WorkflowTurnResult => ({
   status: 'execute',
@@ -125,6 +136,34 @@ describe('serve', () => {
     });
   });
 
+  it.each([
+    [
+      'the schema refuses',
+      workflow({ name: 'crawl', input: urlSchema, schedule: '0 3 * * *' }, () => undefined),
+      'Invalid input for workflow "crawl": url: Required',
+    ],
+    [
+      'the concurrency key cannot be read from',
+      workflow<{ url: string }>(
+        { name: 'crawl', concurrency: { key: ({ url }) => new URL(url).hostname }, schedule: '0 3 * * *' },
+        () => undefined
+      ),
+      'Cannot destructure',
+    ],
+  ])('refuses a schedule with an input %s, before it ever runs', async (_name, crawl, reason) => {
+    const { POST } = serve([greet, crawl], { allowUnsigned: true });
+    const response = await POST(
+      new Request('https://app.example.com/api/workflows', {
+        method: 'POST',
+        body: JSON.stringify({ v: 1, kind: 'manifest' }),
+        headers: { 'x-gigadrive-queue-name': '$workflows-manifest', 'x-gigadrive-queue-message-id': 'message-1' },
+      })
+    );
+    expect(response.status).toBe(422);
+    const { error } = (await response.json()) as { error: string };
+    expect(error).toContain(`Schedule "default" of workflow "crawl" cannot start a run: ${reason}`);
+  });
+
   it('executes a turn and saves it under the numbers it was given', async () => {
     const response = await deliver(turn, {
       headers: { 'x-gigadrive-queue-deployment-id': 'deployment-1', 'x-gigadrive-queue-group-key': 'jane' },
@@ -182,6 +221,39 @@ describe('serve', () => {
         schedule: 'default',
       },
       { applicationId: undefined, environment: undefined }
+    );
+  });
+
+  it('starts the run of a schedule whose input is refused, so that it fails where it can be seen', async () => {
+    const crawl = workflow(
+      { name: 'crawl', input: urlSchema, concurrency: { key: ({ url }) => new URL(url).hostname } },
+      () => undefined
+    );
+    const { POST } = serve([crawl], { client: { workflows: api }, allowUnsigned: true });
+    const send = (body: unknown) =>
+      POST(
+        new Request('https://app.example.com/api/workflows', {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: { 'x-gigadrive-queue-name': 'workflow.crawl', 'x-gigadrive-queue-message-id': 'message-1' },
+        })
+      );
+    expect((await send({ v: 1, kind: 'schedule', schedule: 'nightly', input: { uri: 'x' } })).status).toBe(200);
+    expect(api.start).toHaveBeenCalledWith(
+      'crawl',
+      { input: { uri: 'x' }, idempotencyKey: '$schedule:message-1', schedule: 'nightly' },
+      expect.anything()
+    );
+
+    const begun = turnResult();
+    api.beginTurn.mockResolvedValue({ ...begun, run: { ...begun.run, workflow: 'crawl', input: { uri: 'x' } } });
+    expect((await send(turn)).status).toBe(200);
+    expect(api.checkpoint).toHaveBeenLastCalledWith(
+      'run-1',
+      expect.objectContaining({
+        outcome: { type: 'fail', error: expect.objectContaining({ name: 'WorkflowInputError' }) },
+      }),
+      expect.anything()
     );
   });
 

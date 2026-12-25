@@ -4,7 +4,7 @@ import { QUEUE_DELIVERY_HEADERS, QUEUE_RESPONSE_HEADERS, readSigningSecret } fro
 import { QUEUE_SIGNATURE_HEADER, QUEUE_SIGNING_SECRET_ENV, verifyQueueSignature } from '../queues/signature';
 import type { WorkflowScopeOptions, WorkflowTurnsApi } from '../resources/workflows';
 import { platformWorkflows } from './backend';
-import { definitionOf, toStartInput, type WorkflowDefinition } from './definition';
+import { checkSchedules, definitionOf, toStartInput, type WorkflowDefinition } from './definition';
 import { executeTurn } from './engine';
 
 /** Options for {@link serve}. */
@@ -142,16 +142,36 @@ export const serve = (
     return Response.json({ status });
   };
 
+  /** Lists the workflows, or says which one is set up in a way that cannot work. */
+  const describeWorkflows = async (): Promise<Response> => {
+    try {
+      for (const definition of served.values()) await checkSchedules(definition);
+    } catch (error) {
+      return refuse(422, error instanceof Error ? error.message : String(error));
+    }
+    return Response.json({
+      protocol: PROTOCOL,
+      workflows: [...served.values()].map(({ manifest }) => manifest),
+    });
+  };
+
   /** Starts the run of a schedule. The message's id keeps a second delivery from starting another. */
   const startScheduled = async (
     definition: WorkflowDefinition,
     { schedule, input }: Extract<Message, { kind: 'schedule' }>,
     headers: Headers
   ): Promise<Response> => {
-    const start = await toStartInput(definition, input, {
-      idempotencyKey: `$schedule:${headers.get(QUEUE_DELIVERY_HEADERS.messageId) ?? ''}`,
+    const { name } = definition.manifest;
+    const options = { idempotencyKey: `$schedule:${headers.get(QUEUE_DELIVERY_HEADERS.messageId) ?? ''}` };
+    const start = await toStartInput(definition, input, options).catch((error: unknown) => {
+      // Nobody reads the answer to a schedule. The run starts anyway and fails where it can be seen.
+      console.error(
+        `[gigadrive] Schedule "${schedule}" of workflow "${name}" has an input it cannot start with`,
+        error
+      );
+      return toStartInput({ ...definition, schema: undefined, concurrencyKey: () => undefined }, input, options);
     });
-    const { runId } = await api().start(definition.manifest.name, { ...start, schedule }, scope);
+    const { runId } = await api().start(name, { ...start, schedule }, scope);
     return Response.json({ status: 'started', runId });
   };
 
@@ -166,10 +186,7 @@ export const serve = (
 
       const message = parseMessage(body);
       if (message?.kind === 'manifest' && queue === MANIFEST_SIGNATURE_NAME) {
-        return Response.json({
-          protocol: PROTOCOL,
-          workflows: [...served.values()].map(({ manifest }) => manifest),
-        });
+        return describeWorkflows();
       }
       const name = queue.startsWith(QUEUE_PREFIX) ? queue.slice(QUEUE_PREFIX.length) : null;
       if (name === null || message === null || message.kind === 'manifest') {

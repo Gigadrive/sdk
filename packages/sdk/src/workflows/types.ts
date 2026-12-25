@@ -67,7 +67,10 @@ export interface WorkflowOptions<Input = unknown> {
   concurrency?: number | WorkflowConcurrency<Input>;
   /** Limits how often runs start or resume: at most `count` times per `period`. */
   rateLimit?: { count: number; period: QueueDuration };
-  /** Starts runs on a schedule: a cron expression in UTC, or one or more schedules. */
+  /**
+   * Starts runs on a schedule: a cron expression in UTC, or one or more schedules. A
+   * schedule whose `input` the workflow refuses fails the registration of the deployment.
+   */
   schedule?: string | WorkflowSchedule<Input> | readonly WorkflowSchedule<Input>[];
 }
 
@@ -243,7 +246,10 @@ export interface Workflow<Input = undefined, Output = unknown> {
    * ```
    */
   trigger(...args: InputArguments<Input, TriggerOptions>): Promise<WorkflowRun<Output>>;
-  /** Starts many runs, 100 per request. */
+  /**
+   * Starts many runs, 100 per request. When a later request fails, the runs of the
+   * earlier ones keep going: give the runs idempotency keys, and the call can be repeated.
+   */
   triggerBatch(runs: readonly TriggerBatchItem<Input>[]): Promise<WorkflowRun<Output>[]>;
   /** A handle on a run you know the id of. Sends no request. */
   run(runId: string): WorkflowRun<Output>;

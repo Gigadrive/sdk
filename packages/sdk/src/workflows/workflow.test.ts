@@ -228,6 +228,47 @@ describe('without credentials', () => {
     expect(attempt).toHaveBeenCalledTimes(1);
   });
 
+  it('does not cut the pause after an error short', async () => {
+    const handler = vi.fn();
+    const job = workflow({ name: 'local-pause', maxAttempts: 2, retryDelay: '1h' }, async ({ step }) => {
+      handler();
+      void step.waitForEvent('go');
+      await step.run('work', () => 1);
+      throw new Error('rate limited');
+    });
+    const run = await job.trigger();
+    await vi.waitFor(async () => {
+      expect(await run.get()).toMatchObject({ status: 'waiting', attempt: 2, steps: [{ id: 'go' }, {}] });
+    });
+    await run.sendEvent('go');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect((await run.get()).status).toBe('waiting');
+    expect(handler).toHaveBeenCalledTimes(1);
+    await run.cancel();
+  });
+
+  it('leaves an invoked run alone that was retried after the run that invoked it had gone on', async () => {
+    const attempt = vi.fn().mockRejectedValueOnce(new Error('boom'));
+    const child = workflow({ name: 'local-child', maxAttempts: 1 }, async ({ step }) => {
+      await step.run('work', { maxAttempts: 1 }, attempt);
+      await step.waitForEvent('go');
+      return 'done';
+    });
+    const parent = workflow({ name: 'local-parent' }, async ({ step }) => {
+      await step.invoke('child', child).catch(() => undefined);
+      await step.waitForEvent('go');
+    });
+    const run = await parent.trigger();
+    await vi.waitFor(async () => {
+      expect(await run.get()).toMatchObject({ status: 'waiting', steps: [{ status: 'failed' }, { id: 'go' }] });
+    });
+    const invoked = child.run((await run.get()).steps[0]?.childRunId ?? '');
+    await invoked.retry();
+    await run.cancel();
+    await invoked.sendEvent('go');
+    await expect(invoked.result()).resolves.toBe('done');
+  });
+
   it('uses the platform in production', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     await expect(workflow({ name: 'job' }, () => 1).trigger()).rejects.toThrow(/credentials/i);

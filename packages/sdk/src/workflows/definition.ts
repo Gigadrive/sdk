@@ -190,6 +190,25 @@ export const toStartInput = async (
   return start;
 };
 
+/**
+ * Checks that every schedule can start runs, with the input and the concurrency key it
+ * would start them with. The platform asks for this when a deployment goes live.
+ *
+ * @throws {@link ConfigurationError} for the first schedule that cannot.
+ * @internal
+ */
+export const checkSchedules = async (definition: WorkflowDefinition): Promise<void> => {
+  const { name, schedules } = definition.manifest;
+  for (const schedule of schedules) {
+    try {
+      await toStartInput(definition, schedule.input);
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new ConfigurationError(`Schedule "${schedule.name}" of workflow "${name}" cannot start a run: ${reason}`);
+    }
+  }
+};
+
 /** @internal */
 export const toTime = (value: Date | string | number): Date => {
   const time = new Date(value);

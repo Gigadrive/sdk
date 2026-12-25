@@ -32,6 +32,8 @@ interface LocalRun {
   eventIds: Set<string>;
   /** Grows with every turn and when the run ends, so an execution notices that it lost the run. */
   epoch: number;
+  /** End of the pause after an error. What the run waits for does not cut it short. */
+  retryAt: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -210,7 +212,7 @@ export class LocalWorkflows implements WorkflowsApi {
       run.eventIds.add(eventId);
       // An event without a payload reads as null: `undefined` is what a timeout returns.
       run.events.push({ name: event.name, payload: event.payload ?? null });
-      if (run.record.status === 'waiting' && this.isAwake(run)) this.park(run, 'waiting', this.now());
+      if (this.isParked(run) && this.isAwake(run)) this.park(run, 'waiting', this.now());
     }
     return { eventId };
   }
@@ -261,6 +263,7 @@ export class LocalWorkflows implements WorkflowsApi {
       events: [],
       eventIds: new Set(),
       epoch: 0,
+      retryAt: 0,
     };
     if (input.input !== undefined) run.record.input = copy(input.input);
     this.runs.set(id, run);
@@ -331,6 +334,7 @@ export class LocalWorkflows implements WorkflowsApi {
     if (isOver(record.status)) return;
     this.executing.add(run);
     run.epoch += 1;
+    run.retryAt = 0;
     const { epoch } = run;
     Object.assign(record, { status: 'running', wakeAt: null, startedAt: record.startedAt ?? this.iso() });
     for (const step of steps.values()) if (!isDone(step)) this.resolveStep(run, step);
@@ -359,6 +363,11 @@ export class LocalWorkflows implements WorkflowsApi {
       this.executing.delete(run);
       this.dispatch();
     }
+  }
+
+  /** Whether news from outside lets the run go on: not while it works, or pauses after an error. */
+  private isParked({ record, retryAt }: LocalRun): boolean {
+    return record.status === 'waiting' && retryAt <= this.now();
   }
 
   /** Whether something the run waits for has happened. */
@@ -448,7 +457,8 @@ export class LocalWorkflows implements WorkflowsApi {
       case 'retry':
         record.error = outcome.error;
         record.attempt += 1;
-        return this.park(run, 'waiting', this.now() + outcome.delaySeconds * 1000);
+        run.retryAt = this.now() + outcome.delaySeconds * 1000;
+        return this.park(run, 'waiting', run.retryAt);
       case 'continue':
         return this.park(run, 'queued', this.now());
       case 'suspend': {
@@ -462,7 +472,7 @@ export class LocalWorkflows implements WorkflowsApi {
     }
   }
 
-  /** Ends a run, with the runs it waits for, and wakes the run that waits for it. */
+  /** Ends a run, with the runs it still waits for, and wakes the run that waits for it. */
   private finish(run: LocalRun, status: 'completed' | 'failed' | 'canceled'): void {
     const { record } = run;
     if (isOver(record.status)) return;
@@ -470,10 +480,11 @@ export class LocalWorkflows implements WorkflowsApi {
     this.ready.delete(run);
     run.epoch += 1;
     Object.assign(record, { status, wakeAt: null, finishedAt: this.iso() });
-    for (const child of this.runs.values()) {
-      if (child.record.parentRunId === record.id) this.finish(child, 'canceled');
+    for (const step of run.steps.values()) {
+      const child = step.childRunId === null || isDone(step) ? undefined : this.runs.get(step.childRunId);
+      if (child) this.finish(child, 'canceled');
     }
     const parent = record.parentRunId === null ? undefined : this.runs.get(record.parentRunId);
-    if (parent?.record.status === 'waiting') this.park(parent, 'waiting', this.now());
+    if (parent && this.isParked(parent)) this.park(parent, 'waiting', this.now());
   }
 }
