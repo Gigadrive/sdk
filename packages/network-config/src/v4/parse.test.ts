@@ -371,8 +371,8 @@ describe('parse config v4 HTTP limits', function () {
         parseConfig(filePath, projectFolder).pipe(Effect.provide(NetworkConfigLive), Effect.provide(NodeServices.layer))
       );
       // The build hands the config to the platform as JSON.
-      const { entrypoints } = JSON.parse(JSON.stringify(config)) as typeof config;
-      return Object.fromEntries(entrypoints.map((entrypoint) => [entrypoint.path, entrypoint]));
+      expect(JSON.parse(JSON.stringify(config.entrypoints))).toEqual(config.entrypoints);
+      return Object.fromEntries(config.entrypoints.map((entrypoint) => [entrypoint.path, entrypoint]));
     } finally {
       fs.rmSync(projectFolder, { recursive: true, force: true });
     }
@@ -394,6 +394,8 @@ describe('parse config v4 HTTP limits', function () {
 
     expect(app).toHaveProperty('httpMaxWaitSeconds', 5);
     expect(app).not.toHaveProperty('httpMaxConcurrency');
+    expect(render).not.toHaveProperty('httpMaxConcurrency');
+    expect(render).not.toHaveProperty('httpMaxWaitSeconds');
     expect(render).toEqual({ path: 'render.js', runtime: 'node-22', memory: 128, maxDuration: 30, streaming: true });
   });
 
