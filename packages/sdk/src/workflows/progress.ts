@@ -24,8 +24,8 @@ const NOTE_FLUSH_MS = 1_000;
 /** The platform presumes a turn dead after 45 seconds without a sign of life. */
 const HEARTBEAT_MS = 15_000;
 
-/** Most failed tries in one report of a step. */
-const ATTEMPTS_MAX = 50;
+/** Most failed tries in one report of a step, as many as a step may have. Of one that keeps putting itself off, the latest. */
+const ATTEMPTS_MAX = 100;
 
 interface Entry {
   report: WorkflowStepReport;

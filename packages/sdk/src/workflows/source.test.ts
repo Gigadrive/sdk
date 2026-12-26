@@ -1,7 +1,12 @@
+import { execFileSync } from 'node:child_process';
+
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { captureCallSite, sourceOf } from './source';
 
+const assertThrown = () => {
+  throw new Error('no');
+};
 const at = (place: string) => sourceOf({ stack: `Error\n    at ${place}` });
 
 afterEach(() => {
@@ -55,6 +60,48 @@ describe('captureCallSite', () => {
     const callee = () => captureCallSite(callee);
     expect(sourceOf(callee())).toMatch(/source\.test\.ts:\d+$/);
     expect(Error.stackTraceLimit).toBe(limit);
+  });
+
+  it.each([
+    ['throws', () => assertThrown()],
+    ['returns the calls themselves', (_error: Error, calls: unknown) => calls],
+  ])('does without a stack that an application formats itself and that %s', (_name, prepareStackTrace) => {
+    const { prepareStackTrace: before } = Error;
+    try {
+      Object.assign(Error, { prepareStackTrace });
+      const callee = () => captureCallSite(callee);
+      expect(sourceOf(callee())).toBeUndefined();
+    } finally {
+      Object.assign(Error, { prepareStackTrace: before });
+    }
+  });
+
+  it.each([
+    ['is not there', { value: undefined, writable: true }],
+    ['cannot be changed', { value: 10, writable: false }],
+  ])('leaves a limit alone that %s', (_name, property) => {
+    const limit = Error.stackTraceLimit;
+    try {
+      Object.defineProperty(Error, 'stackTraceLimit', { ...property, configurable: true });
+      const callee = () => captureCallSite(callee);
+      expect(callee()).toBeUndefined();
+      expect(Error.stackTraceLimit).toBe(property.value);
+    } finally {
+      Object.defineProperty(Error, 'stackTraceLimit', { value: limit, writable: true, configurable: true });
+    }
+  });
+
+  it('restores the limit of a sealed Error', () => {
+    // Sealing the real one could not be undone.
+    const script = `const limit = Error.stackTraceLimit; Object.seal(Error);
+      const { captureCallSite } = await import(process.argv[1]);
+      captureCallSite(() => undefined);
+      process.stdout.write(String(Error.stackTraceLimit === limit));`;
+    const module = new URL('./source.ts', import.meta.url).href;
+    const result = execFileSync(process.execPath, ['--input-type=module', '--eval', script, module], {
+      encoding: 'utf8',
+    });
+    expect(result).toBe('true');
   });
 
   it('does without the function of V8', () => {

@@ -9,10 +9,10 @@ const StackError = Error as typeof Error & {
   stackTraceLimit?: number;
 };
 
-/** Notes who called `callee`. */
+/** Notes who called `callee`. Without an answer rather than an error: a step runs the same without it. */
 export const captureCallSite = (callee: (...args: never[]) => unknown): CallSite | undefined => {
-  if (!StackError.captureStackTrace) return undefined;
   const limit = StackError.stackTraceLimit;
+  if (!StackError.captureStackTrace || typeof limit !== 'number') return undefined;
   const site: CallSite = {};
   try {
     StackError.stackTraceLimit = 1;
@@ -21,7 +21,11 @@ export const captureCallSite = (callee: (...args: never[]) => unknown): CallSite
     // Node.js can be told to freeze its globals.
     return undefined;
   } finally {
-    if (Object.isExtensible(StackError)) StackError.stackTraceLimit = limit;
+    try {
+      StackError.stackTraceLimit = limit;
+    } catch {
+      // Then it could not be changed above either.
+    }
   }
   return site;
 };
@@ -29,6 +33,16 @@ export const captureCallSite = (callee: (...args: never[]) => unknown): CallSite
 /** Folders that builds write to and packages are installed in: a line in there is of no use to a reader. */
 const GENERATED = /(?:^|\/)(?:node_modules|\.next|\.nuxt|\.output|\.svelte-kit|\.vercel|\.turbo|dist|build|out)\//;
 const LENGTH_MAX = 512;
+
+/** The first line of a stack that names a place. An application's own `Error.prepareStackTrace` may do anything. */
+const placeOf = (site: CallSite | undefined): string | undefined => {
+  try {
+    const stack: unknown = site?.stack;
+    return typeof stack === 'string' ? stack.split('\n').find((text) => /^\s*at /.test(text)) : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 const workingDirectory = (): string => {
   const { process } = globalThis as { process?: { cwd?: () => string } };
@@ -44,9 +58,8 @@ const workingDirectory = (): string => {
  * Undefined when the code was bundled and runs without source maps, because its own file is not there then.
  */
 export const sourceOf = (site: CallSite | undefined): string | undefined => {
-  const line =
-    typeof site?.stack === 'string' ? site.stack.split('\n').find((text) => /^\s*at /.test(text)) : undefined;
-  const [, place, row] = /(?:\(|at (?:async )?)([^()]*(?:\([^()]*\)[^()]*)*):(\d+):\d+\)?$/.exec(line ?? '') ?? [];
+  const [, place, row] =
+    /(?:\(|at (?:async )?)([^()]*(?:\([^()]*\)[^()]*)*):(\d+):\d+\)?$/.exec(placeOf(site) ?? '') ?? [];
   if (place === undefined || row === undefined) return undefined;
   const root = workingDirectory();
   let file = place
