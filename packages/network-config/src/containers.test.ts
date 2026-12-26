@@ -234,6 +234,32 @@ describe('normalizeContainers', () => {
     expect(JSON.stringify(result)).toContain("Container 'app' has an invalid command");
   });
 
+  it('carries the HTTP limits of a container function', async () => {
+    const result = Result.getOrThrow(
+      await normalize({
+        web: { image: 'nginx', http_max_concurrency: 1, http_max_wait: 15 },
+        capped: { image: 'nginx', http_max_concurrency: 4 },
+      })
+    );
+
+    expect(result.entrypoints[0]).toMatchObject({ httpMaxConcurrency: 1, httpMaxWaitSeconds: 15 });
+    expect(result.entrypoints[1]).toMatchObject({ httpMaxConcurrency: 4 });
+    expect(result.entrypoints[1]).not.toHaveProperty('httpMaxWaitSeconds');
+  });
+
+  it('warns that a sidecar ignores the HTTP limits', async () => {
+    const result = Result.getOrThrow(
+      await normalize({
+        redis: { image: 'redis:7-alpine', sidecar: true, http_max_concurrency: 1, http_max_wait: 15 },
+      })
+    );
+
+    expect(result.sidecars[0]).not.toHaveProperty('httpMaxConcurrency');
+    expect(result.warnings).toEqual([
+      "Sidecar 'redis' ignores http_max_concurrency, http_max_wait: those settings apply to container functions only.",
+    ]);
+  });
+
   it('collects sidecars with their memory and warns about function-only settings', async () => {
     const result = Result.getOrThrow(
       await normalize({

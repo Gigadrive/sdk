@@ -401,9 +401,9 @@ export const normalizeContainers = Effect.fn('normalizeContainers')(function* (
     const spec = yield* toContainerSpec(name, container, projectFolder);
 
     if (container.sidecar === true) {
-      const ignored = (['max_duration', 'streaming', 'schedule'] as const).filter(
-        (key) => container[key] !== undefined
-      );
+      const ignored = (
+        ['max_duration', 'http_max_concurrency', 'http_max_wait', 'streaming', 'schedule'] as const
+      ).filter((key) => container[key] !== undefined);
       if (ignored.length > 0) {
         warnings.push(
           `Sidecar '${name}' ignores ${ignored.join(', ')}: those settings apply to container functions only.`
@@ -419,6 +419,8 @@ export const normalizeContainers = Effect.fn('normalizeContainers')(function* (
       runtime: CONTAINER_RUNTIME,
       memory: container.memory ?? DEFAULT_CONTAINER_MEMORY_MB,
       maxDuration: container.max_duration ?? DEFAULT_FUNCTION_DURATION_SECONDS,
+      ...(container.http_max_concurrency !== undefined && { httpMaxConcurrency: container.http_max_concurrency }),
+      ...(container.http_max_wait !== undefined && { httpMaxWaitSeconds: container.http_max_wait }),
       streaming: container.streaming ?? true,
       ...(container.schedule !== undefined && { schedule: container.schedule }),
       container: spec,

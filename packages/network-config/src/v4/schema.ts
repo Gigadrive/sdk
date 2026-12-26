@@ -1,4 +1,9 @@
-import { DATABASE_NAME_PATTERN, MAX_FUNCTION_DURATION_SECONDS } from '../normalized-config';
+import {
+  DATABASE_NAME_PATTERN,
+  MAX_FUNCTION_DURATION_SECONDS,
+  MAX_FUNCTION_HTTP_CONCURRENCY,
+  MAX_FUNCTION_HTTP_WAIT_SECONDS,
+} from '../normalized-config';
 
 export const schema = {
   $schema: 'http://json-schema.org/draft-07/schema#',
@@ -147,6 +152,20 @@ export const schema = {
               'The maximum lifetime in seconds of one HTTP request, response stream, or WebSocket connection. Defaults to 30. The reusable execution environment is not terminated with the invocation.',
             maximum: MAX_FUNCTION_DURATION_SECONDS,
             minimum: 1,
+          },
+          http_max_concurrency: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_FUNCTION_HTTP_CONCURRENCY,
+            description:
+              'The most HTTP requests in flight on one copy of the function, a whole number from 1 to 32. It covers every route to the function; WebSocket connections do not count. A lower limit does not raise the number of copies the plan allows. When omitted, the platform default applies. A change takes effect with a new deployment.',
+          },
+          http_max_wait: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_FUNCTION_HTTP_WAIT_SECONDS,
+            description:
+              'How long an HTTP request may wait for a free slot on a copy of the function before it is sent there, in whole seconds from 1 to 30. After that it is refused with status 503. The wait does not count toward `max_duration`. When omitted, the platform default applies. A change takes effect with a new deployment.',
           },
           runtime: {
             anyOf: [{ $ref: '#/$defs/runtimes' }, { const: 'docker' }],
@@ -360,6 +379,20 @@ export const schema = {
             minimum: 1,
             maximum: MAX_FUNCTION_DURATION_SECONDS,
             description: 'Maximum lifetime in seconds of one request. Container functions only.',
+          },
+          http_max_concurrency: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_FUNCTION_HTTP_CONCURRENCY,
+            description:
+              'The most HTTP requests in flight on one copy of the container, a whole number from 1 to 32. It covers every route to the container; WebSocket connections do not count. A lower limit does not raise the number of copies the plan allows. When omitted, the platform default applies. A change takes effect with a new deployment. Container functions only.',
+          },
+          http_max_wait: {
+            type: 'integer',
+            minimum: 1,
+            maximum: MAX_FUNCTION_HTTP_WAIT_SECONDS,
+            description:
+              'How long an HTTP request may wait for a free slot on a copy of the container before it is sent there, in whole seconds from 1 to 30. After that it is refused with status 503. The wait does not count toward `max_duration`. When omitted, the platform default applies. A change takes effect with a new deployment. Container functions only.',
           },
           streaming: {
             type: 'boolean',

@@ -200,6 +200,16 @@ export interface ConfigV4Container {
   memory?: number;
   /** Maximum lifetime of one request, in seconds. Container functions only. */
   max_duration?: number;
+  /**
+   * Most HTTP requests in flight on one copy of the container, a whole number from 1 to 32. See
+   * {@link ConfigV4FunctionSettings.http_max_concurrency}. Container functions only.
+   */
+  http_max_concurrency?: number;
+  /**
+   * How long an HTTP request may wait for a free slot, in whole seconds from 1 to 30. See
+   * {@link ConfigV4FunctionSettings.http_max_wait}. Container functions only.
+   */
+  http_max_wait?: number;
   /** Stream responses. Defaults to `true`. Container functions only. */
   streaming?: boolean;
   /** Run on a timer, like a function `schedule`. Container functions only. */
@@ -451,6 +461,31 @@ export interface ConfigV4FunctionSettings {
    * underlying execution environment after the invocation finishes.
    */
   max_duration?: number;
+  /**
+   * Most HTTP requests in flight on one copy of the function, a whole number from 1 to 32. When omitted, the
+   * platform default applies. A change takes effect with a new deployment.
+   *
+   * The limit covers every route to the function, cheap requests included, so give expensive work a function
+   * of its own. WebSocket connections do not count. A lower limit does not raise the number of copies the
+   * plan allows.
+   *
+   * @example
+   * ```yaml
+   * functions:
+   *   src/render.ts:
+   *     runtime: node-22
+   *     http_max_concurrency: 1
+   *     http_max_wait: 15
+   * ```
+   */
+  http_max_concurrency?: number;
+  /**
+   * How long an HTTP request may wait for a free slot on a copy of the function before it is sent there, in
+   * whole seconds from 1 to 30. After that it is refused with status 503. The wait does not count toward
+   * `max_duration`. When omitted, the platform default applies. A change takes effect with a new
+   * deployment.
+   */
+  http_max_wait?: number;
   /**
    * The runtime to use for the function. `docker` builds the matched file as a
    * Dockerfile, with its directory as the build context, and runs the image as
