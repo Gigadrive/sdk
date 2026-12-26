@@ -1,5 +1,18 @@
 # gigadrive
 
+## 3.3.0
+
+### Minor Changes
+
+- Choose a ZIP deployment environment with `gigadrive deploy --target preview|production` or the SDK's `deployments.create({ applicationId, target })`. ZIP uploads still default to Preview. Use `--json` to read the selected target and final deployment status. ([#717](https://github.com/Gigadrive/sdk/pull/717))
+
+  `CreateDeploymentInput` is now a union that prevents combining `target` with `gitSource`. If you extended the previous interface, use a type intersection instead.
+
+### Patch Changes
+
+- Updated dependencies [[`6b1ffb2`](https://github.com/Gigadrive/sdk/commit/6b1ffb212330c27bda1c52f318564f08a5f4da9a)]:
+  - @gigadrive/sdk@0.23.0
+
 ## 3.2.2
 
 ### Patch Changes
