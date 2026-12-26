@@ -1,6 +1,6 @@
 {
   "name": "@gigadrive/workflow-world",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Runs Workflow SDK apps on Gigadrive Network",
   "keywords": [
     "gigadrive",

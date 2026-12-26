@@ -1,6 +1,6 @@
 {
   "name": "@gigadrive/sdk",
-  "version": "0.20.4",
+  "version": "0.21.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/Gigadrive/sdk.git",
