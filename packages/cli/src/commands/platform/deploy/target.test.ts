@@ -5,6 +5,7 @@ import { Console, Effect, FileSystem, Layer, Option, References, Result, Stream 
 import { Command } from 'effect/cli';
 import { describe, expect, it } from 'vitest';
 import { platformCommand } from '..';
+import { NotAuthenticatedError } from '../../../errors';
 import { ApiClientService, toApiRequestError } from '../../../services/api-client';
 import { ArchiveService } from '../../../services/archive';
 import { DeploymentApiService } from '../../../services/deployment-api';
@@ -25,7 +26,13 @@ const cli = Command.runWith(Command.make('gigadrive').pipe(Command.withSubcomman
 // Exercise the CLI parser, deployment service and SDK down to the actual HTTP bodies.
 async function run(
   args: string[],
-  options: { deny?: string; failedBuild?: boolean; unlinked?: boolean; tokenFailure?: number } = {}
+  options: {
+    deny?: string;
+    failedBuild?: boolean;
+    unlinked?: boolean;
+    tokenFailure?: number;
+    storedFailure?: { after: string; retryable: boolean };
+  } = {}
 ) {
   const calls: { path: string; body: unknown }[] = [];
   const stdout: string[] = [];
@@ -91,10 +98,20 @@ async function run(
       }
     },
   });
+  let refreshFailed = false;
   const api = Layer.succeed(
     ApiClientService,
     ApiClientService.of({
-      getClient: Effect.succeed(client),
+      getClient: Effect.suspend(() => {
+        if (options.storedFailure && !refreshFailed && calls.at(-1)?.path === options.storedFailure.after) {
+          refreshFailed = true;
+          events.push('Stored sign-in refresh failed');
+          return Effect.fail(
+            new NotAuthenticatedError({ message: 'Refresh failed', retryable: options.storedFailure.retryable })
+          );
+        }
+        return Effect.succeed(client);
+      }),
       request: (call) => Effect.tryPromise({ try: () => call(client), catch: toApiRequestError }),
     })
   );
@@ -244,6 +261,34 @@ describe('ZIP deployment targets', () => {
     expect(failed).toBe(true);
     expect(stdout).toEqual([]);
     expect(stderr.join(' ')).toContain('OAuth2 token request failed (401)');
+  });
+
+  it('recovers when a stored sign-in refresh temporarily fails after upload', async () => {
+    const { failed, stdout, events } = await run(['deploy', '--json', '--target', 'production'], {
+      storedFailure: { after: 'POST /deployments/dep/upload/complete', retryable: true },
+    });
+    expect(failed).toBe(false);
+    expect(events).toContain('Stored sign-in refresh failed');
+    expect(events.filter((event) => event === 'POST /deployments')).toHaveLength(1);
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({ status: 'ACTIVE', target: 'production' });
+  });
+
+  it('stops polling when a stored sign-in is rejected', async () => {
+    const { failed, stderr, stdout } = await run(['deploy', '--json'], {
+      storedFailure: { after: 'POST /deployments/dep/upload/complete', retryable: false },
+    });
+    expect(failed).toBe(true);
+    expect(stdout).toEqual([]);
+    expect(stderr).toContain('Authentication failed: Refresh failed');
+  });
+
+  it('keeps an active deployment successful when hostname lookup cannot authenticate', async () => {
+    const { failed, events, stdout } = await run(['deploy', '--json'], {
+      storedFailure: { after: 'GET /deployments/dep/logs', retryable: false },
+    });
+    expect(failed).toBe(false);
+    expect(events).toContain('Stored sign-in refresh failed');
+    expect(JSON.parse(stdout.join('\n'))).toEqual({ deploymentId: 'dep', target: 'preview', status: 'ACTIVE' });
   });
 
   it('reports the final target and fails the command for a failed build', async () => {

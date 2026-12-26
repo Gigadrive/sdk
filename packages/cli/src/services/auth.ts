@@ -349,6 +349,7 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
             }),
           catch: (error) =>
             new TokenRefreshError({
+              retryable: true,
               message: `Token refresh request failed: ${error instanceof Error ? error.message : String(error)}`,
             }),
         });
@@ -370,7 +371,8 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
           }
           const body = yield* Effect.tryPromise({
             try: () => response.text(),
-            catch: () => new TokenRefreshError({ message: 'Failed to read refresh error response' }),
+            catch: () =>
+              new TokenRefreshError({ message: 'Failed to read refresh error response', statusCode: response.status }),
           });
           return yield* Effect.fail(
             new TokenRefreshError({
@@ -436,7 +438,15 @@ export class AuthService extends Context.Service<AuthService>()('AuthService', {
       yield* Effect.logDebug('Access token expired, expiring or not available. Refreshing it.');
       const spent = Option.isSome(stored) ? (stored.value.accessToken ?? null) : null;
       yield* refreshLocked(spent).pipe(
-        Effect.catchTag('TokenRefreshError', (err) => Effect.fail(new NotAuthenticatedError({ message: err.message })))
+        Effect.catchTag('TokenRefreshError', (err) =>
+          Effect.fail(
+            new NotAuthenticatedError({
+              message: err.message,
+              retryable:
+                err.retryable || err.statusCode === 429 || (err.statusCode !== undefined && err.statusCode >= 500),
+            })
+          )
+        )
       );
 
       if (!accessToken) {

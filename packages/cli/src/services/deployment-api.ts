@@ -27,7 +27,7 @@ export class DeploymentApiService extends Context.Service<DeploymentApiService>(
     const apiClient = yield* ApiClientService;
 
     const getClient = apiClient.getClient.pipe(
-      Effect.mapError((err) => new DeploymentAuthError({ message: `Authentication failed: ${err.message}` }))
+      Effect.mapError((err) => new DeploymentAuthError({ message: err.message, retryable: err.retryable }))
     );
 
     const createDeployment = Effect.fn('DeploymentApiService.createDeployment')(function* (

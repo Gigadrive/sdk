@@ -469,6 +469,22 @@ describe('AuthService.getAccessToken refresh margin', () => {
     expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/token'))).toHaveLength(1);
   });
 
+  it.each([
+    [503, true],
+    [429, true],
+    [401, false],
+    [400, false],
+  ] as const)('marks a stored refresh failure with status %i as retryable=%s', async (status, retryable) => {
+    stubFetch([jsonResponse(status, {})]);
+    const layer = makeAuthTestLayer(Option.some({ refreshToken: 'test' }));
+    const error = await AuthService.use((auth) => auth.getAccessToken).pipe(
+      Effect.provide(layer),
+      Effect.flip,
+      Effect.runPromise
+    );
+    expect(error).toMatchObject({ _tag: 'NotAuthenticatedError', retryable });
+  });
+
   it('fails the refresh when the rotated token cannot be saved', async () => {
     stubFetch([jsonResponse(200, { access_token: 'fresh-token', refresh_token: 'rt-456', expires_in: 300 })]);
     const files = new Map([

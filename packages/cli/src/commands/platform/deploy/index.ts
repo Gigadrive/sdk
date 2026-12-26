@@ -312,9 +312,12 @@ const pollDeployment = (deploymentId: DeploymentId) =>
     // Poll in a loop until terminal status
     while (true) {
       // Check status
-      const newStatus = yield* deploymentApi
-        .getDeploymentStatus(deploymentId)
-        .pipe(Effect.catchTag('DeploymentStatusError', () => Effect.succeed(lastStatus)));
+      const newStatus = yield* deploymentApi.getDeploymentStatus(deploymentId).pipe(
+        Effect.catchTags({
+          DeploymentStatusError: () => Effect.succeed(lastStatus),
+          DeploymentAuthError: (err) => (err.retryable ? Effect.succeed(lastStatus) : Effect.fail(err)),
+        })
+      );
 
       if (newStatus !== lastStatus) {
         lastStatus = newStatus;
@@ -323,9 +326,13 @@ const pollDeployment = (deploymentId: DeploymentId) =>
       }
 
       // Fetch logs
-      const logsPage = yield* deploymentApi
-        .getLogs(deploymentId, { offset: logOffset, limit: 100 })
-        .pipe(Effect.catchTag('DeploymentLogsFetchError', () => Effect.succeed(null)));
+      const logsPage = yield* deploymentApi.getLogs(deploymentId, { offset: logOffset, limit: 100 }).pipe(
+        Effect.catchTags({
+          DeploymentLogsFetchError: () => Effect.succeed(null),
+          DeploymentAuthError: (err) =>
+            err.retryable || newStatus === 'ACTIVE' || newStatus === 'FAILED' ? Effect.succeed(null) : Effect.fail(err),
+        })
+      );
 
       if (logsPage) {
         for (const logEntry of logsPage.items) {
@@ -338,9 +345,12 @@ const pollDeployment = (deploymentId: DeploymentId) =>
       if (newStatus === 'ACTIVE') {
         // Print the real per-deployment `*.gigadrive.app` hostname. Hostname
         // lookup is best-effort — a failure here must not fail a successful deploy.
-        const hostnames = yield* deploymentApi
-          .getHostnames(deploymentId)
-          .pipe(Effect.catchTag('DeploymentHostnamesFetchError', () => Effect.succeed([])));
+        const hostnames = yield* deploymentApi.getHostnames(deploymentId).pipe(
+          Effect.catchTags({
+            DeploymentHostnamesFetchError: () => Effect.succeed([]),
+            DeploymentAuthError: () => Effect.succeed([]),
+          })
+        );
         const active = hostnames.find((h) => h.active) ?? hostnames.at(0);
         if (active) {
           const url = `https://${active.hostname}`;
