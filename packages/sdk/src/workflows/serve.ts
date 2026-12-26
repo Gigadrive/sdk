@@ -20,6 +20,8 @@ export interface ServeOptions extends WorkflowScopeOptions {
 /** The queue name in the signature of a request that asks which workflows a deployment has. */
 const MANIFEST_SIGNATURE_NAME = '$workflows-manifest';
 const QUEUE_PREFIX = 'workflow.';
+/** The platform names every request to a deployment with it, and files log lines under that name. */
+const REQUEST_ID_HEADER = 'x-request-id';
 const PROTOCOL = 1;
 
 type Message =
@@ -110,6 +112,7 @@ export const serve = (
     headers: Headers
   ): Promise<Response> => {
     const deploymentId = headers.get(QUEUE_DELIVERY_HEADERS.deploymentId);
+    const requestId = headers.get(REQUEST_ID_HEADER);
     const begun = await api().beginTurn(
       runId,
       {
@@ -118,6 +121,7 @@ export const serve = (
         grouped: headers.has(QUEUE_DELIVERY_HEADERS.groupKey),
         maxAttempts: definition.manifest.maxAttempts,
         ...(deploymentId ? { deploymentId } : {}),
+        ...(requestId ? { requestId } : {}),
       },
       scope
     );

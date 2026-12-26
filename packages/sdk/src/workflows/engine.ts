@@ -3,6 +3,7 @@ import { durationToMilliseconds, durationToSeconds } from '../queues/encoding';
 import { isNonRetryable, retryLaterSeconds } from '../queues/errors';
 import type {
   WorkflowErrorRecord,
+  WorkflowFailedAttempt,
   WorkflowStepRecord,
   WorkflowStepReport,
   WorkflowTurn,
@@ -23,6 +24,7 @@ import { StepFailedError, StepTimeoutError, toErrorRecord } from './errors';
 import { copyJson, serialize } from './json';
 import { ProgressLog, type SendCheckpoint, TurnLostError } from './progress';
 import { validateInput } from './schema';
+import { type CallSite, captureCallSite, sourceOf } from './source';
 import type { StartedRun, StepContext, StepOptions, TriggerOptions, WorkflowSteps } from './types';
 
 /** What one turn of a run is executed with. */
@@ -50,6 +52,8 @@ const YEAR_SECONDS = 31_536_000;
 const STEP_ID_MAX_LENGTH = 256;
 /** The workflow is taken to wait only after it did nothing for this long. */
 const QUIET_MS = 20;
+/** Characters kept of the message of a try that failed. The step itself keeps its last error in full. */
+const ATTEMPT_MESSAGE_MAX = 1_000;
 /** How long a finished step's turn is kept for code that has not reached the step again. */
 const REACH_GRACE_MS = 200;
 
@@ -113,6 +117,9 @@ class Turn {
   /** The ids given out so far, and how many steps of each name there are. */
   private readonly ids = new Set<string>();
   private readonly names = new Map<string, number>();
+  /** Where the step that is being entered is called, and where the ones without a record were. */
+  private callSite: CallSite | undefined;
+  private readonly sources = new Map<string, string>();
   /** Steps that wait for something outside of this turn. */
   private readonly waiting = new Map<string, { wakeAt: number | null }>();
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
@@ -357,6 +364,8 @@ class Turn {
     this.names.set(name, count);
     this.ids.add(id);
     const record = this.records.get(id);
+    const source = record ? undefined : sourceOf(this.callSite);
+    if (source !== undefined) this.sources.set(id, source);
     if (record && record.type !== type) {
       throw new ConfigurationError(
         `Step "${id}" was a "${record.type}" step when the run started and is a "${type}" step now. Runs that already started need the steps they started with: use a new step name.`
@@ -376,9 +385,15 @@ class Turn {
     return undefined;
   }
 
+  /** Adds where the step is called. Every report has it, since a later one may replace the first. */
+  private located(report: WorkflowStepReport): WorkflowStepReport {
+    const source = this.sources.get(report.id);
+    return source === undefined ? report : { ...report, source };
+  }
+
   /** Saves how a step ended, and returns it to the workflow in its turn. */
   private async finish(report: WorkflowStepReport): Promise<unknown> {
-    await this.log.save({ ...report, finishedAt: this.iso(this.now()) });
+    await this.log.save(this.located({ ...report, finishedAt: this.iso(this.now()) }));
     if (this.over) return never();
     const { id, error, output } = report;
     return this.handOut(id, () => {
@@ -410,7 +425,7 @@ class Turn {
       return promise;
     };
     type StepFn = (context: StepContext) => unknown;
-    return {
+    const steps: WorkflowSteps = {
       run: <T>(name: string, ...args: [StepFn] | [StepOptions, StepFn]) =>
         step<T>(() => {
           const [options, fn] = args.length === 1 ? [{}, args[0]] : args;
@@ -449,6 +464,19 @@ class Turn {
           })
         ),
     };
+    for (const [name, call] of Object.entries(steps) as [string, (...args: unknown[]) => unknown][]) {
+      const located = (...args: unknown[]) => {
+        // The step is entered before the call returns, so no other call can come in between.
+        this.callSite = captureCallSite(located);
+        try {
+          return call(...args);
+        } finally {
+          this.callSite = undefined;
+        }
+      };
+      Object.assign(steps, { [name]: located });
+    }
+    return steps;
   }
 
   private async sleep(name: string, until: () => number): Promise<unknown> {
@@ -460,13 +488,9 @@ class Turn {
       const now = this.now();
       wakeAt = until();
       if (wakeAt - now > YEAR_SECONDS * 1000) throw new ConfigurationError(`Step "${id}" sleeps longer than a year`);
-      this.log.note({
-        id,
-        type: 'sleep',
-        status: 'waiting',
-        wakeAt: this.iso(wakeAt),
-        startedAt: this.iso(now),
-      });
+      this.log.note(
+        this.located({ id, type: 'sleep', status: 'waiting', wakeAt: this.iso(wakeAt), startedAt: this.iso(now) })
+      );
     }
     if (wakeAt > this.now()) await this.wait(id, wakeAt, true);
     return this.finish({ id, type: 'sleep', status: 'completed' });
@@ -480,14 +504,16 @@ class Turn {
       const seconds = timeout === undefined ? DEFAULT_EVENT_TIMEOUT_SECONDS : durationToSeconds(timeout);
       if (seconds > YEAR_SECONDS) throw new ConfigurationError(`Step "${id}" waits longer than a year`);
       const now = this.now();
-      this.log.note({
-        id,
-        type: 'event',
-        status: 'waiting',
-        event,
-        wakeAt: this.iso(now + seconds * 1000),
-        startedAt: this.iso(now),
-      });
+      this.log.note(
+        this.located({
+          id,
+          type: 'event',
+          status: 'waiting',
+          event,
+          wakeAt: this.iso(now + seconds * 1000),
+          startedAt: this.iso(now),
+        })
+      );
     }
     // Only the platform knows which events arrived, so the next turn begins with the answer.
     return this.wait(id, null, false);
@@ -510,7 +536,9 @@ class Turn {
         const invoke: WorkflowStepReport['invoke'] = { workflow: definition.manifest.name };
         if (start.input !== undefined) invoke.input = start.input;
         if (start.concurrencyKey !== undefined) invoke.concurrencyKey = start.concurrencyKey;
-        await this.log.save({ id, type: 'invoke', status: 'waiting', invoke, startedAt: this.iso(this.now()) });
+        await this.log.save(
+          this.located({ id, type: 'invoke', status: 'waiting', invoke, startedAt: this.iso(this.now()) })
+        );
       } catch (error) {
         // The input is invalid, or no deployment has registered the workflow.
         return await this.finish({ id, type: 'invoke', status: 'failed', error: toErrorRecord(error) });
@@ -553,20 +581,29 @@ class Turn {
     for (; ; attempt += 1) {
       const ended = await this.attempt(id, attempt, maxAttempts, timeoutMs, fn);
       if ('report' in ended) return this.finish(ended.report);
-      const { error, laterSeconds } = ended;
-      const base = { id, type: 'run', attempt } as const;
+      const { error, laterSeconds, startedAt } = ended;
+      const thrown = toErrorRecord(error);
+      const failed: WorkflowFailedAttempt = {
+        number: attempt,
+        startedAt,
+        finishedAt: this.iso(this.now()),
+        error: { name: thrown.name, message: thrown.message.slice(0, ATTEMPT_MESSAGE_MAX) },
+      };
+      const base = { id, type: 'run', attempt, startedAt, error: thrown } as const;
       const final = isNonRetryable(error) || error instanceof ConfigurationError;
       if (laterSeconds === null && (final || attempt >= maxAttempts)) {
-        return this.finish({ ...base, status: 'failed', error: toErrorRecord(error) });
+        return this.finish({ ...base, attempts: [failed], status: 'failed' });
       }
       const delayMs = laterSeconds === null ? backoffDelay(backoff, attempt) : laterSeconds * 1000;
       const wakeAt = this.now() + Math.min(delayMs, YEAR_SECONDS * 1000);
-      this.log.note({
-        ...base,
-        status: laterSeconds === null ? 'retrying' : 'waiting',
-        error: toErrorRecord(error),
-        wakeAt: this.iso(wakeAt),
-      });
+      this.log.note(
+        this.located({
+          ...base,
+          attempts: [failed],
+          status: laterSeconds === null ? 'retrying' : 'waiting',
+          wakeAt: this.iso(wakeAt),
+        })
+      );
       if (laterSeconds !== null) attempt -= 1;
       await this.wait(id, wakeAt, true);
     }
@@ -588,7 +625,7 @@ class Turn {
     maxAttempts: number,
     timeoutMs: number,
     fn: (context: StepContext) => unknown
-  ): Promise<{ report: WorkflowStepReport } | { error: unknown; laterSeconds: number | null }> {
+  ): Promise<{ report: WorkflowStepReport } | { error: unknown; laterSeconds: number | null; startedAt: string }> {
     if (this.over) return never();
     if (!this.hasTime(timeoutMs)) {
       this.outOfTime = true;
@@ -604,7 +641,7 @@ class Turn {
     this.abort.signal.addEventListener('abort', cancel, { once: true });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const running: WorkflowStepReport = { ...base, status: 'running' };
+      const running = this.located({ ...base, status: 'running' });
       // A step that may run only once has to be on record before it does anything.
       if (maxAttempts === 1) await this.log.save(running);
       else this.log.note(running);
@@ -643,7 +680,7 @@ class Turn {
       return { report };
     } catch (error) {
       if (this.over) return await never();
-      return { error, laterSeconds: retryLaterSeconds(error) };
+      return { error, laterSeconds: retryLaterSeconds(error), startedAt: base.startedAt };
     } finally {
       clearTimeout(timer);
       this.abort.signal.removeEventListener('abort', cancel);

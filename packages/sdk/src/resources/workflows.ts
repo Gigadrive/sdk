@@ -160,6 +160,8 @@ export interface WorkflowTurnInput {
   /** Whether the delivery holds the run's concurrency lane. */
   grouped?: boolean;
   maxAttempts?: number;
+  /** The request that executes the turn. The platform finds the run's log lines by it. */
+  requestId?: string;
 }
 
 /** @internal A run as its turn starts. Finished steps come first, in the order they finished. */
@@ -178,12 +180,24 @@ export type WorkflowTurnResult =
   /** Nothing to do for this message. */
   | { status: 'skip'; reason: string };
 
+/** @internal A try of a step that failed. */
+export interface WorkflowFailedAttempt {
+  number: number;
+  startedAt: string;
+  finishedAt: string;
+  error: WorkflowErrorRecord;
+}
+
 /** @internal The state of a step as the engine reports it. */
 export interface WorkflowStepReport {
   id: string;
   type: WorkflowStepRecord['type'];
   status: WorkflowStepRecord['status'];
   attempt?: number;
+  /** Tries that failed since the last report of the step that was saved. */
+  attempts?: WorkflowFailedAttempt[];
+  /** Where the workflow calls the step, such as `src/workflows/order.ts:12`. */
+  source?: string;
   output?: unknown;
   error?: WorkflowErrorRecord;
   event?: string;

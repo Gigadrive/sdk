@@ -24,6 +24,9 @@ const NOTE_FLUSH_MS = 1_000;
 /** The platform presumes a turn dead after 45 seconds without a sign of life. */
 const HEARTBEAT_MS = 15_000;
 
+/** Most failed tries in one report of a step. */
+const ATTEMPTS_MAX = 50;
+
 interface Entry {
   report: WorkflowStepReport;
   bytes: number;
@@ -78,9 +81,16 @@ export class ProgressLog {
   /** Records a state that may be saved together with the next one, or within a second. */
   note(report: WorkflowStepReport): void {
     if (this.closed) return;
-    this.queue.delete(report.id);
-    this.queue.set(report.id, { report, bytes: sizeOf(report) });
+    this.replace(report);
     this.flushTimer ??= setTimeout(() => this.flush(), NOTE_FLUSH_MS);
+  }
+
+  /** Queues a report in place of an older one of the step, whose failed tries it takes over. */
+  private replace(report: WorkflowStepReport, settle?: Entry['settle']): void {
+    const attempts = [...(this.queue.get(report.id)?.report.attempts ?? []), ...(report.attempts ?? [])];
+    const merged = attempts.length > 0 ? { ...report, attempts: attempts.slice(-ATTEMPTS_MAX) } : report;
+    this.queue.delete(report.id);
+    this.queue.set(report.id, { report: merged, bytes: sizeOf(merged), settle });
   }
 
   /**
@@ -89,8 +99,7 @@ export class ProgressLog {
    */
   save(report: WorkflowStepReport): Promise<void> {
     return new Promise((saved, refused) => {
-      this.queue.delete(report.id);
-      this.queue.set(report.id, { report, bytes: sizeOf(report), settle: { saved, refused } });
+      this.replace(report, { saved, refused });
       this.flush();
     });
   }

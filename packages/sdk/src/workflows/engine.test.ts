@@ -290,6 +290,69 @@ describe('saving', () => {
   });
 });
 
+describe('what a report says about a step', () => {
+  const failing = (times: number) => {
+    let calls = 0;
+    return () => {
+      calls += 1;
+      if (calls <= times) throw new Error(`try ${String(calls)}`);
+      return 'done';
+    };
+  };
+
+  it('lists every try that failed with its own times, also those a later report replaced', async () => {
+    // The first request is on its way while the step fails twice, so one report has to tell both.
+    const { reports } = await execute(
+      async ({ step }) => {
+        void step.run('first', () => 1);
+        await later(5);
+        await step.run('flaky', { retryDelay: 0.03 }, failing(2));
+      },
+      { send: () => later(200) }
+    );
+    const flaky = reports.filter(({ id }) => id === 'flaky');
+    const attempts = flaky.flatMap((report) => report.attempts ?? []);
+    expect(attempts).toMatchObject([
+      { number: 1, error: { name: 'Error', message: 'try 1' } },
+      { number: 2, error: { name: 'Error', message: 'try 2' } },
+    ]);
+    const [first, second] = attempts.map(({ startedAt, finishedAt }) => [startedAt, finishedAt].map(Date.parse));
+    expect(first?.[1]).toBeGreaterThanOrEqual(first?.[0] ?? NaN);
+    expect(second?.[0]).toBeGreaterThan(first?.[1] ?? NaN);
+    expect(Date.parse(flaky.at(-1)?.startedAt ?? '')).toBeGreaterThan(second?.[1] ?? NaN);
+  });
+
+  it('lists a failed try once when it was saved, without its stack', async () => {
+    const { reports } = await execute(({ step }) => step.run('flaky', { maxAttempts: 1 }, failing(1)));
+    const attempts = reports.flatMap((report) => report.attempts ?? []);
+    expect(attempts).toEqual([
+      expect.objectContaining({ number: 1, error: { name: 'Error', message: 'try 1' } }) as unknown,
+    ]);
+  });
+
+  it('names the file and line that call a new step, whatever its kind', async () => {
+    const target = workflow({ name: 'target' }, () => undefined);
+    const { reports } = await execute(
+      ({ step }) =>
+        Promise.all([
+          step.run('a', () => 1),
+          step.run('a', { maxAttempts: 1 }, () => 2),
+          step.sleep('nap', '1h'),
+          step.waitForEvent('go'),
+          step.invoke('call', target),
+          step.run('known', () => 3),
+        ]),
+      { steps: [stepRecord({ id: 'known', status: 'running' })] }
+    );
+    const sources = new Map(reports.map(({ id, source }) => [id, source]));
+    const place = /^packages\/sdk\/src\/workflows\/engine\.test\.ts:\d+$/;
+    for (const id of ['a', 'a#2', 'nap', 'go', 'call']) expect(sources.get(id)).toMatch(place);
+    expect(new Set(['a', 'a#2', 'nap', 'go', 'call'].map((id) => sources.get(id))).size).toBe(5);
+    // The platform has the one of the turn that reached it first.
+    expect(sources.get('known')).toBeUndefined();
+  });
+});
+
 describe('ending a turn', () => {
   it('suspends when every branch waits, naming the steps', async () => {
     const { outcome, reports } = await execute(({ step }) =>
