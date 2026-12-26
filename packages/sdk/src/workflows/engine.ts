@@ -391,9 +391,14 @@ class Turn {
     return source === undefined ? report : { ...report, source };
   }
 
+  /** When what started at `startedAt` ended, which is now. */
+  private endOf(startedAt?: string | null): string {
+    return this.iso(Math.max(this.now(), startedAt ? Date.parse(startedAt) : 0));
+  }
+
   /** Saves how a step ended, and returns it to the workflow in its turn. */
   private async finish(report: WorkflowStepReport): Promise<unknown> {
-    await this.log.save(this.located({ ...report, finishedAt: this.iso(this.now()) }));
+    await this.log.save(this.located({ ...report, finishedAt: this.endOf(report.startedAt) }));
     if (this.over) return never();
     const { id, error, output } = report;
     return this.handOut(id, () => {
@@ -578,15 +583,18 @@ class Turn {
       if (wakeAt > this.now()) await this.wait(id, wakeAt, true);
     }
 
+    // Tries are told apart by when they started, and one without a pause may follow within the same millisecond.
+    let earliest = 0;
     for (; ; attempt += 1) {
-      const ended = await this.attempt(id, attempt, maxAttempts, timeoutMs, fn);
+      const ended = await this.attempt(id, attempt, maxAttempts, timeoutMs, earliest, fn);
       if ('report' in ended) return this.finish(ended.report);
       const { error, laterSeconds, startedAt } = ended;
+      earliest = Date.parse(startedAt) + 1;
       const thrown = toErrorRecord(error);
       const failed: WorkflowFailedAttempt = {
         number: attempt,
         startedAt,
-        finishedAt: this.iso(this.now()),
+        finishedAt: this.endOf(startedAt),
         error: { name: thrown.name, message: thrown.message.slice(0, ATTEMPT_MESSAGE_MAX) },
       };
       const base = { id, type: 'run', attempt, startedAt, error: thrown } as const;
@@ -624,6 +632,7 @@ class Turn {
     attempt: number,
     maxAttempts: number,
     timeoutMs: number,
+    earliest: number,
     fn: (context: StepContext) => unknown
   ): Promise<{ report: WorkflowStepReport } | { error: unknown; laterSeconds: number | null; startedAt: string }> {
     if (this.over) return never();
@@ -635,7 +644,7 @@ class Turn {
     this.active += 1;
     this.started += 1;
     const startedAt = Date.now();
-    const base = { id, type: 'run', attempt, startedAt: this.iso(this.now()) } as const;
+    const base = { id, type: 'run', attempt, startedAt: this.iso(Math.max(this.now(), earliest)) } as const;
     const controller = new AbortController();
     const cancel = () => controller.abort(this.abort.signal.reason);
     this.abort.signal.addEventListener('abort', cancel, { once: true });

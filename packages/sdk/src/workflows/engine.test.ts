@@ -4,7 +4,7 @@ import { ApiError } from '../errors';
 import type { WorkflowCheckpoint, WorkflowStepRecord, WorkflowStepReport, WorkflowTurn } from '../resources/workflows';
 import { definitionOf } from './definition';
 import { executeTurn, type TurnOptions } from './engine';
-import { workflow } from './index';
+import { RetryLaterError, workflow } from './index';
 import type { WorkflowContext } from './types';
 
 type Saved = Pick<WorkflowCheckpoint, 'steps' | 'outcome'>;
@@ -320,6 +320,28 @@ describe('what a report says about a step', () => {
     expect(first?.[1]).toBeGreaterThanOrEqual(first?.[0] ?? NaN);
     expect(second?.[0]).toBeGreaterThan(first?.[1] ?? NaN);
     expect(Date.parse(flaky.at(-1)?.startedAt ?? '')).toBeGreaterThan(second?.[1] ?? NaN);
+  });
+
+  it('starts every try after the one before, also when all of them fall into one millisecond', async () => {
+    let calls = 0;
+    const { reports } = await execute(
+      ({ step }) =>
+        step.run('flaky', () => {
+          calls += 1;
+          if (calls < 4) throw new RetryLaterError(0);
+        }),
+      { now: () => 1_000 }
+    );
+    const attempts = reports.flatMap((report) => report.attempts ?? []);
+    const last = reports.at(-1);
+    expect(last?.status).toBe('completed');
+    const tries = [...attempts, last].map((entry) => [entry?.startedAt, entry?.finishedAt]);
+    expect(tries.map((times) => times.map((time) => Date.parse(time ?? '')))).toEqual([
+      [1_000, 1_000],
+      [1_001, 1_001],
+      [1_002, 1_002],
+      [1_003, 1_003],
+    ]);
   });
 
   it('lists a failed try once when it was saved, without its stack', async () => {
