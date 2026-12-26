@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import type { HttpClient } from '../http-client';
-import { DeploymentsResource, type DeploymentLogType } from './deployments';
+import { DeploymentsResource, type CreateDeploymentInput, type DeploymentLogType } from './deployments';
 
 const createMockHttpClient = (): HttpClient =>
   ({
@@ -46,6 +46,40 @@ describe('DeploymentsResource', () => {
 
     await resource.create({ applicationId: 'app-1' });
     expect(http.post).toHaveBeenCalledWith('/deployments', { applicationId: 'app-1' });
+  });
+
+  it.each(['preview', 'production'] as const)('creates a ZIP deployment targeting %s', async (target) => {
+    const http = createMockHttpClient();
+    const resource = new DeploymentsResource(http);
+
+    await resource.create({ applicationId: 'app-1', target });
+    expect(http.post).toHaveBeenCalledWith('/deployments', { applicationId: 'app-1', target });
+  });
+
+  it('preserves Git deployments without a ZIP target', async () => {
+    const http = createMockHttpClient();
+    const resource = new DeploymentsResource(http);
+    const input = { applicationId: 'app-1', gitSource: { ref: 'main' } };
+
+    await resource.create(input);
+    expect(http.post).toHaveBeenCalledWith('/deployments', input);
+  });
+
+  it('rejects invalid ZIP targets and Git combinations before sending a request', async () => {
+    const http = createMockHttpClient();
+    const resource = new DeploymentsResource(http);
+
+    // Check both the public TypeScript contract and runtime validation for JavaScript callers.
+    // @ts-expect-error Only preview and production are supported.
+    await expect(resource.create({ applicationId: 'app-1', target: 'staging' })).rejects.toThrow('target');
+    for (const target of ['preview', 'production'] as const) {
+      // @ts-expect-error Git deployments cannot specify a ZIP target.
+      await expect(resource.create({ applicationId: 'app-1', target, gitSource: { ref: 'main' } })).rejects.toThrow(
+        'gitSource'
+      );
+    }
+    expectTypeOf<CreateDeploymentInput['target']>().toEqualTypeOf<'preview' | 'production' | undefined>();
+    expect(http.post).not.toHaveBeenCalled();
   });
 
   it('should start a multipart upload', async () => {

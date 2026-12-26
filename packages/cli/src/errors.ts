@@ -51,11 +51,13 @@ export class DeviceCodeExpiredError extends Schema.TaggedError<DeviceCodeExpired
 }) {}
 
 export class TokenRefreshError extends Schema.TaggedError<TokenRefreshError>()('TokenRefreshError', {
+  retryable: Schema.optional(Schema.Boolean),
   message: Schema.String,
   statusCode: Schema.optional(Schema.Number),
 }) {}
 
 export class NotAuthenticatedError extends Schema.TaggedError<NotAuthenticatedError>()('NotAuthenticatedError', {
+  retryable: Schema.optional(Schema.Boolean),
   message: Schema.String,
 }) {}
 
@@ -319,6 +321,7 @@ export class ArchiveCreateError extends Schema.TaggedError<ArchiveCreateError>()
 }) {}
 
 export class DeploymentAuthError extends Schema.TaggedError<DeploymentAuthError>()('DeploymentAuthError', {
+  retryable: Schema.optional(Schema.Boolean),
   message: Schema.String,
 }) {}
 

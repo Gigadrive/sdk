@@ -74,6 +74,35 @@ needs no SDK configuration.
 const client = new GigadriveClient({ bearerToken: 'eyJ...', fetch: myFetch });
 ```
 
+## Deploy a ZIP archive
+
+ZIP uploads default to Preview. Pass `target: 'preview'` to select it explicitly
+or `target: 'production'` to build with Production variables. Omit `target` when
+using `gitSource`.
+
+For Production the application must have no Git connection. Use the same
+signed-in owner or admin account with `network:deployments:trigger` and
+`network:deployments:write` throughout the upload. A denied request rejects
+without retrying in Preview.
+
+This Node.js example uploads a small ZIP as a single part using a user token.
+
+```ts
+import { GigadriveClient } from '@gigadrive/sdk';
+import { readFile } from 'node:fs/promises';
+
+const client = new GigadriveClient({ bearerToken: process.env.GIGADRIVE_BEARER_TOKEN });
+const zip = await readFile('project.zip');
+const { id } = await client.deployments.create({
+  applicationId: 'app-id',
+  target: 'production',
+});
+const { uploadId } = await client.deployments.startUpload(id);
+const { url } = await client.deployments.getPresignedUrl(id, uploadId, 1);
+const part = await client.deployments.uploadPart(url, zip, 1);
+await client.deployments.completeUpload(id, uploadId, [part]);
+```
+
 ## Sticky sessions
 
 Deployed MicroVM functions can mint a routing URL that keeps the same opaque
