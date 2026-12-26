@@ -349,6 +349,12 @@ export const DEFAULT_FUNCTION_DURATION_SECONDS = 30;
 /** Maximum configurable lifetime of one function invocation, in seconds (eight hours). */
 export const MAX_FUNCTION_DURATION_SECONDS = 28_800;
 
+/** Highest configurable number of HTTP requests in flight on one copy of a function. The lowest is 1. */
+export const MAX_FUNCTION_HTTP_CONCURRENCY = 32;
+
+/** Longest configurable wait of an HTTP request for a free slot on a copy of a function, in seconds. The shortest is 1. */
+export const MAX_FUNCTION_HTTP_WAIT_SECONDS = 30;
+
 /**
  * Runtime tag of an entrypoint that runs a container image instead of a
  * managed language runtime. Such an entrypoint always carries a
@@ -439,6 +445,18 @@ export interface NormalizedConfigEntrypoint {
    * serve it. The platform may suspend or reuse that environment after all invocations finish.
    */
   maxDuration: number;
+  /**
+   * Most HTTP requests in flight on one copy of the function, from 1 to
+   * {@link MAX_FUNCTION_HTTP_CONCURRENCY}. WebSocket connections do not count.
+   * Absent when the config sets no limit, so the platform default applies.
+   */
+  httpMaxConcurrency?: number;
+  /**
+   * How long an HTTP request may wait for a free slot before it is refused, in
+   * whole seconds from 1 to {@link MAX_FUNCTION_HTTP_WAIT_SECONDS}. Absent when
+   * the config sets no wait, so the platform default applies.
+   */
+  httpMaxWaitSeconds?: number;
   schedule?: string;
   symlinks?: Record<string, string>;
   environmentVariables?: Record<string, string>;

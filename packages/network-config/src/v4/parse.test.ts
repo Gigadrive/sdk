@@ -215,6 +215,26 @@ describe('parse config v4', function () {
     ).toBe(false);
   });
 
+  describe.each([
+    ['http_max_concurrency', 32],
+    ['http_max_wait', 30],
+  ])('%s', function (key, maximum) {
+    const validate = createSchemaValidator();
+    const inFunction = (value: unknown) => validate({ version: 4, functions: { 'src/render.ts': { [key]: value } } });
+    const inContainer = (value: unknown) =>
+      validate({ version: 4, containers: { web: { image: 'nginx', [key]: value } } });
+
+    it.each([1, 2, maximum])('accepts %j', function (value) {
+      expect(inFunction(value)).toBe(true);
+      expect(inContainer(value)).toBe(true);
+    });
+
+    it.each([0, -1, maximum + 1, 1.5, '1', null, true])('rejects %j', function (value) {
+      expect(inFunction(value)).toBe(false);
+      expect(inContainer(value)).toBe(false);
+    });
+  });
+
   test('accepts container functions and sidecars', function () {
     const validate = createSchemaValidator();
 
@@ -336,6 +356,66 @@ describe('parse config v4', function () {
     expect(getFunctionSettings('app/test.ts', config as unknown as ConfigV4)).toBeUndefined();
 
     expect(getFunctionSettings('test/index.ts', config as unknown as ConfigV4)).toBeUndefined();
+  });
+});
+
+describe('parse config v4 HTTP limits', function () {
+  const parseProject = async (functions: Record<string, unknown>) => {
+    const projectFolder = fs.mkdtempSync(path.join(os.tmpdir(), 'network-config-http-limits-'));
+    try {
+      fs.writeFileSync(path.join(projectFolder, 'app.js'), '');
+      fs.writeFileSync(path.join(projectFolder, 'render.js'), '');
+      const filePath = path.join(projectFolder, 'gigadrive.json');
+      fs.writeFileSync(filePath, JSON.stringify({ version: 4, functions }));
+      const config = await Effect.runPromise(
+        parseConfig(filePath, projectFolder).pipe(Effect.provide(NetworkConfigLive), Effect.provide(NodeServices.layer))
+      );
+      // The build hands the config to the platform as JSON.
+      expect(JSON.parse(JSON.stringify(config.entrypoints))).toEqual(config.entrypoints);
+      return Object.fromEntries(config.entrypoints.map((entrypoint) => [entrypoint.path, entrypoint]));
+    } finally {
+      fs.rmSync(projectFolder, { recursive: true, force: true });
+    }
+  };
+
+  it.each(AVAILABLE_RUNTIMES)('carries the limits of a %s function through parsing and JSON', async function (runtime) {
+    const { 'render.js': render } = await parseProject({
+      'render.js': { runtime, http_max_concurrency: 1, http_max_wait: 15 },
+    });
+
+    expect(render).toMatchObject({ runtime, httpMaxConcurrency: 1, httpMaxWaitSeconds: 15 });
+  });
+
+  it('leaves out each limit the config omits', async function () {
+    const { 'app.js': app, 'render.js': render } = await parseProject({
+      'app.js': { http_max_wait: 5 },
+      'render.js': { runtime: 'node-22' },
+    });
+
+    expect(app).toHaveProperty('httpMaxWaitSeconds', 5);
+    expect(app).not.toHaveProperty('httpMaxConcurrency');
+    expect(render).not.toHaveProperty('httpMaxConcurrency');
+    expect(render).not.toHaveProperty('httpMaxWaitSeconds');
+    expect(render).toEqual({ path: 'render.js', runtime: 'node-22', memory: 128, maxDuration: 30, streaming: true });
+  });
+
+  it('merges the limits of overlapping patterns like any other setting', async function () {
+    const { 'app.js': app, 'render.js': render } = await parseProject({
+      '*.js': { http_max_concurrency: 8, http_max_wait: 5 },
+      'render.js': { http_max_concurrency: 1 },
+    });
+
+    expect(app).toMatchObject({ httpMaxConcurrency: 8, httpMaxWaitSeconds: 5 });
+    expect(render).toMatchObject({ httpMaxConcurrency: 1, httpMaxWaitSeconds: 5 });
+  });
+
+  it('fails to parse a limit outside its bounds and names the setting', async function () {
+    await expect(parseProject({ 'app.js': { http_max_concurrency: 33 } })).rejects.toThrow(
+      /http_max_concurrency must be <= 32/
+    );
+    await expect(parseProject({ 'app.js': { http_max_wait: 0.5 } })).rejects.toThrow(
+      /http_max_wait must be integer|http_max_wait must be >= 1/
+    );
   });
 });
 

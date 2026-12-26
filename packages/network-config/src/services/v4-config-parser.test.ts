@@ -1176,6 +1176,27 @@ describe('V4ConfigParser runtime docker functions', () => {
     );
   });
 
+  it('carries the HTTP limits a Dockerfile function declares, also from a broader pattern', async () => {
+    await withProject({ 'api/Dockerfile': 'FROM node:22', 'web/Dockerfile': 'FROM node:22' }, async (dir) => {
+      const result = await parseIn(
+        {
+          version: 4,
+          functions: {
+            '*/Dockerfile': { runtime: 'docker', http_max_wait: 15 },
+            'api/Dockerfile': { http_max_concurrency: 1 },
+          },
+        },
+        dir
+      );
+
+      if (result._tag === 'Failure') throw new Error(result.failure.message);
+      const byPath = new Map(result.success.entrypoints.map((entrypoint) => [entrypoint.path, entrypoint]));
+      expect(byPath.get('container:api')).toMatchObject({ httpMaxConcurrency: 1, httpMaxWaitSeconds: 15 });
+      expect(byPath.get('container:web')).toMatchObject({ httpMaxWaitSeconds: 15 });
+      expect(byPath.get('container:web')).not.toHaveProperty('httpMaxConcurrency');
+    });
+  });
+
   it('serves every path from a lone Dockerfile function and names the file in its warnings', async () => {
     await withProject({ 'app/Dockerfile': 'FROM nginx', 'cron/Dockerfile': 'FROM alpine' }, async (dir) => {
       const lone = await parseIn({ version: 4, functions: { 'app/Dockerfile': { runtime: 'docker' } } }, dir);
