@@ -188,13 +188,24 @@ describe('serve', () => {
 
   it('executes a turn and saves it under the numbers it was given', async () => {
     const response = await deliver(turn, {
-      headers: { 'x-gigadrive-queue-deployment-id': 'deployment-1', 'x-gigadrive-queue-group-key': 'jane' },
+      headers: {
+        'x-gigadrive-queue-deployment-id': 'deployment-1',
+        'x-gigadrive-queue-group-key': 'jane',
+        'x-request-id': 'request-1',
+      },
       options: { environment: 'staging' },
     });
     expect(response.status).toBe(200);
     expect(api.beginTurn).toHaveBeenCalledWith(
       'run-1',
-      { turn: 3, messageId: 'message-1', grouped: true, maxAttempts: 4, deploymentId: 'deployment-1' },
+      {
+        turn: 3,
+        messageId: 'message-1',
+        grouped: true,
+        maxAttempts: 4,
+        deploymentId: 'deployment-1',
+        requestId: 'request-1',
+      },
       { environment: 'staging' }
     );
     expect(api.checkpoint).toHaveBeenLastCalledWith(
@@ -202,6 +213,11 @@ describe('serve', () => {
       expect.objectContaining({ turn: 3, epoch: 7, outcome: { type: 'complete', output: 'Hello Jane' } }),
       { environment: 'staging' }
     );
+  });
+
+  it('names no request when the delivery does not', async () => {
+    await deliver(turn);
+    expect(api.beginTurn.mock.lastCall?.[1]).not.toHaveProperty('requestId');
   });
 
   it('defers a message whose turn is still being executed', async () => {
