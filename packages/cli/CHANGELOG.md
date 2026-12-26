@@ -1,5 +1,17 @@
 # gigadrive
 
+## 3.2.0
+
+### Minor Changes
+
+- Add `gigadrive workflows`: list the workflows of an environment and their runs, print a run with its steps, start a run, and cancel, retry or send an event to one. `gigadrive login` now asks for the workflow scopes, and leaves out scopes that the sign-in server does not know yet. The JSON that `gigadrive queues`, `gigadrive logs` and `gigadrive workflows` print no longer lets a text of the application control the terminal. ([#708](https://github.com/Gigadrive/sdk/pull/708))
+
+### Patch Changes
+
+- Updated dependencies [[`8e3f0b7`](https://github.com/Gigadrive/sdk/commit/8e3f0b767cdecadd15a890cfcbc1c32e99c809eb), [`b05c616`](https://github.com/Gigadrive/sdk/commit/b05c6168c64fb2cced77549707be074c3ffc47b2), [`c06ed12`](https://github.com/Gigadrive/sdk/commit/c06ed1299aa098cb9879a96f274cc95bcc36ff8b)]:
+  - @gigadrive/sdk@0.21.0
+  - @gigadrive/network-config@6.3.0
+
 ## 3.1.4
 
 ### Patch Changes

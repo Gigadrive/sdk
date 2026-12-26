@@ -1,5 +1,11 @@
 # @gigadrive/network-config
 
+## 6.3.0
+
+### Minor Changes
+
+- Declare the route that serves a deployment's background workflows as `services.workflows` in `gigadrive.yaml`. The path defaults to `/api/workflows`. ([#708](https://github.com/Gigadrive/sdk/pull/708))
+
 ## 6.2.1
 
 ### Patch Changes
