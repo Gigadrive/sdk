@@ -54,6 +54,7 @@ export type {
   PresignedUrlResult,
   StartUploadResult,
   UploadPart,
+  ZipDeploymentTarget,
 } from './deployments';
 
 export type {

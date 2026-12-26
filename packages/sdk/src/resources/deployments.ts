@@ -55,18 +55,30 @@ export interface DeploymentLogPage {
   items: DeploymentLog[];
 }
 
-/** Input for creating a new deployment. */
-export interface CreateDeploymentInput {
+/** Environment to build a ZIP upload in. Defaults to Preview. */
+export type ZipDeploymentTarget = 'preview' | 'production';
+
+/** A ZIP upload (the default) or a deployment from Git. */
+export type CreateDeploymentInput = {
   /** The application to deploy. */
   applicationId: string;
-  /** Optional git source for the deployment. When omitted, the deployment expects an artifact upload. */
-  gitSource?: {
-    /** The git ref to deploy (e.g. `"main"`, `"v1.0.0"`). */
-    ref: string;
-    /** A specific commit SHA to deploy. If omitted, the HEAD of the ref is used. */
-    sha?: string;
-  };
-}
+} & (
+  | {
+      /** ZIP uploads default to Preview. Production requires an application without a Git connection. */
+      target?: ZipDeploymentTarget;
+      gitSource?: never;
+    }
+  | {
+      target?: never;
+      /** Git selects the environment from the source ref. */
+      gitSource?: {
+        /** The git ref to deploy (e.g. `"main"`, `"v1.0.0"`). */
+        ref: string;
+        /** A specific commit SHA to deploy. If omitted, the HEAD of the ref is used. */
+        sha?: string;
+      };
+    }
+);
 
 /** Query filters for listing deployments. All fields are optional. */
 export interface ListDeploymentsQuery {
@@ -178,25 +190,33 @@ export class DeploymentsResource extends BaseResource {
   }
 
   /**
-   * Create a new deployment. The deployment starts in `"PENDING"` status,
-   * waiting for artifact upload. Use the multipart upload methods
-   * ({@link startUpload}, {@link getPresignedUrl}, {@link uploadPart},
-   * {@link completeUpload}) to upload build artifacts.
+   * Create a deployment from Git or start a pending ZIP deployment. ZIP uploads
+   * default to Preview. Set `target` to `'production'` only for an application
+   * without a Git connection. The same owner or admin user must have both
+   * `network:deployments:trigger` and `network:deployments:write` throughout
+   * a Production upload. Finish the upload with {@link completeUpload}.
    *
-   * Requires the `network:deployments:trigger` scope.
-   *
-   * @param data - The application ID and optional git source.
+   * @param data - The application ID and either a ZIP target or a Git source.
    * @returns The newly created deployment.
    *
    * @example
    * ```ts
    * const deployment = await client.deployments.create({
    *   applicationId: 'app-id',
+   *   target: 'production', // Omit for Preview.
    * });
    * console.log(`Created deployment ${deployment.id} (${deployment.status})`);
    * ```
    */
   async create(data: CreateDeploymentInput): Promise<Deployment> {
+    if (data.target !== undefined) {
+      if (data.target !== 'preview' && data.target !== 'production') {
+        throw new Error('target must be "preview" or "production"');
+      }
+      if (data.gitSource !== undefined) {
+        throw new Error('target is only supported for ZIP uploads and cannot be combined with gitSource');
+      }
+    }
     return this.httpClient.post('/deployments', data);
   }
 

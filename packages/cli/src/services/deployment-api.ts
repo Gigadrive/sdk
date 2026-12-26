@@ -1,3 +1,4 @@
+import { ApiError, AuthenticationError, type ZipDeploymentTarget } from '@gigadrive/sdk';
 import { Context, Effect, Layer } from 'effect';
 import type { DeploymentId, UploadId } from '../domain';
 import {
@@ -29,13 +30,16 @@ export class DeploymentApiService extends Context.Service<DeploymentApiService>(
       Effect.mapError((err) => new DeploymentAuthError({ message: `Authentication failed: ${err.message}` }))
     );
 
-    const createDeployment = Effect.fn('DeploymentApiService.createDeployment')(function* (applicationId: string) {
+    const createDeployment = Effect.fn('DeploymentApiService.createDeployment')(function* (
+      applicationId: string,
+      target?: ZipDeploymentTarget
+    ) {
       yield* Effect.annotateCurrentSpan('applicationId', applicationId);
       yield* Effect.log('Creating deployment', { applicationId });
 
       const client = yield* getClient;
       const deployment = yield* Effect.tryPromise({
-        try: () => client.deployments.create({ applicationId }),
+        try: () => client.deployments.create({ applicationId, target }),
         catch: (error) =>
           new DeploymentCreateError({
             message: `Failed to create deployment: ${error instanceof Error ? error.message : String(error)}`,
@@ -128,10 +132,18 @@ export class DeploymentApiService extends Context.Service<DeploymentApiService>(
       const client = yield* getClient;
       const deployment = yield* Effect.tryPromise({
         try: () => client.deployments.get(deploymentId),
-        catch: (error) =>
-          new DeploymentStatusError({
+        catch: (error) => {
+          // Polling retries transient failures. A denied request needs user action.
+          if (
+            error instanceof AuthenticationError ||
+            (error instanceof ApiError && [401, 403].includes(error.status))
+          ) {
+            return new DeploymentAuthError({ message: error.message });
+          }
+          return new DeploymentStatusError({
             message: `Failed to get deployment status: ${error instanceof Error ? error.message : String(error)}`,
-          }),
+          });
+        },
       });
 
       return deployment.status;

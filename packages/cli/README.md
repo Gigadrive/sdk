@@ -22,6 +22,26 @@ pnpm dlx gigadrive apps create --org <organization-id> --name <application-name>
 The legacy `gigadrive platform deploy` command remains available as an alias for
 `gigadrive deploy`.
 
+## ZIP deployment targets
+
+`gigadrive deploy` builds in Preview by default, regardless of the current
+branch or local project link. Choose Production explicitly to build with
+Production variables in one step.
+
+```bash
+gigadrive deploy --target preview
+gigadrive deploy --target production --json
+```
+
+Production requires an application without a Git connection. The same signed-in
+owner or admin must have `network:deployments:trigger` and
+`network:deployments:write` throughout the upload. A denied request stops the
+deployment without falling back to Preview.
+
+The CLI prints the target before uploading. With `--json`, progress and build
+logs go to stderr. The final JSON object on stdout includes `deploymentId`,
+`target`, `status` and, when available, `url`.
+
 ## Environment variables
 
 ```bash

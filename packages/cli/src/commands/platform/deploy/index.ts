@@ -1,5 +1,5 @@
 import { formatFileSize } from '@gigadrive/commons';
-import { Console, Duration, Effect, FileSystem, Option, Path, Schedule, Stream } from 'effect';
+import { Console, Effect, FileSystem, Logger, Option, Path, Stream } from 'effect';
 import { Command, Flag, Prompt } from 'effect/cli';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -10,6 +10,18 @@ import { ArchiveService } from '../../../services/archive';
 import { DeploymentApiService } from '../../../services/deployment-api';
 import { ProjectConfigService } from '../../../services/project-config';
 import { ProjectLinkService } from '../../../services/project-link';
+
+const targetOption = Flag.Literals('target', ['preview', 'production']).pipe(
+  Flag.withDescription(
+    'ZIP deployment target (default: preview). Production requires an app without a Git connection and an owner or admin user.'
+  ),
+  Flag.optional
+);
+
+const jsonOption = Flag.Boolean('json').pipe(
+  Flag.withDescription('Print the final deployment as JSON and send progress and logs to stderr'),
+  Flag.withDefault(false)
+);
 
 const appOption = Flag.String('app').pipe(
   Flag.withAlias('a'),
@@ -120,8 +132,8 @@ export const resolveDeploymentApplication = (input: DeploymentApplicationInput) 
 
 export const deployCommand = Command.make(
   'deploy',
-  { app: appOption, org: orgOption, name: nameOption },
-  ({ app, org, name }) =>
+  { app: appOption, org: orgOption, name: nameOption, target: targetOption, json: jsonOption },
+  ({ app, org, name, target, json }) =>
     Effect.gen(function* () {
       const projectConfig = yield* ProjectConfigService;
       const deploymentApi = yield* DeploymentApiService;
@@ -137,8 +149,10 @@ export const deployCommand = Command.make(
       const applicationId = yield* resolveDeploymentApplication({ app, org, name, cwd });
 
       // Create deployment
+      const selectedTarget = Option.getOrElse(target, () => 'preview' as const);
+      yield* Console.log(`Deployment target: ${selectedTarget}`);
       yield* Console.log('Creating deployment...');
-      const deploymentId = yield* deploymentApi.createDeployment(applicationId);
+      const deploymentId = yield* deploymentApi.createDeployment(applicationId, Option.getOrUndefined(target));
       yield* Console.log(`Deployment ID: ${deploymentId}`);
 
       // Create and upload archive
@@ -161,10 +175,26 @@ export const deployCommand = Command.make(
       yield* Console.log('The deployment pipeline is now being provisioned. This may take a few seconds.');
 
       // Poll for status and logs
-      yield* pollDeployment(deploymentId);
+      const result = yield* pollDeployment(deploymentId);
+      return { deploymentId, target: selectedTarget, ...result };
     }).pipe(
+      // Keep all progress, including auto-link messages and build logs, off JSON stdout.
+      Effect.updateService(Console.Console, (console) =>
+        json ? { ...console, log: (...args) => console.warn(...args) } : console
+      ),
+      Effect.updateService(Logger.LogToStderr, (enabled) => json || enabled),
+      Effect.tap((result) => (json ? Console.log(JSON.stringify(result)) : Effect.void)),
+      Effect.flatMap((result) =>
+        result.status === 'FAILED'
+          ? Effect.fail(
+              new DeploymentFailedError({
+                message: 'The deployment failed. Please check the logs for more information.',
+              })
+            )
+          : Effect.void
+      ),
       Effect.catchTags({
-        QuitError: () => Console.log('Cancelled.'),
+        QuitError: () => Console.warn('Cancelled.'),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))
@@ -266,62 +296,50 @@ const pollDeployment = (deploymentId: DeploymentId) =>
     yield* Console.log('Status: Pending');
 
     // Poll in a loop until terminal status
-    yield* Effect.repeat(
-      Effect.gen(function* () {
-        // Check status
-        const newStatus = yield* deploymentApi
-          .getDeploymentStatus(deploymentId)
-          .pipe(Effect.catchTag('DeploymentStatusError', () => Effect.succeed(lastStatus)));
+    while (true) {
+      // Check status
+      const newStatus = yield* deploymentApi
+        .getDeploymentStatus(deploymentId)
+        .pipe(Effect.catchTag('DeploymentStatusError', () => Effect.succeed(lastStatus)));
 
-        if (newStatus !== lastStatus) {
-          lastStatus = newStatus;
-          const label = newStatus.charAt(0) + newStatus.slice(1).toLowerCase();
-          yield* Console.log(`Status: ${label}`);
+      if (newStatus !== lastStatus) {
+        lastStatus = newStatus;
+        const label = newStatus.charAt(0) + newStatus.slice(1).toLowerCase();
+        yield* Console.log(`Status: ${label}`);
+      }
+
+      // Fetch logs
+      const logsPage = yield* deploymentApi
+        .getLogs(deploymentId, { offset: logOffset, limit: 100 })
+        .pipe(Effect.catchTag('DeploymentLogsFetchError', () => Effect.succeed(null)));
+
+      if (logsPage) {
+        for (const logEntry of logsPage.items) {
+          logOffset++;
+          yield* printLog(logEntry);
         }
+      }
 
-        // Fetch logs
-        const logsPage = yield* deploymentApi
-          .getLogs(deploymentId, { offset: logOffset, limit: 100 })
-          .pipe(Effect.catchTag('DeploymentLogsFetchError', () => Effect.succeed(null)));
-
-        if (logsPage) {
-          for (const logEntry of logsPage.items) {
-            logOffset++;
-            yield* printLog(logEntry);
-          }
+      // Check terminal states
+      if (newStatus === 'ACTIVE') {
+        // Print the real per-deployment `*.gigadrive.app` hostname. Hostname
+        // lookup is best-effort — a failure here must not fail a successful deploy.
+        const hostnames = yield* deploymentApi
+          .getHostnames(deploymentId)
+          .pipe(Effect.catchTag('DeploymentHostnamesFetchError', () => Effect.succeed([])));
+        const active = hostnames.find((h) => h.active) ?? hostnames.at(0);
+        if (active) {
+          const url = `https://${active.hostname}`;
+          yield* Console.log(`Deployed to ${url}`);
+          return { status: newStatus, url };
         }
+        yield* Console.log('Deployment is live.');
+        return { status: newStatus };
+      }
 
-        // Check terminal states
-        if (newStatus === 'ACTIVE') {
-          // Print the real per-deployment `*.gigadrive.app` hostname. Hostname
-          // lookup is best-effort — a failure here must not fail a successful deploy.
-          const hostnames = yield* deploymentApi
-            .getHostnames(deploymentId)
-            .pipe(Effect.catchTag('DeploymentHostnamesFetchError', () => Effect.succeed([])));
-          const active = hostnames.find((h) => h.active) ?? hostnames.at(0);
-          if (active) {
-            yield* Console.log(`Deployed to https://${active.hostname}`);
-          } else {
-            yield* Console.log('Deployment is live.');
-          }
-          return yield* Effect.fail('done' as const);
-        }
-
-        if (newStatus === 'FAILED') {
-          return yield* Effect.fail(
-            new DeploymentFailedError({
-              message: 'The deployment failed. Please check the logs for more information.',
-            })
-          );
-        }
-      }),
-      Schedule.addDelay(Schedule.forever, () => Effect.succeed(Duration.seconds(1)))
-    ).pipe(
-      Effect.catch((err) => {
-        if (err === 'done') return Effect.void;
-        return Effect.fail(err);
-      })
-    );
+      if (newStatus === 'FAILED') return { status: newStatus };
+      yield* Effect.sleep('1 second');
+    }
   });
 
 const printLog = (logEntry: DeploymentLog) => {
