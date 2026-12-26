@@ -54,9 +54,9 @@ const workingDirectory = (): string => {
   }
 };
 
-/** The path in a `file:` URL, which is how the stacks of ES modules name a file. Any other place stays as it is. */
+/** The path without a query, out of a `file:` URL too, which is how the stacks of ES modules name a file. */
 const pathOf = (place: string): string => {
-  if (!place.startsWith('file://')) return place;
+  if (!place.startsWith('file://')) return place.replace(/\?.*$/, '');
   const path = place.replace(/^file:\/\/(?:\/(?=[A-Za-z]:))?/, '').replace(/[?#].*$/, '');
   try {
     return decodeURIComponent(path);
@@ -81,7 +81,7 @@ export const sourceOf = (site: CallSite | undefined): string | undefined => {
     .replace(/^\([^()]*\)\//, '')
     .replace(/^\[project\]\//, '');
   if (root !== '' && file.startsWith(`${root}/`)) file = file.slice(root.length + 1);
-  file = file.replace(/^\.\//, '').replace(/\?.*$/, '');
+  file = file.replace(/^\.\//, '');
   if (file === '' || file.startsWith('node:') || file.startsWith('<') || GENERATED.test(file)) return undefined;
   const source = `${file}:${row}`;
   return source.length <= LENGTH_MAX ? source : undefined;

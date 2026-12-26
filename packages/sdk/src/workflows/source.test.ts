@@ -21,6 +21,7 @@ describe('sourceOf', () => {
     ['async /app/src/order.ts:12:20', 'src/order.ts:12'],
     ['file:///app/workflows.js:3:1', 'workflows.js:3'],
     ['file:///app/my%20steps/%23order.js?v=1:3:1', 'my steps/#order.js:3'],
+    ['file:///app/bill%3Fpaid.js?v=1:3:1', 'bill?paid.js:3'],
     ['handler (file:///app/100%/order.js:3:1)', '100%/order.js:3'],
     ['handler (file:///C:/code/order.ts:7:3)', 'C:/code/order.ts:7'],
     ['Object.handler (/app/app/(shop)/order.ts:12:20)', 'app/(shop)/order.ts:12'],
