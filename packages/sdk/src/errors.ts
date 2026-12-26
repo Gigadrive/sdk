@@ -42,9 +42,13 @@ export class GigadriveError extends Error {
  * ```
  */
 export class AuthenticationError extends GigadriveError {
-  constructor(message: string) {
+  /** HTTP status when the authentication request received an error response. */
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'AuthenticationError';
+    this.status = status;
   }
 }
 

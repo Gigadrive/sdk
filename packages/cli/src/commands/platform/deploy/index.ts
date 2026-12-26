@@ -4,7 +4,12 @@ import { Command, Flag, Prompt } from 'effect/cli';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { DeploymentId, DeploymentLog, DeploymentStatus } from '../../../domain';
-import { DeploymentFailedError, NoOrganizationsFoundError, UploadPartError } from '../../../errors';
+import {
+  DeploymentFailedError,
+  NoOrganizationsFoundError,
+  OrganizationRequiredError,
+  UploadPartError,
+} from '../../../errors';
 import { ApiClientService } from '../../../services/api-client';
 import { ArchiveService } from '../../../services/archive';
 import { DeploymentApiService } from '../../../services/deployment-api';
@@ -46,6 +51,7 @@ interface DeploymentApplicationInput {
   org: Option.Option<string>;
   name: Option.Option<string>;
   cwd: string;
+  json?: boolean;
 }
 
 const createAndLinkDeploymentApplication = (input: DeploymentApplicationInput) =>
@@ -65,6 +71,12 @@ const createAndLinkDeploymentApplication = (input: DeploymentApplicationInput) =
             'No organization is available for this deployment. Create an organization, then run "gigadrive deploy" again.',
           onSome: (organizationId) => `Organization "${organizationId}" was not found among your organizations.`,
         }),
+      });
+    }
+
+    if (input.json && availableOrganizations.length > 1) {
+      return yield* new OrganizationRequiredError({
+        message: 'Multiple organizations available. Use --org or --app with --json.',
       });
     }
 
@@ -118,7 +130,8 @@ const resolveLinkedDeploymentApplication = (input: DeploymentApplicationInput) =
  * An explicit application ID always wins. Otherwise an existing local link is
  * reused. For a new project, the authenticated actor's sole organization is
  * selected automatically; multiple organizations trigger an interactive
- * picker unless `--org` identifies one. The created link makes subsequent
+ * picker unless `--org` identifies one. JSON mode requires an explicit
+ * choice instead of prompting. The created link makes subsequent
  * deploys non-interactive.
  *
  * @param input - Command options and the current project directory.
@@ -146,7 +159,7 @@ export const deployCommand = Command.make(
       yield* Effect.log('Starting deploy command');
       const { config } = yield* projectConfig.resolve(cwd);
 
-      const applicationId = yield* resolveDeploymentApplication({ app, org, name, cwd });
+      const applicationId = yield* resolveDeploymentApplication({ app, org, name, cwd, json });
 
       // Create deployment
       const selectedTarget = Option.getOrElse(target, () => 'preview' as const);
@@ -194,13 +207,14 @@ export const deployCommand = Command.make(
           : Effect.void
       ),
       Effect.catchTags({
-        QuitError: () => Console.warn('Cancelled.'),
+        QuitError: () => Console.log('Cancelled.'),
         NotAuthenticatedError: (err) =>
           Console.error('You are not logged in. Run "gigadrive login" to authenticate.').pipe(
             Effect.andThen(Effect.fail(err))
           ),
         ApiRequestError: (err) =>
           Console.error(`Application setup failed: ${err.message}`).pipe(Effect.andThen(Effect.fail(err))),
+        OrganizationRequiredError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
         NoOrganizationsFoundError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
         ProjectLinkReadError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),
         ProjectLinkWriteError: (err) => Console.error(err.message).pipe(Effect.andThen(Effect.fail(err))),

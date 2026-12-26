@@ -211,7 +211,7 @@ export class HttpClient {
 
       const retryResponse = await this.fetchFn(url, { method, headers, body: requestBody, signal });
       if (retryResponse.status === 401) {
-        throw new AuthenticationError('Authentication failed after token refresh');
+        throw new AuthenticationError('Authentication failed after token refresh', retryResponse.status);
       }
       return retryResponse;
     }

@@ -135,7 +135,8 @@ export class DeploymentApiService extends Context.Service<DeploymentApiService>(
         catch: (error) => {
           // Polling retries transient failures. A denied request needs user action.
           if (
-            error instanceof AuthenticationError ||
+            (error instanceof AuthenticationError &&
+              (error.status === undefined || [400, 401, 403].includes(error.status))) ||
             (error instanceof ApiError && [401, 403].includes(error.status))
           ) {
             return new DeploymentAuthError({ message: error.message });

@@ -23,7 +23,10 @@ const cli = Command.runWith(Command.make('gigadrive').pipe(Command.withSubcomman
 });
 
 // Exercise the CLI parser, deployment service and SDK down to the actual HTTP bodies.
-async function run(args: string[], options: { deny?: string; failedBuild?: boolean } = {}) {
+async function run(
+  args: string[],
+  options: { deny?: string; failedBuild?: boolean; unlinked?: boolean; tokenFailure?: number } = {}
+) {
   const calls: { path: string; body: unknown }[] = [];
   const stdout: string[] = [];
   const stderr: string[] = [];
@@ -37,10 +40,17 @@ async function run(args: string[], options: { deny?: string; failedBuild?: boole
     };
   const client = new GigadriveClient({
     baseUrl: 'https://api.example.com',
-    bearerToken: 'test',
+    ...(options.tokenFailure ? { clientId: 'test', clientSecret: 'test' } : { bearerToken: 'test' }),
     fetch: async (input, init) => {
       const request = new Request(input, init);
       const path = request.method + ' ' + new URL(request.url).pathname;
+      if (path === 'POST /oauth2/token') {
+        if (events.at(-1) === 'GET /deployments/dep') {
+          events.push('Token request failed');
+          return new Response(null, { status: options.tokenFailure });
+        }
+        return Response.json({ access_token: 'test', expires_in: 3600 });
+      }
       const body =
         request.method === 'PUT'
           ? Buffer.from(await request.arrayBuffer())
@@ -49,6 +59,15 @@ async function run(args: string[], options: { deny?: string; failedBuild?: boole
       events.push(path);
       if (path === options.deny) return Response.json({ error: 'Production upload denied' }, { status: 403 });
       switch (path) {
+        case 'GET /organizations':
+          return Response.json({
+            items: [
+              { id: 'one', name: 'One' },
+              { id: 'two', name: 'Two' },
+            ],
+          });
+        case 'POST /applications':
+          return Response.json({ id: 'app', name: 'Example' });
         case 'POST /deployments':
           return Response.json({ id: 'dep' });
         case 'POST /deployments/dep/upload/start':
@@ -60,6 +79,8 @@ async function run(args: string[], options: { deny?: string; failedBuild?: boole
         case 'POST /deployments/dep/upload/complete':
           return new Response(null, { status: 204 });
         case 'GET /deployments/dep':
+          if (options.tokenFailure && !events.includes('Token request failed'))
+            return new Response(null, { status: 401 });
           return Response.json({ status: options.failedBuild ? 'FAILED' : 'ACTIVE' });
         case 'GET /deployments/dep/logs':
           return Response.json({ items: [{ type: 'INFO', message: 'Build log' }] });
@@ -101,9 +122,12 @@ async function run(args: string[], options: { deny?: string; failedBuild?: boole
     Layer.succeed(
       ProjectLinkService,
       ProjectLinkService.of({
-        load: () => Effect.succeed(Option.some({ applicationId: 'app', organizationId: 'org' })),
+        load: () =>
+          Effect.succeed(
+            options.unlinked ? Option.none() : Option.some({ applicationId: 'app', organizationId: 'org' })
+          ),
         resolve: () => Effect.die('Unexpected resolve'),
-        save: () => Effect.die('Unexpected save'),
+        save: () => (options.unlinked ? Effect.void : Effect.die('Unexpected save')),
         remove: () => Effect.die('Unexpected remove'),
       })
     ),
@@ -190,6 +214,36 @@ describe('ZIP deployment targets', () => {
     expect(calls.at(-1)?.path).toBe(deny);
     expect(stderr.join('\n')).toContain('Production upload denied');
     expect(stdout).toEqual([]);
+  });
+
+  it('requires an explicit choice instead of displaying a picker on JSON stdout', async () => {
+    const { failed, stdout, stderr, calls } = await run(['deploy', '--json'], { unlinked: true });
+    expect(failed).toBe(true);
+    expect(stdout).toEqual([]);
+    expect(stderr.join(' ')).toContain('Use --org or --app');
+    expect(calls.map(({ path }) => path)).toEqual(['GET /organizations']);
+  });
+
+  it('keeps auto-link progress off JSON stdout when --org selects an organization', async () => {
+    const { failed, stdout, stderr } = await run(['deploy', '--json', '--org', 'two'], { unlinked: true });
+    expect(failed).toBe(false);
+    expect(stderr.join(' ')).toContain('Created and linked application');
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({ deploymentId: 'dep', target: 'preview' });
+  });
+
+  it('resumes status polling after a transient token failure without creating another deployment', async () => {
+    const { failed, stdout, events } = await run(['deploy', '--json'], { tokenFailure: 503 });
+    expect(failed).toBe(false);
+    expect(events).toContain('Token request failed');
+    expect(events.filter((event) => event === 'POST /deployments')).toHaveLength(1);
+    expect(JSON.parse(stdout.join('\n'))).toMatchObject({ status: 'ACTIVE' });
+  });
+
+  it('surfaces rejected credentials during status polling', async () => {
+    const { failed, stdout, stderr } = await run(['deploy', '--json'], { tokenFailure: 401 });
+    expect(failed).toBe(true);
+    expect(stdout).toEqual([]);
+    expect(stderr.join(' ')).toContain('OAuth2 token request failed (401)');
   });
 
   it('reports the final target and fails the command for a failed build', async () => {

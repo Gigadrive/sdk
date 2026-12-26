@@ -89,7 +89,7 @@ const discoverOidc = async (issuerUrl: string, fetchFn: typeof globalThis.fetch)
   const response = await fetchFn(discoveryUrl);
 
   if (!response.ok) {
-    throw new AuthenticationError(`OIDC discovery failed: ${response.status} ${response.statusText}`);
+    throw new AuthenticationError(`OIDC discovery failed: ${response.status} ${response.statusText}`, response.status);
   }
 
   return (await response.json()) as OidcDiscoveryDocument;
@@ -167,7 +167,7 @@ export class OAuth2ClientCredentialProvider implements CredentialProvider {
 
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`OAuth2 token request failed (${response.status}): ${body}`);
+      throw new AuthenticationError(`OAuth2 token request failed (${response.status}): ${body}`, response.status);
     }
 
     const data = parseTokenResponse(await response.json());
@@ -286,7 +286,7 @@ export class OAuth2AuthorizationCodeProvider implements CredentialProvider {
 
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`Token exchange failed (${response.status}): ${body}`);
+      throw new AuthenticationError(`Token exchange failed (${response.status}): ${body}`, response.status);
     }
 
     const data = parseTokenResponse(await response.json());
@@ -321,7 +321,7 @@ export class OAuth2AuthorizationCodeProvider implements CredentialProvider {
       if (response.status >= 400 && response.status < 500) return null;
       // Transient (network/5xx) failures surface instead of forcing a re-prompt.
       const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`);
+      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`, response.status);
     }
 
     const data = parseTokenResponse(await response.json());
@@ -384,9 +384,9 @@ export class OAuth2RefreshTokenProvider implements CredentialProvider {
     if (!response.ok) {
       const body = await response.text().catch(() => '');
       if (response.status === 400) {
-        throw new AuthenticationError('Refresh token is invalid or expired. Please re-authenticate.');
+        throw new AuthenticationError('Refresh token is invalid or expired. Please re-authenticate.', response.status);
       }
-      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`);
+      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`, response.status);
     }
 
     const data = parseTokenResponse(await response.json());
