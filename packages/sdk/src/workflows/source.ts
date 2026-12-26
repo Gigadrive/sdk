@@ -11,10 +11,11 @@ const StackError = Error as typeof Error & {
 
 /** Notes who called `callee`. Without an answer rather than an error: a step runs the same without it. */
 export const captureCallSite = (callee: (...args: never[]) => unknown): CallSite | undefined => {
-  const limit = StackError.stackTraceLimit;
-  if (!StackError.captureStackTrace || typeof limit !== 'number') return undefined;
   const site: CallSite = {};
+  let limit: unknown;
   try {
+    limit = StackError.stackTraceLimit;
+    if (!StackError.captureStackTrace || typeof limit !== 'number') return undefined;
     StackError.stackTraceLimit = 1;
     StackError.captureStackTrace(site, callee);
   } catch {
@@ -22,7 +23,7 @@ export const captureCallSite = (callee: (...args: never[]) => unknown): CallSite
     return undefined;
   } finally {
     try {
-      StackError.stackTraceLimit = limit;
+      if (typeof limit === 'number') StackError.stackTraceLimit = limit;
     } catch {
       // Then it could not be changed above either.
     }

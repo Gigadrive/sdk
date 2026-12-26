@@ -91,6 +91,16 @@ describe('captureCallSite', () => {
     }
   });
 
+  it('does without a limit that throws', () => {
+    const limit = Error.stackTraceLimit;
+    try {
+      Object.defineProperty(Error, 'stackTraceLimit', { get: assertThrown, configurable: true });
+      expect(captureCallSite(() => undefined)).toBeUndefined();
+    } finally {
+      Object.defineProperty(Error, 'stackTraceLimit', { value: limit, writable: true, configurable: true });
+    }
+  });
+
   it('restores the limit of a sealed Error', () => {
     // Sealing the real one could not be undone.
     const script = `const limit = Error.stackTraceLimit; Object.seal(Error);

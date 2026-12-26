@@ -393,6 +393,20 @@ describe('ending a turn', () => {
     expect(saved.filter((checkpoint) => checkpoint.outcome)).toHaveLength(1);
   });
 
+  it('says when a short wait began when its end replaces the report of its start', async () => {
+    const { reports } = await execute(
+      async ({ step }) => {
+        void step.run('first', () => 1);
+        await later(5);
+        await step.sleep('blink', 0.05);
+      },
+      { send: () => later(150) }
+    );
+    const blink = reports.filter(({ id }) => id === 'blink');
+    expect(blink).toMatchObject([{ status: 'completed' }]);
+    expect(Date.parse(blink[0]?.startedAt ?? '')).toBeLessThan(Date.parse(blink[0]?.finishedAt ?? ''));
+  });
+
   it('parks a step until its retry is due', async () => {
     const wakeAt = inOneHour();
     const { outcome, reports } = await execute(({ step }) => step.run('a', () => 1), {

@@ -85,10 +85,13 @@ export class ProgressLog {
     this.flushTimer ??= setTimeout(() => this.flush(), NOTE_FLUSH_MS);
   }
 
-  /** Queues a report in place of an older one of the step, whose failed tries it takes over. */
+  /** Queues a report in place of an older one of the step, whose failed tries and start it takes over. */
   private replace(report: WorkflowStepReport, settle?: Entry['settle']): void {
-    const attempts = [...(this.queue.get(report.id)?.report.attempts ?? []), ...(report.attempts ?? [])];
-    const merged = attempts.length > 0 ? { ...report, attempts: attempts.slice(-ATTEMPTS_MAX) } : report;
+    const older = this.queue.get(report.id)?.report;
+    const attempts = [...(older?.attempts ?? []), ...(report.attempts ?? [])];
+    const merged = { ...report };
+    if (attempts.length > 0) merged.attempts = attempts.slice(-ATTEMPTS_MAX);
+    if (merged.startedAt === undefined && older?.startedAt !== undefined) merged.startedAt = older.startedAt;
     this.queue.delete(report.id);
     this.queue.set(report.id, { report: merged, bytes: sizeOf(merged), settle });
   }
