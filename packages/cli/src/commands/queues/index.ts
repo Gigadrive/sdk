@@ -2,7 +2,7 @@ import type { QueueMessageRecord } from '@gigadrive/sdk';
 import { Console, Effect, Option } from 'effect';
 import { Argument, Command, Flag } from 'effect/cli';
 import { formatTable } from '../../lib/microvm';
-import { printable } from '../../lib/terminal';
+import { printable, printableJson } from '../../lib/terminal';
 import { ApiClientService } from '../../services/api-client';
 import { ProjectLinkService } from '../../services/project-link';
 
@@ -108,14 +108,14 @@ export const showMessages = (input: {
     if (Option.isSome(input.messageId)) {
       const messageId = input.messageId.value;
       const message = yield* apiClient.request((client) => client.queues.getMessage(input.queue, messageId, scope));
-      if (input.json) return yield* Console.log(JSON.stringify(message, null, 2));
+      if (input.json) return yield* Console.log(printableJson(message));
       for (const line of formatMessage(message)) yield* Console.log(printable(line));
       return;
     }
     const { items, total } = yield* apiClient.request((client) =>
       client.queues.listMessages(input.queue, { state: input.state, limit: input.limit, offset: input.offset }, scope)
     );
-    if (input.json) return yield* Console.log(JSON.stringify({ items, total }, null, 2));
+    if (input.json) return yield* Console.log(printableJson({ items, total }));
     if (items.length === 0) {
       return yield* Console.log(input.state === 'dead' ? 'No dead letters.' : `No ${input.state} messages.`);
     }
@@ -148,7 +148,7 @@ const listCommand = Command.make('list', { app: appOption, env: envOption, json:
     const apiClient = yield* ApiClientService;
     const applicationId = yield* resolveApplication(app);
     const { items } = yield* apiClient.request((client) => client.queues.list({ applicationId, environment: env }));
-    if (json) return yield* Console.log(JSON.stringify(items, null, 2));
+    if (json) return yield* Console.log(printableJson(items));
     if (items.length === 0) return yield* Console.log(`No queues in ${env}.`);
     const count = (value: number | undefined) => String(value ?? '-');
     for (const line of formatTable([

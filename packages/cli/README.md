@@ -68,6 +68,25 @@ gigadrive queues dead-letters emails
 gigadrive queues redrive emails                 # retry every dead letter, or pass message IDs
 ```
 
+## Workflows
+
+Workflow commands default to the `production` environment, like the queue
+commands. They work with the workflows your deployment serves through
+`@gigadrive/sdk/workflows`.
+
+```bash
+gigadrive workflows list                        # unfinished runs and the next scheduled run
+gigadrive workflows runs crawl-site --status failed
+gigadrive workflows get <run-id>                # steps, input, output and error
+gigadrive workflows start crawl-site --input '{"url":"https://example.com"}'
+gigadrive workflows cancel <run-id>             # or retry <run-id>
+gigadrive workflows event <run-id> approved --payload '{"by":"jane"}'
+```
+
+`start` takes `--delay`, `--idempotency-key` and `--concurrency-key`, and every
+command takes `--json`. If you signed in with an older CLI, run `gigadrive
+login` once more to grant the permission.
+
 ## microVMs
 
 microVMs are isolated Linux machines for running code. `gigadrive vm` is an

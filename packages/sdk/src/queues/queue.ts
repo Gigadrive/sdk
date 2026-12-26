@@ -16,7 +16,7 @@ import {
   utf8Decode,
   utf8Encode,
 } from './encoding';
-import { NonRetryableError, RetryLaterError } from './errors';
+import { isNonRetryable, NonRetryableError, retryLaterSeconds } from './errors';
 import { QUEUE_SIGNATURE_HEADER, QUEUE_SIGNING_SECRET_ENV, verifyQueueSignature } from './signature';
 
 /** Headers the platform sets on a push delivery. */
@@ -496,10 +496,11 @@ export class Queue<T = unknown> {
             await handler(message.payload, message);
             outcome = acknowledge(message);
           } catch (error) {
+            const laterSeconds = retryLaterSeconds(error);
             outcome =
-              error instanceof RetryLaterError
-                ? message.defer(error.delaySeconds)
-                : error instanceof NonRetryableError
+              laterSeconds !== null
+                ? message.defer(laterSeconds)
+                : isNonRetryable(error)
                   ? message.deadLetter(error.message)
                   : message.retry({ error: errorText(error) });
           }
@@ -593,13 +594,14 @@ export class Queue<T = unknown> {
         await handler(payload, meta);
         return Response.json({ ok: true });
       } catch (error) {
-        if (error instanceof RetryLaterError) {
+        const laterSeconds = retryLaterSeconds(error);
+        if (laterSeconds !== null) {
           return Response.json(
-            { ok: true, retryAfter: error.delaySeconds },
-            { headers: { [QUEUE_RESPONSE_HEADERS.retryAfter]: String(error.delaySeconds) } }
+            { ok: true, retryAfter: laterSeconds },
+            { headers: { [QUEUE_RESPONSE_HEADERS.retryAfter]: String(laterSeconds) } }
           );
         }
-        if (error instanceof NonRetryableError) return deadLetterResponse(error.message);
+        if (isNonRetryable(error)) return deadLetterResponse(error.message);
         console.error(`[gigadrive] Queue handler for "${queueName}" failed (attempt ${String(attempt)})`, error);
         // The dispatcher records the start of the body as the attempt's error.
         return Response.json({ error: errorText(error) }, { status: 500 });

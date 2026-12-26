@@ -11,6 +11,7 @@ import { ImageOptimizationResource } from './resources/image-optimization';
 import { OrganizationsResource } from './resources/organizations';
 import { QueuesResource } from './resources/queues';
 import { StickySessionsResource } from './resources/sticky-sessions';
+import { WorkflowsResource } from './resources/workflows';
 
 const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 
@@ -203,6 +204,12 @@ export class GigadriveClient {
    */
   readonly queues: QueuesResource;
   /**
+   * Network Workflows: start, inspect, cancel and retry runs. To define
+   * workflows and start them with typed inputs, use `workflow()` from
+   * `@gigadrive/sdk/workflows`.
+   */
+  readonly workflows: WorkflowsResource;
+  /**
    * microVMs: isolated Linux machines to run commands in, move files to and
    * from, and expose ports from. This is the low-level REST surface; the
    * {@link MicroVM} class (`MicroVM.create({ client })`) is the friendlier API.
@@ -229,6 +236,7 @@ export class GigadriveClient {
     this.stickySessions = new StickySessionsResource(httpClient);
     this.imageOptimization = new ImageOptimizationResource(httpClient);
     this.queues = new QueuesResource(httpClient, applicationId);
+    this.workflows = new WorkflowsResource(httpClient, applicationId);
     this.microvms = new MicroVmsResource(httpClient, applicationId);
   }
 }

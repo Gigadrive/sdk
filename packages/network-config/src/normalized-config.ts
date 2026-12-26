@@ -190,7 +190,7 @@ export interface NormalizedConfigService {
  * `redis` and `postgres` are kept for type compatibility only: config files
  * that declare them fail validation, so the parser never emits them.
  */
-export type NormalizedConfigServiceType = 'redis' | 'postgres' | 'storage' | 'queues' | 'database';
+export type NormalizedConfigServiceType = 'redis' | 'postgres' | 'storage' | 'queues' | 'workflows' | 'database';
 
 /** Fully normalized managed-service declaration consumed by provisioning. */
 export type NormalizedConfigServiceDefinition =
@@ -198,6 +198,7 @@ export type NormalizedConfigServiceDefinition =
   | NormalizedConfigServicePostgres
   | NormalizedConfigServiceStorage
   | NormalizedConfigServiceQueues
+  | NormalizedConfigServiceWorkflows
   | NormalizedConfigServiceDatabase;
 
 /** Name a database gets when its declaration leaves `name` out. */
@@ -327,6 +328,19 @@ export interface NormalizedConfigQueueSchedule {
   contentType?: string;
   headers?: Record<string, string>;
   enabled?: boolean;
+}
+
+/** Path workflows are served at when the config names none. */
+export const DEFAULT_WORKFLOWS_PATH = '/api/workflows';
+
+/**
+ * The route that serves the deployment's background workflows. The platform asks
+ * it which workflows exist when the deployment goes live, and sends their runs there.
+ */
+export interface NormalizedConfigServiceWorkflows extends NormalizedConfigService {
+  type: 'workflows';
+  /** Deployment-relative path. Defaults to {@link DEFAULT_WORKFLOWS_PATH}. */
+  path: string;
 }
 
 /** Default maximum lifetime of one function invocation, in seconds. */

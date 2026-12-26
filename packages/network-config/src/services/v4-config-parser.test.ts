@@ -320,6 +320,34 @@ describe('V4ConfigParser', () => {
     ]);
   });
 
+  it.each([
+    [{ path: '/jobs/run' }, '/jobs/run'],
+    [{}, '/api/workflows'],
+    [null, '/api/workflows'],
+  ])('normalizes the workflows declaration %j', async (workflows, servedAt) => {
+    const result = await Effect.runPromise(
+      V4ConfigParser.use((parser) =>
+        parser.parse({ version: 4, services: { workflows } }, path.join(__dirname, '../v4'))
+      ).pipe(Effect.provide(V4ConfigParser.Default), Effect.provide(NodeServices.layer))
+    );
+    expect(result.services).toEqual([{ type: 'workflows', path: servedAt }]);
+  });
+
+  it('validates workflow declarations against the published schema', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../v4/schema.json'), 'utf8'));
+    const ajv = new Ajv({ allErrors: true });
+    addFormats(ajv);
+    const validate = ajv.compile(schema);
+    const withWorkflows = (workflows: unknown) => validate({ version: 4, services: { workflows } });
+
+    expect(withWorkflows(null)).toBe(true);
+    expect(withWorkflows({ path: '/api/workflows' })).toBe(true);
+    expect(withWorkflows({ path: 'api/workflows' })).toBe(false);
+    expect(withWorkflows({ path: 'https://example.com/hook' })).toBe(false);
+    expect(withWorkflows({ path: '//example.com/hook' })).toBe(false);
+    expect(withWorkflows({ timeout: '5m' })).toBe(false);
+  });
+
   it('validates queue declarations against the published schema', () => {
     const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '../v4/schema.json'), 'utf8'));
     const ajv = new Ajv({ allErrors: true });

@@ -6,7 +6,8 @@ libraries, UI components, and build utilities for the Gigadrive Network cloud pl
 ## Repository Structure
 
 ```
-packages/sdk              @gigadrive/sdk                Core SDK (stub)
+packages/sdk              @gigadrive/sdk                Core SDK (API client, queues, workflows)
+packages/workflow-world   @gigadrive/workflow-world     Runs Workflow SDK (`workflow`) apps on Gigadrive Network
 packages/commons          @gigadrive/commons            Shared utilities (encryption, hashing, formatting)
 packages/network-config   @gigadrive/network-config     Config parsing for deployments
 packages/build-utils      @gigadrive/build-utils        Build utilities (exec, file downloads, globs)

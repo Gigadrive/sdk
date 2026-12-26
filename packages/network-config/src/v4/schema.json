@@ -421,7 +421,7 @@
       }
     },
     "services": {
-      "description": "Managed services to provision for the deployment environment. Either a list of service entries (databases only), or an object keyed by service kind. Use the object form to combine databases with storage buckets or queues.",
+      "description": "Managed services to provision for the deployment environment. Either a list of service entries (databases only), or an object keyed by service kind. Use the object form to combine databases with storage buckets, queues or workflows.",
       "anyOf": [
         {
           "type": "array",
@@ -516,6 +516,26 @@
                   }
                 }
               }
+            },
+            "workflows": {
+              "description": "Where the deployment serves its background workflows, defined with @gigadrive/sdk/workflows. Use null for the default path. Every deployment is asked for its workflows when it goes live.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/(?!/)\\S*$",
+                      "maxLength": 2048,
+                      "description": "Deployment-relative path of the route that serve() from @gigadrive/sdk/workflows handles. Defaults to /api/workflows."
+                    }
+                  }
+                }
+              ]
             },
             "queues": {
               "type": "object",

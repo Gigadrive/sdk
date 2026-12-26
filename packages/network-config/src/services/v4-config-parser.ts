@@ -16,6 +16,7 @@ import {
   CONTAINER_RUNTIME,
   DEFAULT_DATABASE_NAME,
   DEFAULT_FUNCTION_DURATION_SECONDS,
+  DEFAULT_WORKFLOWS_PATH,
   type NormalizedConfigEntrypoint,
   type NormalizedConfigQueue,
   type NormalizedConfigRoute,
@@ -137,7 +138,8 @@ const normalizeQueue = (name: string, queue: ConfigV4Queue | null): NormalizedCo
  * Storage bucket names are preserved exactly after schema validation and
  * sorted to keep deployment plans deterministic. Bucket visibility defaults
  * to private, matching the File Storage API creation contract. Queue
- * durations resolve to seconds and object schedule bodies to JSON. Databases,
+ * durations resolve to seconds and object schedule bodies to JSON. The workflows
+ * path defaults to `/api/workflows`. Databases,
  * from either the list or the object form, become one entry each, sorted by
  * name, with the name defaulting to `main` and the engine to `sqlite`.
  *
@@ -171,6 +173,10 @@ const normalizeServices = (services: ConfigV4['services']): NormalizedConfigServ
           .map(([name, queue]) => normalizeQueue(name, queue))
           .sort(byName),
       });
+    }
+
+    if (services.workflows !== undefined) {
+      normalized.push({ type: 'workflows', path: services.workflows?.path ?? DEFAULT_WORKFLOWS_PATH });
     }
 
     for (const [name, database] of Object.entries(services.databases ?? {})) {

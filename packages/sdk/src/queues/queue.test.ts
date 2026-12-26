@@ -462,6 +462,20 @@ describe('Queue.handler', () => {
     expect(dead.headers.get('x-gigadrive-queue-action')).toBe('dead-letter');
     expect(dead.headers.get('x-gigadrive-queue-error')).toBe('Unknown template id');
 
+    // `@gigadrive/sdk/workflows` contains classes of its own, and exports them too.
+    vi.resetModules();
+    const other = await import('./errors');
+    class UnknownTemplate extends other.NonRetryableError {
+      override name = 'UnknownTemplate';
+    }
+    for (const [error, status, header] of [
+      [new other.RetryLaterError('2m'), 200, 'x-gigadrive-queue-retry-after'],
+      [new UnknownTemplate('Unknown template'), 422, 'x-gigadrive-queue-action'],
+    ] as const) {
+      const response = await emails.handler(() => Promise.reject(error))(await delivery('{"to":"jane@example.com"}'));
+      expect([response.status, response.headers.has(header)]).toEqual([status, true]);
+    }
+
     const invalid = await emails.handler(vi.fn())(await delivery('{"from":"x"}'));
     expect(invalid.status).toBe(422);
     expect(invalid.headers.get('x-gigadrive-queue-action')).toBe('dead-letter');

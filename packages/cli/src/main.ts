@@ -23,6 +23,7 @@ import { deployCommand } from './commands/platform/deploy';
 import { queuesCommand } from './commands/queues';
 import { setupCommand } from './commands/setup';
 import { whoamiCommand } from './commands/whoami';
+import { workflowsCommand } from './commands/workflows';
 import { isDebugLogLevel, normalizeArgv } from './lib/argv';
 import { ApiClientService } from './services/api-client';
 import { ArchiveService } from './services/archive';
@@ -54,6 +55,7 @@ const gigadrive = Command.make('gigadrive', {}, () => Effect.void).pipe(
     domainsCommand,
     logsCommand,
     queuesCommand,
+    workflowsCommand,
     aiCommand,
     microvmsCommand,
     vmCommand,

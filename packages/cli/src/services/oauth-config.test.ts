@@ -107,10 +107,32 @@ describe('OAuthConfigService.getConfig', () => {
       'network:storage_s3_credentials:write',
       'network:queues:read',
       'network:queues:send',
+      'network:workflows:read',
+      'network:workflows:write',
       'network:databases:write',
     ]) {
       expect(result.scope.split(' ')).toContain(scope);
     }
+  });
+
+  it('leaves out scopes the IDP does not know, because it would reject the login for them', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () =>
+        Promise.resolve({
+          ...validDiscoveryDoc,
+          scopes_supported: ['openid', 'offline_access', 'network:queues:read', 'network:ai_gateway:budgets:read'],
+        }),
+    });
+
+    const { scope } = await Effect.runPromise(
+      Effect.provide(
+        OAuthConfigService.use((s) => s.getConfig),
+        makeTestLayer()
+      )
+    );
+
+    expect(scope).toBe('offline_access openid network:queues:read');
   });
 
   it('should not request application-bound AI Gateway governance scopes', async () => {

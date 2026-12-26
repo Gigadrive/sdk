@@ -18,6 +18,11 @@
       "types": "./dist/database.d.ts",
       "require": "./dist/database.js",
       "import": "./dist/database.mjs"
+    },
+    "./workflows": {
+      "types": "./dist/workflows.d.ts",
+      "require": "./dist/workflows.js",
+      "import": "./dist/workflows.mjs"
     }
   },
   "main": "dist/index.js",
