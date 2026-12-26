@@ -215,6 +215,11 @@ describe('serve', () => {
     );
   });
 
+  it('names no request when the delivery does not', async () => {
+    await deliver(turn);
+    expect(api.beginTurn.mock.lastCall?.[1]).not.toHaveProperty('requestId');
+  });
+
   it('defers a message whose turn is still being executed', async () => {
     api.beginTurn.mockResolvedValue({ status: 'busy', retryAfterSeconds: 31 });
     const response = await deliver(turn);

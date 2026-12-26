@@ -54,6 +54,17 @@ const workingDirectory = (): string => {
   }
 };
 
+/** The path in a `file:` URL, which is how the stacks of ES modules name a file. Any other place stays as it is. */
+const pathOf = (place: string): string => {
+  if (!place.startsWith('file://')) return place;
+  const path = place.replace(/^file:\/\/(?:\/(?=[A-Za-z]:))?/, '').replace(/[?#].*$/, '');
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+};
+
 /**
  * The file and line of a call, such as `src/workflows/order.ts:12`, seen from the working directory.
  * Undefined when the code was bundled and runs without source maps, because its own file is not there then.
@@ -63,9 +74,8 @@ export const sourceOf = (site: CallSite | undefined): string | undefined => {
     /(?:\(|at (?:async )?)([^()]*(?:\([^()]*\)[^()]*)*):(\d+):\d+\)?$/.exec(placeOf(site) ?? '') ?? [];
   if (place === undefined || row === undefined) return undefined;
   const root = workingDirectory();
-  let file = place
+  let file = pathOf(place)
     .replaceAll('\\', '/')
-    .replace(/^file:\/\/(?:\/(?=[A-Za-z]:))?/, '')
     // Bundlers name the files of a project in their own way: `webpack-internal:///(rsc)/./src/order.ts`.
     .replace(/^(?:webpack-internal:\/\/\/|webpack:\/\/[^/]*\/|turbopack:\/\/\/)/, '')
     .replace(/^\([^()]*\)\//, '')
