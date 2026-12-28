@@ -37,6 +37,11 @@ describe('errors', () => {
     expect(new ApiError('x', 500).code).toBeUndefined();
   });
 
+  it('ApiError carries an optional entity', () => {
+    expect(new ApiError('gone', 404, undefined, undefined, 'environment').entity).toBe('environment');
+    expect(new ApiError('gone', 404, 'not_found', 'why').entity).toBeUndefined();
+  });
+
   it('UploadError preserves the underlying cause', () => {
     const cause = new Error('root');
     const error = new UploadError('failed', cause);

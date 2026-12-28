@@ -1,4 +1,4 @@
-import { ApiError, GigadriveError } from '../errors';
+import { ApiError, type ApiErrorEntity, GigadriveError } from '../errors';
 import type { CommandInfo } from './types';
 
 /**
@@ -24,8 +24,8 @@ export class MicroVmNotRunningError extends ApiError {
 
 /** The microVM, command or image does not exist, or the credentials cannot see it (`404`). */
 export class MicroVmNotFoundError extends ApiError {
-  constructor(message = 'Not found', code?: string, reason?: string) {
-    super(message, 404, code, reason);
+  constructor(message = 'Not found', code?: string, reason?: string, entity?: ApiErrorEntity) {
+    super(message, 404, code, reason, entity);
     this.name = 'MicroVmNotFoundError';
   }
 }
@@ -35,8 +35,14 @@ export class MicroVmFileNotFoundError extends MicroVmNotFoundError {
   /** The path that was not found. */
   readonly path: string;
 
-  constructor(path: string, message = `No such file or directory: ${path}`, code?: string) {
-    super(message, code);
+  constructor(
+    path: string,
+    message = `No such file or directory: ${path}`,
+    code?: string,
+    reason?: string,
+    entity?: ApiErrorEntity
+  ) {
+    super(message, code, reason, entity);
     this.name = 'MicroVmFileNotFoundError';
     this.path = path;
   }
@@ -258,7 +264,7 @@ export class MicroVmWatchInterruptedError extends GigadriveError {
 export const toMicroVmError = (error: unknown, filePath?: string): unknown => {
   // Only plain `ApiError`s are classified; already typed errors pass through.
   if (!(error instanceof ApiError) || Object.getPrototypeOf(error) !== ApiError.prototype) return error;
-  const { message, status, code, reason } = error;
+  const { message, status, code, reason, entity } = error;
   if (code === 'microvm_busy') return new MicroVmBusyError(message, status, code, reason);
   if (code === 'microvm_watch_unsupported') return new MicroVmWatchUnsupportedError(message, code, reason);
   if (code === 'microvm_unreachable') return new MicroVmUnreachableError(message, code, reason);
@@ -273,8 +279,8 @@ export const toMicroVmError = (error: unknown, filePath?: string): unknown => {
     // File routes answer `guest_not_found` for a missing path and `not_found` for a missing microVM.
     const vmMissing = code === 'not_found' || code === 'microvm_not_found';
     return filePath !== undefined && !vmMissing
-      ? new MicroVmFileNotFoundError(filePath, message, code)
-      : new MicroVmNotFoundError(message, code, reason);
+      ? new MicroVmFileNotFoundError(filePath, message, code, reason, entity)
+      : new MicroVmNotFoundError(message, code, reason, entity);
   }
   return error;
 };

@@ -241,13 +241,16 @@ export class HttpClient {
     let message: string;
     let code: string | undefined;
     let reason: string | undefined;
+    let entity: string | undefined;
 
     try {
       const body = (await response.json()) as {
         error?: string | { message?: string; code?: string };
         code?: unknown;
         reason?: unknown;
+        entity?: unknown;
       };
+      if (typeof body.entity === 'string') entity = body.entity;
       if (typeof body.error === 'string') {
         message = body.error;
         // Some endpoints (custom domains) send a stable code, and sometimes a reason, next to the message.
@@ -263,7 +266,7 @@ export class HttpClient {
       message = response.statusText;
     }
 
-    return new ApiError(message, response.status, code, reason);
+    return new ApiError(message, response.status, code, reason, entity);
   }
 
   private buildUrl(path: string, query?: Record<string, QueryValue>): string {

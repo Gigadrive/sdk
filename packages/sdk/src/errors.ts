@@ -68,6 +68,39 @@ export class ConfigurationError extends GigadriveError {
 }
 
 /**
+ * The kind of resource a `404` names in {@link ApiError.entity}. The API can add kinds, so any
+ * other string is possible too: treat one you do not recognize as if it were absent.
+ */
+export type ApiErrorEntity =
+  | 'organization'
+  | 'application'
+  | 'deployment'
+  | 'environment'
+  | 'env_var'
+  | 'bucket'
+  | 'object'
+  | 'upload_session'
+  | 's3_credential'
+  | 'api_key'
+  | 'request'
+  | 'model'
+  | 'product'
+  | 'microvm'
+  | 'image'
+  | 'snapshot'
+  | 'volume'
+  | 'webhook'
+  | 'queue'
+  | 'message'
+  | 'schedule'
+  | 'workflow'
+  | 'workflow_run'
+  | 'database'
+  | 'domain'
+  | 'domain_ownership'
+  | (string & {});
+
+/**
  * Thrown when the Gigadrive API returns a non-2xx HTTP response.
  *
  * Contains the HTTP {@link status} code and an optional machine-readable
@@ -81,6 +114,7 @@ export class ConfigurationError extends GigadriveError {
  *   if (err instanceof ApiError) {
  *     console.error(`API error ${err.status}: ${err.message}`);
  *     // err.code may contain a machine-readable error code
+ *     // err.entity may name the kind of resource a 404 did not find
  *   }
  * }
  * ```
@@ -95,13 +129,19 @@ export class ApiError extends GigadriveError {
    * `quota_exceeded`, or `other_organization` with `domain_in_use`.
    */
   readonly reason: string | undefined;
+  /**
+   * The kind of resource that was not found, for example `environment` when the application exists
+   * but the environment does not. Set on most `404`s, `undefined` when the API does not send it.
+   */
+  readonly entity: ApiErrorEntity | undefined;
 
-  constructor(message: string, status: number, code?: string, reason?: string) {
+  constructor(message: string, status: number, code?: string, reason?: string, entity?: ApiErrorEntity) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.entity = entity;
   }
 }
 

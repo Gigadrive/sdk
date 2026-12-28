@@ -183,6 +183,50 @@ describe('HttpClient', () => {
     });
   });
 
+  it('should expose the entity a 404 names', async () => {
+    mockFetch.mockImplementation(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ error: "Environment 'staging' not found", entity: 'environment' }), {
+          status: 404,
+        })
+      )
+    );
+
+    const client = createClient();
+    const expected = { message: "Environment 'staging' not found", status: 404, entity: 'environment' };
+
+    await expect(client.get('/missing')).rejects.toMatchObject(expected);
+    await expect(client.requestStream('GET', '/missing')).rejects.toMatchObject(expected);
+  });
+
+  it('should keep an entity kind it does not know', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Gone', code: 'not_found', entity: 'new_kind' }), { status: 404 })
+    );
+
+    await expect(createClient().get('/missing')).rejects.toMatchObject({ code: 'not_found', entity: 'new_kind' });
+  });
+
+  it.each([
+    ['missing', {}],
+    ['null', { entity: null }],
+    ['a number', { entity: 42 }],
+    ['an object', { entity: { kind: 'environment' } }],
+    ['an array', { entity: ['environment'] }],
+  ])('should leave entity undefined and keep the other fields when it is %s', async (_label, extra) => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'Not found', code: 'not_found', reason: 'why', ...extra }), { status: 404 })
+    );
+
+    const error: unknown = await createClient()
+      .get('/missing')
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ message: 'Not found', status: 404, code: 'not_found', reason: 'why' });
+    expect((error as ApiError).entity).toBeUndefined();
+  });
+
   it('should send PUT request with JSON body', async () => {
     mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 

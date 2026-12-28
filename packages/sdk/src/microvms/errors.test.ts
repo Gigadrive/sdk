@@ -41,6 +41,21 @@ describe('toMicroVmError', () => {
     expect(toMicroVmError(other)).toBe(other);
   });
 
+  it('keeps the entity and reason of a 404', () => {
+    const missingVm = new ApiError('gone', 404, 'not_found', 'why', 'microvm');
+    expect(toMicroVmError(missingVm)).toMatchObject({ name: 'MicroVmNotFoundError', reason: 'why', entity: 'microvm' });
+    expect(toMicroVmError(missingVm, '/a')).toMatchObject({ name: 'MicroVmNotFoundError', entity: 'microvm' });
+
+    const other = new ApiError('gone', 404, 'volume_not_found', 'why', 'volume');
+    expect(toMicroVmError(other, '/a')).toMatchObject({
+      name: 'MicroVmFileNotFoundError',
+      path: '/a',
+      reason: 'why',
+      entity: 'volume',
+    });
+    expect(toMicroVmError(new ApiError('gone', 404, 'guest_not_found'), '/a')).toMatchObject({ entity: undefined });
+  });
+
   it('keeps every typed error an ApiError or GigadriveError', () => {
     expect(new MicroVmNotRunningError()).toBeInstanceOf(ApiError);
     expect(new MicroVmFileNotFoundError('/a')).toBeInstanceOf(MicroVmNotFoundError);
