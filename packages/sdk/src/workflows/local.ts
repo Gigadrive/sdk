@@ -46,9 +46,16 @@ const isOver = (status: WorkflowRunStatus) => status === 'completed' || status =
 const isDone = ({ status }: WorkflowStepRecord) => status === 'completed' || status === 'failed';
 
 /** The same errors as the API's, so code that handles them works the same here. */
-const runNotFound = (runId: string) => new ApiError(`Run ${runId} does not exist`, 404, 'run_not_found');
+const runNotFound = (runId: string) =>
+  new ApiError(`Run ${runId} does not exist`, 404, 'run_not_found', undefined, 'workflow_run');
 const workflowNotFound = (name: string) =>
-  new ApiError(`No workflow named "${name}" has been defined in this process`, 404, 'workflow_not_found');
+  new ApiError(
+    `No workflow named "${name}" has been defined in this process`,
+    404,
+    'workflow_not_found',
+    undefined,
+    'workflow'
+  );
 
 /** @internal */
 export interface LocalWorkflowsOptions {
