@@ -11,9 +11,24 @@ Decoding is strict. Every field is required, `rollout` can be `null`, and one un
 - `epoch`, `revision` and segment versions are integers from 1 to 2^53 - 1. `expiresAt` is Unix time in milliseconds, from 0.
 - IDs, keys, unit IDs and attribute names are non-empty and have at most 256 UTF-8 bytes. String values have at most 1024. Strings with a lone surrogate are invalid.
 - Flag keys and flag IDs are unique. So is a segment's pair of ID and version. Variation IDs, and the IDs in each of `allow`, `testGrants` and `rules`, are unique within the flag.
-- A segment has at least one condition and cannot refer to a segment. A flag can only use segments of its own unit.
-- `basisPoints` is an integer from 0 to 10000. The weights of `split` add up to 10000.
-- Size limits are in `FLAG_LIMITS`, including 1 MiB for the serialized snapshot.
+- Segments and rules have at least one condition. The conditions of a rollout can be empty.
+- A segment cannot refer to a segment. A flag can only use segments of its own unit.
+- A flag has at least one variation, and every variation it refers to exists.
+- `basisPoints` is an integer from 0 to 10000.
+- `split` has at least one entry. Each `weight` is an integer from 0 to 10000, and the weights add up to 10000.
+
+A publisher must not write an object key twice, and must write integers without a fraction or exponent. Parsers disagree about both, so a reader may accept or reject such a snapshot.
+
+| Limit                                                            | Maximum         |
+| ---------------------------------------------------------------- | --------------- |
+| Serialized snapshot                                              | 1,048,576 bytes |
+| `flags`, and `segments`                                          | 500 each        |
+| `allow`, `testGrants` and `rules` of a flag                      | 100 each        |
+| `variations` of a flag, and entries of `split`                   | 20 each         |
+| Conditions of a rule, segment or rollout                         | 20              |
+| `deny`, `units` of an `allow` entry, and `values` of a condition | 1,000 each      |
+
+The digest and the revisions of single flags are not part of a snapshot. They belong to the response or record that carries it.
 
 ## Evaluation
 

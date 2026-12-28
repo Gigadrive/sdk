@@ -115,6 +115,30 @@ describe('evaluateFlag', () => {
     expect(enrolled.twenty).toBeLessThan(460);
   });
 
+  it('evaluates a segment once, however many rules refer to it', async () => {
+    const reference = { op: 'segment', id: 'big-pro', version: 1 };
+    const never = { op: 'equals', attribute: 'plan', value: 'never' };
+    const rules = Array.from({ length: FLAG_LIMITS.rules }, (_, n) => ({
+      id: `r${n}`,
+      conditions: [reference, reference, never],
+      variation: 'on',
+    }));
+    const snapshot = decode(edited([{ path: ['flags', 1, 'rules'], value: rules }]));
+    let reads = 0;
+    const attributes = {
+      plan: 'pro',
+      get seats() {
+        reads++;
+        return 50;
+      },
+    };
+    const context = { ...ORG, attributes };
+    expect(await evaluateFlag({ snapshot, key: 'dashboard', fallback: true, context, now: 0 })).toMatchObject({
+      reason: 'default',
+    });
+    expect(reads).toBe(1);
+  });
+
   it('never matches NaN, infinity or an inherited attribute', async () => {
     const snapshot = decode(decisions.snapshot);
     const inherited = Object.create({ plan: '1' }) as Record<string, string>;

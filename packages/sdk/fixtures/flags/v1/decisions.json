@@ -2012,6 +2012,192 @@
         "variantBucket": null,
         "revision": 42
       }
+    },
+    {
+      "name": "even split, variant bucket 4999",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-6848"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 4509,
+        "variantBucket": 4999,
+        "revision": 42
+      }
+    },
+    {
+      "name": "even split, variant bucket 5000",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-7942"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 3538,
+        "variantBucket": 5000,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a zero weight gets nobody, variant bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-8557"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 8614,
+        "variantBucket": 0,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a zero weight between two entries gets nobody, variant bucket 1",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-374"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 8184,
+        "variantBucket": 1,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the last entry gets variant bucket 9999",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-6923"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 9306,
+        "variantBucket": 9999,
+        "revision": 42
+      }
     }
   ]
 }

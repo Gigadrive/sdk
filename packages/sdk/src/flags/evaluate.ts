@@ -7,6 +7,7 @@ import {
   type FlagAttribute,
   type FlagCondition,
   type FlagDefinition,
+  type FlagSegmentCondition,
   type FlagUnitKind,
 } from './wire';
 
@@ -75,17 +76,11 @@ type Outcome = Pick<FlagDecision<boolean>, 'variation' | 'rule' | 'bucket' | 'va
 };
 
 const matches = (
-  condition: FlagCondition,
-  snapshot: DecodedFlagSnapshot,
+  condition: FlagSegmentCondition,
   unitId: string,
   attributes: Readonly<Record<string, unknown>>
 ): boolean => {
   if (condition.op === 'unit_in') return condition.values.includes(unitId);
-  if (condition.op === 'segment') {
-    const key = segmentKey(condition);
-    const segment = snapshot.segments.find((candidate) => segmentKey(candidate) === key);
-    return segment !== undefined && segment.conditions.every((entry) => matches(entry, snapshot, unitId, attributes));
-  }
   if (!Object.hasOwn(attributes, condition.attribute)) return false;
   const actual = attributes[condition.attribute];
   // Strict equality never coerces, and no decoded value is NaN or an object.
@@ -132,8 +127,24 @@ const decide = async (
   if (grant) return outcome('test_grant', grant.variation, grant.id);
 
   const attributes = context.attributes ?? {};
+  // Each segment is evaluated once per decision. Many rules can refer to the same large segment.
+  const segmentResults = new Map<string, boolean>();
+  const matchesSegment = (reference: { id: string; version: number }): boolean => {
+    const key = segmentKey(reference);
+    let result = segmentResults.get(key);
+    if (result === undefined) {
+      const segment = snapshot.segments.find(
+        (candidate) => candidate.id === reference.id && candidate.version === reference.version
+      );
+      result = segment?.conditions.every((condition) => matches(condition, unitId, attributes)) ?? false;
+      segmentResults.set(key, result);
+    }
+    return result;
+  };
   const matchesAll = (conditions: readonly FlagCondition[]): boolean =>
-    conditions.every((condition) => matches(condition, snapshot, unitId, attributes));
+    conditions.every((condition) =>
+      condition.op === 'segment' ? matchesSegment(condition) : matches(condition, unitId, attributes)
+    );
 
   const rule = flag.rules.find((entry) => matchesAll(entry.conditions));
   if (rule) return outcome('rule', rule.variation, rule.id);

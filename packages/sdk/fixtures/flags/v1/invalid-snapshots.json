@@ -681,6 +681,744 @@
       ],
       "code": "limit_exceeded",
       "path": "flags[1].variations"
+    },
+    {
+      "name": "negative weight that still adds up to 10000",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "a",
+              "weight": -1
+            },
+            {
+              "variation": "b",
+              "weight": 10001
+            }
+          ]
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.split[0].weight"
+    },
+    {
+      "name": "weight above 10000",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "a",
+              "weight": 10001
+            },
+            {
+              "variation": "b",
+              "weight": -1
+            }
+          ]
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.split[0].weight"
+    },
+    {
+      "name": "fractional weights that add up to 10000",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "a",
+              "weight": 4999.5
+            },
+            {
+              "variation": "b",
+              "weight": 5000.5
+            }
+          ]
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.split[0].weight"
+    },
+    {
+      "name": "unknown split field",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.split[0]"
+    },
+    {
+      "name": "split serves an unknown variation",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split", 0, "variation"],
+          "value": "maybe"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.split[0].variation"
+    },
+    {
+      "name": "epoch 0",
+      "edits": [
+        {
+          "path": ["epoch"],
+          "value": 0
+        }
+      ],
+      "code": "malformed",
+      "path": "epoch"
+    },
+    {
+      "name": "segment version 0",
+      "edits": [
+        {
+          "path": ["segments", 0, "version"],
+          "value": 0
+        }
+      ],
+      "code": "malformed",
+      "path": "segments[0].version"
+    },
+    {
+      "name": "unknown segment field",
+      "edits": [
+        {
+          "path": ["segments", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "segments[0]"
+    },
+    {
+      "name": "unknown condition field",
+      "edits": [
+        {
+          "path": ["segments", 0, "conditions", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "segments[0].conditions[0]"
+    },
+    {
+      "name": "unknown allow field",
+      "edits": [
+        {
+          "path": ["flags", 1, "allow", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].allow[0]"
+    },
+    {
+      "name": "unknown grant field",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[0]"
+    },
+    {
+      "name": "unknown rule field",
+      "edits": [
+        {
+          "path": ["flags", 1, "rules", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].rules[0]"
+    },
+    {
+      "name": "unknown variation field",
+      "edits": [
+        {
+          "path": ["flags", 1, "variations", 0, "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].variations[0]"
+    },
+    {
+      "name": "unknown rollout field",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "note"],
+          "value": "x"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].rollout"
+    },
+    {
+      "name": "empty allocation ID",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "allocationId"],
+          "value": ""
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].rollout.allocationId"
+    },
+    {
+      "name": "empty grant unit",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 0, "unitId"],
+          "value": ""
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[0].unitId"
+    },
+    {
+      "name": "negative grant expiry",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 0, "expiresAt"],
+          "value": -1
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[0].expiresAt"
+    },
+    {
+      "name": "off variation is not a variation",
+      "edits": [
+        {
+          "path": ["flags", 1, "offVariation"],
+          "value": "maybe"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].offVariation"
+    },
+    {
+      "name": "allow serves an unknown variation",
+      "edits": [
+        {
+          "path": ["flags", 1, "allow", 0, "variation"],
+          "value": "maybe"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].allow[0].variation"
+    },
+    {
+      "name": "grant serves an unknown variation",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 0, "variation"],
+          "value": "maybe"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[0].variation"
+    },
+    {
+      "name": "duplicate allow ID",
+      "edits": [
+        {
+          "path": ["flags", 1, "allow", 1, "id"],
+          "value": "allow-1"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].allow[1].id"
+    },
+    {
+      "name": "duplicate grant ID",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 1, "id"],
+          "value": "grant-expired"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[1].id"
+    },
+    {
+      "name": "unknown operator in a rollout",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "conditions", 0, "op"],
+          "value": "regex"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[4].rollout.conditions[0].op"
+    },
+    {
+      "name": "string value above 1024 bytes",
+      "edits": [
+        {
+          "path": ["flags", 2, "variations", 0, "value"],
+          "value": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[2].variations[0].value"
+    },
+    {
+      "name": "21 conditions in a rule",
+      "edits": [
+        {
+          "path": ["flags", 1, "rules", 0, "conditions"],
+          "value": [
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            }
+          ]
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[1].rules[0].conditions"
+    },
+    {
+      "name": "21 conditions in a segment",
+      "edits": [
+        {
+          "path": ["segments", 0, "conditions"],
+          "value": [
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            }
+          ]
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "segments[0].conditions"
+    },
+    {
+      "name": "21 conditions in a rollout",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "conditions"],
+          "value": [
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            },
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            }
+          ]
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[3].rollout.conditions"
+    },
+    {
+      "name": "21 entries in a split",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "a",
+              "weight": 10000
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 0
+            }
+          ]
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[4].rollout.split"
     }
   ]
 }

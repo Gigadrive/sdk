@@ -393,7 +393,7 @@ In local development, workflows run inside your own process: as long as there ar
 
 ## Feature flags
 
-`@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in Node.js, edge runtimes and browsers. It needs no extra package.
+`@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in every runtime with Web Crypto: Node.js, edge runtimes and browsers. It needs no extra package.
 
 ```ts
 import { evaluateFlag, parseFlagSnapshot } from '@gigadrive/sdk/flags/evaluator';
@@ -413,7 +413,7 @@ decision.value; // true or false
 decision.reason; // 'rule', 'rollout', 'default', ...
 ```
 
-A flag has boolean or string values. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type.
+A flag has boolean or string values. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type. A percentage rollout also needs SHA-256 from Web Crypto or Node.js. Without it, such as on a page served over plain HTTP, the reason is `hash_unavailable` and you get the fallback.
 
 A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
 
