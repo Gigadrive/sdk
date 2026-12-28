@@ -391,6 +391,34 @@ In local development, workflows run inside your own process: as long as there ar
 
 `client.workflows` is the REST API by workflow name, for scripts that do not contain the workflow's code.
 
+## Feature flags
+
+`@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in Node.js, edge runtimes and browsers. It needs no extra package.
+
+```ts
+import { evaluateFlag, parseFlagSnapshot } from '@gigadrive/sdk/flags/evaluator';
+
+const result = parseFlagSnapshot(json);
+if (!result.ok) throw new Error(`${result.issue.path}: ${result.issue.message}`);
+
+const decision = await evaluateFlag({
+  snapshot: result.snapshot,
+  key: 'new-dashboard',
+  fallback: false, // also says that this is a boolean flag
+  context: { units: { organization: 'org_123' }, attributes: { plan: 'pro' } },
+  now: Date.now(),
+});
+
+decision.value; // true or false
+decision.reason; // 'rule', 'rollout', 'default', ...
+```
+
+A flag has boolean or string values. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type.
+
+A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+
+The [wire format specification](https://github.com/Gigadrive/sdk/blob/main/packages/sdk/fixtures/flags/v1/README.md) describes snapshots, evaluation order and bucketing. The package includes its test fixtures, such as `@gigadrive/sdk/fixtures/flags/v1/decisions.json`, for implementations in other languages.
+
 ## Queues
 
 Queues deliver work to your app in the background, now or later. A queue with a consumer path is a push queue: Gigadrive Network POSTs each message to that path on your deployment. Without one it is a pull queue that you drain with `receive()`.

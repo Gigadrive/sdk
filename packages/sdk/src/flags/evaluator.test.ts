@@ -1,0 +1,262 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import buckets from '../../fixtures/flags/v1/buckets.json';
+import decisions from '../../fixtures/flags/v1/decisions.json';
+import invalid from '../../fixtures/flags/v1/invalid-snapshots.json';
+import {
+  decodeFlagSnapshot,
+  evaluateFlag,
+  FLAG_LIMITS,
+  flagBucket,
+  parseFlagSnapshot,
+  type DecodedFlagSnapshot,
+  type EvaluateFlagInput,
+  type FlagBucketInput,
+} from './evaluator';
+
+type Json = Record<string | number, any>;
+interface Edit {
+  path: Array<string | number>;
+  value?: unknown;
+  remove?: boolean;
+}
+
+const edited = (edits: Edit[] = []): Json => {
+  const snapshot = structuredClone(decisions.snapshot) as Json;
+  for (const { path, value, remove } of edits) {
+    const parent = path.slice(0, -1).reduce((node, key) => node[key], snapshot);
+    const key = path[path.length - 1];
+    if (remove) delete parent[key];
+    else parent[key] = value;
+  }
+  return snapshot;
+};
+
+const decode = (value: unknown): DecodedFlagSnapshot => {
+  const result = decodeFlagSnapshot(value);
+  if (!result.ok) throw new Error(`${result.issue.path}: ${result.issue.message}`);
+  return result.snapshot;
+};
+
+const evaluate = (input: unknown) => evaluateFlag(input as EvaluateFlagInput<boolean>);
+const ORG = { units: { organization: 'org-408' } }; // bucket 0 of the "rollout" flag
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('flagBucket', () => {
+  it.each(buckets.vectors)('matches the golden vector: $name', async (vector) => {
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    const { scope, flagId, allocationId, unitKind, unitId, purpose } = vector;
+    const input = { scope, flagId, allocationId, unitKind, unitId, purpose } as FlagBucketInput;
+    expect(await flagBucket(input)).toBe(vector.bucket);
+    expect(Buffer.from(digest.mock.calls[0][1] as Uint8Array).toString('hex')).toBe(vector.messageHex);
+    digest.mockRestore();
+  });
+
+  it.each([
+    [0x00000000, 0],
+    [0x00068db8, 0], // the last value of bucket 0
+    [0x00068db9, 1],
+    [0xfff97247, 9998],
+    [0xfff97248, 9999],
+    [0xffffffff, 9999],
+  ])('rounds the hash prefix %i down to bucket %i', async (prefix, bucket) => {
+    const digest = new Uint8Array(32).fill(0xff);
+    new DataView(digest.buffer).setUint32(0, prefix);
+    vi.stubGlobal('crypto', { subtle: { digest: () => Promise.resolve(digest.buffer) } });
+    const input = { scope: 's', flagId: 'f', allocationId: 'a', unitKind: 'user', unitId: 'u' } as const;
+    expect(await flagBucket({ ...input, purpose: 'enrollment' })).toBe(bucket);
+  });
+
+  it('uses node:crypto when Node.js has no global Web Crypto', async () => {
+    vi.stubGlobal('crypto', undefined);
+    const [vector] = buckets.vectors;
+    expect(await flagBucket(vector as FlagBucketInput)).toBe(vector.bucket);
+  });
+});
+
+describe('evaluateFlag', () => {
+  it.each(decisions.cases)('decides: $name', async ({ edits, key, fallback, context, now, expected }) => {
+    const snapshot = decode(edited(edits));
+    expect(await evaluate({ snapshot, key, fallback, context, now })).toEqual(expected);
+  });
+
+  it('keeps every unit of 10% enrolled with the same variation at 20%', async () => {
+    const at = (basisPoints: number, revision: number) =>
+      decode(
+        edited([
+          { path: ['revision'], value: revision },
+          { path: ['flags', 4, 'rollout', 'basisPoints'], value: basisPoints },
+        ])
+      );
+    const [ten, twenty] = [at(1000, 1), at(2000, 2)];
+    const enrolled = { ten: 0, twenty: 0 };
+    for (let n = 0; n < 2000; n++) {
+      const input = {
+        key: 'experiment',
+        fallback: '',
+        context: { units: { organization: `org-${n}` }, attributes: { plan: 'pro' } },
+        now: 0,
+      };
+      const [before, after] = await Promise.all([
+        evaluateFlag({ ...input, snapshot: ten }),
+        evaluateFlag({ ...input, snapshot: twenty }),
+      ]);
+      if (after.reason === 'rollout') enrolled.twenty++;
+      if (before.reason !== 'rollout') continue;
+      enrolled.ten++;
+      expect(after).toEqual({ ...before, revision: 2 });
+    }
+    // Loose bounds: the hash is fixed, so these counts never change.
+    expect(enrolled.ten).toBeGreaterThan(150);
+    expect(enrolled.ten).toBeLessThan(250);
+    expect(enrolled.twenty).toBeGreaterThan(340);
+    expect(enrolled.twenty).toBeLessThan(460);
+  });
+
+  it('never matches NaN, infinity or an inherited attribute', async () => {
+    const snapshot = decode(decisions.snapshot);
+    const inherited = Object.create({ plan: '1' }) as Record<string, string>;
+    for (const attributes of [{ age: NaN }, { age: -Infinity }, { plan: NaN }, inherited]) {
+      const context = { ...ORG, attributes };
+      expect(await evaluateFlag({ snapshot, key: 'attributes', fallback: '', context, now: 0 })).toMatchObject({
+        reason: 'default',
+      });
+    }
+  });
+
+  it('treats a unit that is not a well-formed string as missing', async () => {
+    const snapshot = decode(decisions.snapshot);
+    for (const organization of ['\ud800', 7, null]) {
+      const input = { snapshot, key: 'rollout', fallback: false, context: { units: { organization } }, now: 0 };
+      expect(await evaluate(input)).toMatchObject({ reason: 'missing_unit', variation: 'off' });
+    }
+  });
+
+  it('works without optional context', async () => {
+    const snapshot = decode(decisions.snapshot);
+    expect(await evaluateFlag({ snapshot, key: 'rollout', fallback: true, context: {}, now: 0 })).toMatchObject({
+      reason: 'missing_unit',
+    });
+    expect(await evaluateFlag({ snapshot, key: 'attributes', fallback: '', context: ORG, now: 0 })).toMatchObject({
+      reason: 'default',
+    });
+  });
+
+  it('treats every grant as expired when the time is not a number', async () => {
+    const snapshot = decode(decisions.snapshot);
+    const context = { units: { organization: 'org-test' } };
+    expect(await evaluateFlag({ snapshot, key: 'dashboard', fallback: true, context, now: NaN })).toMatchObject({
+      reason: 'default',
+    });
+  });
+
+  it('returns the fallback only for a percentage when hashing fails', async () => {
+    const snapshot = decode(decisions.snapshot);
+    vi.stubGlobal('crypto', { subtle: { digest: () => Promise.reject(new Error('disabled')) } });
+    expect(await evaluateFlag({ snapshot, key: 'rollout', fallback: true, context: ORG, now: 0 })).toMatchObject({
+      value: true,
+      reason: 'hash_unavailable',
+      variation: null,
+    });
+    const allowed = { units: { organization: 'org-allowed' } };
+    expect(await evaluateFlag({ snapshot, key: 'dashboard', fallback: false, context: allowed, now: 0 })).toMatchObject(
+      { value: true, reason: 'allowed' }
+    );
+  });
+
+  it('makes no request and reads no clock', async () => {
+    const forbidden = vi.fn(() => {
+      throw new Error('not allowed');
+    });
+    vi.stubGlobal('fetch', forbidden);
+    const clock = vi.spyOn(Date, 'now').mockImplementation(forbidden);
+    try {
+      const snapshot = decode(decisions.snapshot);
+      await evaluateFlag({ snapshot, key: 'rollout', fallback: false, context: ORG, now: 0 });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(forbidden).not.toHaveBeenCalled();
+  });
+});
+
+describe('decodeFlagSnapshot', () => {
+  it.each(invalid.cases)('rejects: $name', ({ edits, code, path }) => {
+    expect(decodeFlagSnapshot(edited(edits as Edit[]))).toMatchObject({ ok: false, issue: { code, path } });
+  });
+
+  // Not in the shared fixtures: strict JSON parsers refuse the file itself.
+  it('rejects a string with a lone surrogate, which has no UTF-8 form', () => {
+    expect(decodeFlagSnapshot(edited([{ path: ['flags', 1, 'deny', 0], value: '\ud800' }]))).toMatchObject({
+      ok: false,
+      issue: { code: 'malformed', path: 'flags[1].deny[0]' },
+    });
+  });
+
+  it('keeps every field of a valid snapshot', () => {
+    expect(decode(decisions.snapshot)).toEqual(decisions.snapshot);
+  });
+
+  it('returns a frozen copy that later changes to the input do not reach', () => {
+    const input = edited();
+    const snapshot = decode(input);
+    input.flags[1].deny.push('org-late');
+    expect(snapshot).toEqual(decisions.snapshot);
+
+    const assertFrozen = (value: unknown): void => {
+      if (typeof value !== 'object' || value === null) return;
+      expect(Object.isFrozen(value)).toBe(true);
+      Object.values(value).forEach(assertFrozen);
+    };
+    assertFrozen(snapshot);
+  });
+
+  it.each([undefined, null, 1, 'x', [], () => undefined])('rejects %s', (value) => {
+    expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code: 'malformed', path: '' } });
+  });
+
+  const repeat = <T>(count: number, item: (index: number) => T): T[] =>
+    Array.from({ length: count }, (_, n) => item(n));
+  const condition = { op: 'equals', attribute: 'plan', value: 'pro' };
+  it.each<[string, Edit['path'], number, (index: number) => unknown]>([
+    ['flags', ['flags'], FLAG_LIMITS.flags, (n) => ({ key: `k${n}`, id: `i${n}`, state: 'archived' })],
+    [
+      'rules',
+      ['flags', 1, 'rules'],
+      FLAG_LIMITS.rules,
+      (n) => ({ id: `r${n}`, conditions: [condition], variation: 'on' }),
+    ],
+    ['conditions', ['flags', 1, 'rules', 0, 'conditions'], FLAG_LIMITS.conditions, () => condition],
+    ['units', ['flags', 1, 'deny'], FLAG_LIMITS.listItems, (n) => `org-${n}`],
+  ])('accepts %s up to the limit and rejects one more', (_, path, limit, item) => {
+    expect(decodeFlagSnapshot(edited([{ path, value: repeat(limit, item) }]))).toMatchObject({ ok: true });
+    expect(decodeFlagSnapshot(edited([{ path, value: repeat(limit + 1, item) }]))).toMatchObject({
+      ok: false,
+      issue: { code: 'limit_exceeded' },
+    });
+  });
+});
+
+describe('parseFlagSnapshot', () => {
+  it('reads JSON text', () => {
+    expect(parseFlagSnapshot(JSON.stringify(decisions.snapshot))).toEqual({ ok: true, snapshot: decisions.snapshot });
+  });
+
+  it('reports invalid JSON without repeating it', () => {
+    const result = parseFlagSnapshot('{"secret":');
+    expect(result).toMatchObject({ ok: false, issue: { code: 'invalid_json' } });
+    expect(JSON.stringify(result)).not.toContain('secret');
+  });
+
+  it('measures the size in bytes', () => {
+    const json = JSON.stringify(decisions.snapshot);
+    const padding = FLAG_LIMITS.snapshotBytes - Buffer.byteLength(json);
+    expect(parseFlagSnapshot(json + ' '.repeat(padding))).toMatchObject({ ok: true });
+    expect(parseFlagSnapshot(json + ' '.repeat(padding + 1))).toMatchObject({ issue: { code: 'limit_exceeded' } });
+    expect(parseFlagSnapshot('é'.repeat(FLAG_LIMITS.snapshotBytes / 2 + 1))).toMatchObject({
+      issue: { code: 'limit_exceeded' },
+    });
+  });
+});

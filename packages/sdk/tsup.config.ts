@@ -29,4 +29,13 @@ export default [
     format: ['cjs', 'esm'],
     entry: { workflows: 'src/workflows/index.ts' },
   },
+  // The flag evaluator runs in any runtime with Web Crypto. It stays out of the main entry, and has no IIFE build.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { 'flags/evaluator': 'src/flags/evaluator.ts' },
+    // Bundlers for the web treat `node:crypto` as a Node.js built-in, but look for a package called `crypto`.
+    removeNodeProtocol: false,
+  },
 ];

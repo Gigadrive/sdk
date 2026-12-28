@@ -37,6 +37,9 @@ jobs:
       - name: Verify Next.js canary image fixture
         run: pnpm test:nextjs-canary-image
 
+      - name: Verify the packed flag evaluator
+        run: pnpm test:flag-evaluator-package
+
       - name: Tests
         run: pnpm test
 
