@@ -297,7 +297,24 @@ describe('Queue.receive and consume', () => {
       expect.objectContaining({ message: 'Acknowledging message failed: receipt_mismatch', status: 409 })
     );
     expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(ApiError);
-    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'receipt_mismatch' });
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ code: 'receipt_mismatch', entity: undefined });
+  });
+
+  it('names the message as missing when a batch acknowledgement does not find it, like the API', async () => {
+    let receives = 0;
+    http.post.mockImplementation((path: string) =>
+      Promise.resolve(
+        path.endsWith('/receive')
+          ? { messages: receives++ === 0 ? [record({ id: 'a' })] : [] }
+          : { results: [{ messageId: 'a', acknowledged: false, code: 'message_not_found' }] }
+      )
+    );
+    const onError = vi.fn();
+
+    await jobs.consume(() => undefined, { stopWhenEmpty: true, onError });
+
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0]?.[0]).toMatchObject({ status: 404, code: 'message_not_found', entity: 'message' });
   });
 
   it('retries a batch acknowledgement that failed in transit, counting an already-landed one as done', async () => {
