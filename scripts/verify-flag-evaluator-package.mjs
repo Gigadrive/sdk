@@ -18,7 +18,16 @@ const work = await mkdtemp(path.join(tmpdir(), 'flag-evaluator-'));
 
 // Runs in every runtime, so it can only use what all of them have.
 const suite = `
-const runFixtures = async (evaluator, buckets, decisions) => {
+const edited = (decisions, edits) => {
+  const value = JSON.parse(JSON.stringify(decisions.snapshot));
+  for (const edit of edits) {
+    const parent = edit.path.slice(0, -1).reduce((node, key) => node[key], value);
+    if (edit.remove) delete parent[edit.path.at(-1)];
+    else parent[edit.path.at(-1)] = edit.value;
+  }
+  return JSON.stringify(value);
+};
+const runFixtures = async (evaluator, buckets, decisions, invalid) => {
   const same = (actual, expected, name) => {
     const sorted = (value) => JSON.stringify(value, value && typeof value === 'object' ? Object.keys(value).sort() : undefined);
     if (sorted(actual) !== sorted(expected)) throw new Error(name + ': ' + sorted(actual) + ' is not ' + sorted(expected));
@@ -27,35 +36,37 @@ const runFixtures = async (evaluator, buckets, decisions) => {
     same(await evaluator.flagBucket(input), bucket, name);
   }
   for (const { name, edits, expected, ...input } of decisions.cases) {
-    const value = JSON.parse(JSON.stringify(decisions.snapshot));
-    for (const edit of edits) {
-      edit.path.slice(0, -1).reduce((node, key) => node[key], value)[edit.path.at(-1)] = edit.value;
-    }
-    const result = evaluator.parseFlagSnapshot(JSON.stringify(value));
+    const result = evaluator.parseFlagSnapshot(edited(decisions, edits));
     if (!result.ok) throw new Error(name + ': ' + result.issue.path + ' ' + result.issue.message);
     same(await evaluator.evaluateFlag({ ...input, snapshot: result.snapshot }), expected, name);
   }
-  if (evaluator.decodeFlagSnapshot({ version: 2 }).ok) throw new Error('Version 2 was accepted');
-  return buckets.vectors.length + decisions.cases.length;
+  for (const { name, edits, code, path } of invalid.cases) {
+    const { ok, issue } = evaluator.parseFlagSnapshot(edited(decisions, edits));
+    if (ok) throw new Error(name + ' was accepted');
+    same({ code: issue.code, path: issue.path }, { code, path }, name);
+  }
+  return buckets.vectors.length + decisions.cases.length + invalid.cases.length;
 };`;
 const FIXTURES = '@gigadrive/sdk/fixtures/flags/v1';
 const consumers = {
   'consumer.cjs': `${suite}
-runFixtures(require('@gigadrive/sdk/flags/evaluator'), require('${FIXTURES}/buckets.json'), require('${FIXTURES}/decisions.json'))
+runFixtures(require('@gigadrive/sdk/flags/evaluator'), require('${FIXTURES}/buckets.json'), require('${FIXTURES}/decisions.json'), require('${FIXTURES}/invalid-snapshots.json'))
   .then(console.log);`,
   'consumer.mjs': `import * as evaluator from '@gigadrive/sdk/flags/evaluator';
 import buckets from '${FIXTURES}/buckets.json' with { type: 'json' };
 import decisions from '${FIXTURES}/decisions.json' with { type: 'json' };
+import invalid from '${FIXTURES}/invalid-snapshots.json' with { type: 'json' };
 ${suite}
-console.log(await runFixtures(evaluator, buckets, decisions));`,
+console.log(await runFixtures(evaluator, buckets, decisions, invalid));`,
   // Node.js 18 has no global Web Crypto.
   'without-web-crypto.cjs': `delete globalThis.crypto;
 if (globalThis.crypto) throw new Error('Web Crypto is still there');`,
   'edge.js': `import * as evaluator from '@gigadrive/sdk/flags/evaluator';
 import buckets from '${FIXTURES}/buckets.json';
 import decisions from '${FIXTURES}/decisions.json';
+import invalid from '${FIXTURES}/invalid-snapshots.json';
 ${suite}
-globalThis.result = runFixtures(evaluator, buckets, decisions);`,
+globalThis.result = runFixtures(evaluator, buckets, decisions, invalid);`,
   'types.ts': `import { evaluateFlag, parseFlagSnapshot, type FlagDecision, type FlagSnapshot } from '@gigadrive/sdk/flags/evaluator';
 export const decide = async (json: string): Promise<FlagDecision<boolean> | undefined> => {
   const result = parseFlagSnapshot(json);
@@ -67,7 +78,9 @@ export const decide = async (json: string): Promise<FlagDecision<boolean> | unde
   const raw: FlagSnapshot = result.snapshot;
   // @ts-expect-error Only a decoded snapshot can be evaluated.
   await evaluateFlag({ ...input, snapshot: raw, fallback: text === String(wrong) });
-  return evaluateFlag({ ...input, fallback: false });
+  const either: boolean | string = Math.random() < 0.5 ? text : wrong;
+  const { value }: FlagDecision<boolean | string> = await evaluateFlag({ ...input, fallback: either });
+  return evaluateFlag({ ...input, fallback: value === true });
 };`,
 };
 

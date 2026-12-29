@@ -714,6 +714,28 @@
       }
     },
     {
+      "name": "a negative time expires every grant",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-test"
+        },
+        "attributes": {}
+      },
+      "now": -1,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
       "name": "a segment matches by unit",
       "edits": [],
       "key": "dashboard",

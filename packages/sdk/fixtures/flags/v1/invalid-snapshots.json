@@ -897,6 +897,17 @@
       "path": "flags[1].testGrants[0].expiresAt"
     },
     {
+      "name": "expiry above the safe integers",
+      "edits": [
+        {
+          "path": ["flags", 1, "testGrants", 0, "expiresAt"],
+          "value": 9007199254740992
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].testGrants[0].expiresAt"
+    },
+    {
       "name": "off variation is not a variation",
       "edits": [
         {

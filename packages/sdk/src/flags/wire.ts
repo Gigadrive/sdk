@@ -10,8 +10,8 @@
 export const FLAG_WIRE_VERSION = 1;
 
 /** Upper bounds of a snapshot. The decoder rejects anything above them. A publisher may set lower ones. */
-export const FLAG_LIMITS = {
-  /** UTF-8 bytes of a serialized snapshot. */
+export const FLAG_LIMITS = Object.freeze({
+  /** UTF-8 bytes of a serialized snapshot. For a parsed one, of its compact JSON. */
   snapshotBytes: 1_048_576,
   flags: 500,
   segments: 500,
@@ -26,7 +26,7 @@ export const FLAG_LIMITS = {
   idBytes: 256,
   /** UTF-8 bytes of a string that is a variation value or is compared with an attribute. */
   stringBytes: 1_024,
-} as const;
+} as const);
 
 /** What a flag is decided for. A flag declares one kind, and only that kind can be targeted. */
 export type FlagUnitKind = 'organization' | 'user';
@@ -130,8 +130,9 @@ export interface FlagSnapshot {
   readonly version: typeof FLAG_WIRE_VERSION;
   /** Opaque ID of the stage or environment the flags belong to. Buckets are bound to it. */
   readonly scope: string;
-  /** Goes up when a restored store starts a new history. */
+  /** Goes up when a restored store starts a new history. Compared before `revision`. */
   readonly epoch: number;
+  /** Goes up with every publication within an epoch. A new epoch can start at a lower one. */
   readonly revision: number;
   readonly segments: readonly FlagSegment[];
   readonly flags: readonly FlagDefinition[];
@@ -446,20 +447,35 @@ const snapshot = (value: unknown): FlagSnapshot => {
   });
 };
 
-/**
- * Checks a parsed snapshot. Nothing is coerced, defaulted or dropped: one unknown field, operator or
- * reference rejects the whole snapshot, so a reader never applies a rule it only half understands.
- *
- * @param value - The parsed JSON value.
- * @returns The snapshot, or the first problem found. Never throws for JSON data.
- */
-export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
+const decode = (value: unknown): FlagSnapshotResult => {
   try {
     return { ok: true, snapshot: snapshot(value) as DecodedFlagSnapshot };
   } catch (error) {
     if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
     throw error;
   }
+};
+
+const isTooLarge = (json: string): boolean =>
+  json.length > FLAG_LIMITS.snapshotBytes || new TextEncoder().encode(json).length > FLAG_LIMITS.snapshotBytes;
+
+const tooLarge = (): FlagSnapshotResult => ({
+  ok: false,
+  issue: { code: 'limit_exceeded', path: '', message: `Expected at most ${FLAG_LIMITS.snapshotBytes} bytes` },
+});
+
+/**
+ * Checks a parsed snapshot. Nothing is coerced, defaulted or dropped: one unknown field, operator or
+ * reference rejects the whole snapshot, so a reader never applies a rule it only half understands.
+ * The size limit applies to the compact JSON of the snapshot.
+ *
+ * @param value - The parsed JSON value.
+ * @returns The snapshot, or the first problem found. Never throws for JSON data.
+ */
+export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
+  const result = decode(value);
+  // Measured on the checked copy, which always has a JSON form.
+  return result.ok && isTooLarge(JSON.stringify(result.snapshot)) ? tooLarge() : result;
 };
 
 /**
@@ -469,15 +485,12 @@ export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
  * @returns The snapshot, or the first problem found.
  */
 export const parseFlagSnapshot = (json: string): FlagSnapshotResult => {
-  const max = FLAG_LIMITS.snapshotBytes;
-  if (json.length > max || new TextEncoder().encode(json).length > max) {
-    return { ok: false, issue: { code: 'limit_exceeded', path: '', message: `Expected at most ${max} bytes` } };
-  }
+  if (isTooLarge(json)) return tooLarge();
   let value: unknown;
   try {
     value = JSON.parse(json);
   } catch {
     return { ok: false, issue: { code: 'invalid_json', path: '', message: 'Expected valid JSON' } };
   }
-  return decodeFlagSnapshot(value);
+  return decode(value);
 };

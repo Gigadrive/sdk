@@ -37,7 +37,7 @@ const decode = (value: unknown): DecodedFlagSnapshot => {
   return result.snapshot;
 };
 
-const evaluate = (input: unknown) => evaluateFlag(input as EvaluateFlagInput<boolean>);
+const evaluate = (input: unknown) => evaluateFlag(input as EvaluateFlagInput<boolean | string>);
 const ORG = { units: { organization: 'org-408' } }; // bucket 0 of the "rollout" flag
 
 afterEach(() => {
@@ -168,13 +168,24 @@ describe('evaluateFlag', () => {
     });
   });
 
-  it('treats every grant as expired when the time is not a number', async () => {
+  it('ignores an inherited unit', async () => {
     const snapshot = decode(decisions.snapshot);
-    const context = { units: { organization: 'org-test' } };
-    expect(await evaluateFlag({ snapshot, key: 'dashboard', fallback: true, context, now: NaN })).toMatchObject({
-      reason: 'default',
+    const units = Object.create({ organization: 'org-allowed' }) as Record<string, string>;
+    expect(await evaluate({ snapshot, key: 'dashboard', fallback: false, context: { units }, now: 0 })).toMatchObject({
+      reason: 'missing_unit',
     });
   });
+
+  it.each([NaN, Infinity, -Infinity, -1, null, undefined, '', '0', false, []])(
+    'treats every grant as expired when the time is %j',
+    async (now) => {
+      const snapshot = decode(decisions.snapshot);
+      const context = { units: { organization: 'org-test' } };
+      expect(await evaluate({ snapshot, key: 'dashboard', fallback: true, context, now })).toMatchObject({
+        reason: 'default',
+      });
+    }
+  );
 
   it('returns the fallback only for a percentage when hashing fails', async () => {
     const snapshot = decode(decisions.snapshot);
@@ -239,6 +250,33 @@ describe('decodeFlagSnapshot', () => {
 
   it.each([undefined, null, 1, 'x', [], () => undefined])('rejects %s', (value) => {
     expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code: 'malformed', path: '' } });
+  });
+
+  it('measures the compact JSON, so an object cannot get around the size limit', () => {
+    const flag = (deny: string[]) => ({ ...edited().flags[1], deny });
+    const withDeny = (bytes: number) => {
+      const snapshot = edited();
+      const entries: string[] = [];
+      snapshot.flags = Array.from({ length: 5 }, (_, n) => ({ ...flag(entries), key: `k${n}`, id: `i${n}` }));
+      // Five flags with 1000 IDs of up to 256 bytes each, so there is enough room above the limit.
+      snapshot.flags.forEach((entry: Json) => (entry.deny = Array.from({ length: 1000 }, () => 'é'.repeat(100))));
+      const missing = bytes - Buffer.byteLength(JSON.stringify(snapshot));
+      snapshot.flags[0].deny = snapshot.flags[0].deny.map((id: string, n: number) =>
+        n < Math.floor(missing / 50) ? id + 'x'.repeat(50) : n === 999 ? id + 'x'.repeat(missing % 50) : id
+      );
+      return snapshot;
+    };
+    const exact = withDeny(FLAG_LIMITS.snapshotBytes);
+    expect(Buffer.byteLength(JSON.stringify(exact))).toBe(FLAG_LIMITS.snapshotBytes);
+    expect(decodeFlagSnapshot(exact)).toMatchObject({ ok: true });
+    const above = withDeny(FLAG_LIMITS.snapshotBytes + 1);
+    for (const result of [decodeFlagSnapshot(above), parseFlagSnapshot(JSON.stringify(above))]) {
+      expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+    }
+  });
+
+  it('does not let a caller change the limits', () => {
+    expect(Object.isFrozen(FLAG_LIMITS)).toBe(true);
   });
 
   const repeat = <T>(count: number, item: (index: number) => T): T[] =>

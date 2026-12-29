@@ -66,7 +66,10 @@ export interface EvaluateFlagInput<T extends boolean | string> {
   /** Returned when the flag cannot be decided. Its type is the type the flag has to have. */
   readonly fallback: T;
   readonly context: FlagContext;
-  /** Current Unix time in milliseconds, which decides whether a test grant expired. */
+  /**
+   * Current Unix time in milliseconds, which decides whether a test grant expired. Every grant counts
+   * as expired when this is negative or not a finite number.
+   */
   readonly now: number;
 }
 
@@ -114,7 +117,8 @@ const decide = async (
 
   if (flag.state === 'off') return outcome('off', flag.offVariation);
 
-  const unitId: unknown = context.units?.[flag.unit];
+  const units = context.units ?? {};
+  const unitId: unknown = Object.hasOwn(units, flag.unit) ? units[flag.unit] : undefined;
   if (typeof unitId !== 'string' || unitId === '' || !isEncodable(unitId, FLAG_LIMITS.idBytes)) {
     return outcome('missing_unit', flag.defaultVariation);
   }
@@ -123,7 +127,9 @@ const decide = async (
   const allow = flag.allow.find((entry) => entry.units.includes(unitId));
   if (allow) return outcome('allowed', allow.variation, allow.id);
 
-  const grant = flag.testGrants.find((entry) => entry.unitId === unitId && now < entry.expiresAt);
+  // Without a usable clock every grant counts as expired. `null` and -Infinity are below any expiry.
+  const hasTime = Number.isFinite(now) && now >= 0;
+  const grant = hasTime && flag.testGrants.find((entry) => entry.unitId === unitId && now < entry.expiresAt);
   if (grant) return outcome('test_grant', grant.variation, grant.id);
 
   const attributes = context.attributes ?? {};
@@ -190,6 +196,7 @@ const decide = async (
  */
 export async function evaluateFlag(input: EvaluateFlagInput<boolean>): Promise<FlagDecision<boolean>>;
 export async function evaluateFlag(input: EvaluateFlagInput<string>): Promise<FlagDecision<string>>;
+export async function evaluateFlag(input: EvaluateFlagInput<boolean | string>): Promise<FlagDecision<boolean | string>>;
 export async function evaluateFlag(
   input: EvaluateFlagInput<boolean | string>
 ): Promise<FlagDecision<boolean | string>> {
