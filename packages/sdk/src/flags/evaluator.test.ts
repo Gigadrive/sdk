@@ -11,6 +11,7 @@ import {
   type DecodedFlagSnapshot,
   type EvaluateFlagInput,
   type FlagBucketInput,
+  type FlagContext,
 } from './evaluator';
 
 type Json = Record<string | number, any>;
@@ -166,6 +167,20 @@ describe('evaluateFlag', () => {
     expect(await evaluateFlag({ snapshot, key: 'attributes', fallback: '', context: ORG, now: 0 })).toMatchObject({
       reason: 'default',
     });
+  });
+
+  it('treats a context, units or attributes that are not objects as empty', async () => {
+    const rules = [{ id: 'first', conditions: [{ op: 'equals', attribute: '0', value: 'p' }], variation: 'on' }];
+    const snapshot = decode(edited([{ path: ['flags', 1, 'rules'], value: rules }]));
+    const decideFor = (context: unknown) =>
+      evaluateFlag({ snapshot, key: 'dashboard', fallback: true, context: context as FlagContext, now: 0 });
+    expect(await decideFor({ ...ORG, attributes: { 0: 'p' } })).toMatchObject({ reason: 'rule', rule: 'first' });
+    for (const attributes of [['p'], 'p', 1, null]) {
+      expect((await decideFor({ ...ORG, attributes })).rule).not.toBe('first');
+    }
+    for (const context of [undefined, null, 'org', [], { units: null }, { units: ['org-1'] }, { units: 'org-1' }]) {
+      expect(await decideFor(context)).toMatchObject({ reason: 'missing_unit', value: false });
+    }
   });
 
   it('ignores inherited units and attributes', async () => {

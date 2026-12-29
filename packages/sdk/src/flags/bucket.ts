@@ -51,6 +51,9 @@ const sha256 = async (message: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> =>
  * The stable bucket of a unit, from 0 to 9999. A unit is in a percentage when its bucket is below the
  * percentage in basis points, so raising the percentage only ever adds units.
  *
+ * The input is not checked. IDs have to be valid by the rules of the wire format: a lone surrogate has no
+ * UTF-8 form, and would hash like the replacement character.
+ *
  * @param input - The identities the bucket is bound to.
  */
 export const flagBucket = async (input: FlagBucketInput): Promise<number> => {

@@ -497,18 +497,18 @@
     },
     {
       "name": "missing unit gets the default, not the fallback",
-      "edits": [],
+      "edits": [{ "path": ["flags", 1, "defaultVariation"], "value": "on" }],
       "key": "dashboard",
-      "fallback": true,
+      "fallback": false,
       "context": {
         "units": {},
         "attributes": {}
       },
       "now": 1800000000000,
       "expected": {
-        "value": false,
+        "value": true,
         "reason": "missing_unit",
-        "variation": "off",
+        "variation": "on",
         "rule": null,
         "bucket": null,
         "variantBucket": null,
@@ -605,9 +605,9 @@
     },
     {
       "name": "deny wins over the beta segment",
-      "edits": [],
+      "edits": [{ "path": ["flags", 1, "defaultVariation"], "value": "on" }],
       "key": "dashboard",
-      "fallback": false,
+      "fallback": true,
       "context": {
         "units": {
           "organization": "org-both"

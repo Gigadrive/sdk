@@ -169,7 +169,7 @@ const fail = (path: string, message: string, code: FlagSnapshotIssue['code'] = '
 
 const at = (path: string, key: string): string => (path === '' ? key : `${path}.${key}`);
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
+export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Whether a string has a UTF-8 form of at most `maxBytes`. A lone surrogate has none. */

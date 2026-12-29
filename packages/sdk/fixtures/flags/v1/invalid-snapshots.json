@@ -13,6 +13,25 @@
       "path": "version"
     },
     {
+      "name": "version 2 with other fields",
+      "edits": [
+        {
+          "path": ["version"],
+          "value": 2
+        },
+        {
+          "path": ["segments"],
+          "remove": true
+        },
+        {
+          "path": ["audiences"],
+          "value": []
+        }
+      ],
+      "code": "unsupported_version",
+      "path": "version"
+    },
+    {
       "name": "version 0",
       "edits": [
         {

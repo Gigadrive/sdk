@@ -83,16 +83,16 @@ A publisher must not write an object key twice, and must write integers without 
 | Conditions of a rule, segment or rollout                         | 20              |
 | `deny`, `units` of an `allow` entry, and `values` of a condition | 1,000 each      |
 
-The size limit applies twice: to the received text, and to the snapshot as ECMAScript's `JSON.stringify` writes it, both in UTF-8 bytes. That form has no whitespace between tokens, writes numbers like `0.000001` and `1e-7`, and only escapes `"`, `\` and control characters. The order of the fields does not change its size. A reader that only gets the parsed value checks the second one. A publisher keeps both.
+The size limit applies twice: to the received text, and to the snapshot as ECMAScript's `JSON.stringify` writes it, both in UTF-8 bytes. That form has no whitespace between tokens, writes numbers like `0.000001` and `1e-7`, and only escapes `"`, `\` and control characters below U+0020. The order of the fields does not change its size. A reader that only gets the parsed value checks the second one. A publisher keeps both. A reader can reject text above the limit before it parses it, so the size goes before the version.
 
 A rejected snapshot has one of these codes:
 
-| Code                  | Meaning                                                                        |
-| --------------------- | ------------------------------------------------------------------------------ |
-| `invalid_json`        | The text is not JSON                                                           |
-| `unsupported_version` | `version` is an integer other than 1. This is checked before all other fields  |
-| `limit_exceeded`      | The snapshot, a list or a string is above its maximum                          |
-| `malformed`           | Anything else, such as a missing or unknown field, a wrong type or a reference |
+| Code                  | Meaning                                                                                                                 |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `invalid_json`        | The text is not JSON                                                                                                    |
+| `unsupported_version` | `version` is an integer other than 1. This is checked before all other fields, so a later version can have other fields |
+| `limit_exceeded`      | The snapshot, a list or a string is above its maximum                                                                   |
+| `malformed`           | Anything else, such as a missing or unknown field, a wrong type or a reference                                          |
 
 `path` says where the problem is, such as `flags[0].rules[2].variation`. It is empty for the snapshot itself. An unknown field is reported at the object that has it, a missing one at its own path. A repeated value is reported at its later `key` or `id`, and a repeated pair of segment ID and version at `id`. A segment that does not exist or has another unit is reported at the condition that refers to it. When a snapshot has several problems, any of them can be reported.
 
