@@ -11,7 +11,7 @@ export const FLAG_WIRE_VERSION = 1;
 
 /** Upper bounds of a snapshot. The decoder rejects anything above them. A publisher may set lower ones. */
 export const FLAG_LIMITS = Object.freeze({
-  /** UTF-8 bytes of a serialized snapshot. For a parsed one, of its compact JSON. */
+  /** UTF-8 bytes of a serialized snapshot, both as received and as `JSON.stringify` writes it. */
   snapshotBytes: 1_048_576,
   flags: 500,
   segments: 500,
@@ -236,7 +236,12 @@ const unique = <T>(entries: readonly T[], path: string, field: string, identify:
 
 const units = (value: unknown, path: string): readonly string[] => list(value, path, FLAG_LIMITS.listItems, id);
 
-const opOf = (value: unknown, path: string): unknown => (isRecord(value) ? value.op : fail(path, 'Expected an object'));
+/** Reads a field that decides how the rest is checked. An inherited one counts as missing, like all others. */
+const own = (value: Record<string, unknown>, key: string): unknown =>
+  Object.hasOwn(value, key) ? value[key] : undefined;
+
+const opOf = (value: unknown, path: string): unknown =>
+  isRecord(value) ? own(value, 'op') : fail(path, 'Expected an object');
 
 const segmentCondition = (value: unknown, path: string): FlagSegmentCondition => {
   const op = oneOf(opOf(value, path), at(path, 'op'), ['unit_in', 'equals', 'in', 'lt', 'lte', 'gt', 'gte']);
@@ -275,7 +280,7 @@ export const segmentKey = (reference: { id: string; version: number }): string =
 
 const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSegment>): FlagDefinition => {
   if (!isRecord(value)) return fail(path, 'Expected an object');
-  const state = oneOf(value.state, at(path, 'state'), ['on', 'off', 'archived']);
+  const state = oneOf(own(value, 'state'), at(path, 'state'), ['on', 'off', 'archived']);
   if (state === 'archived') {
     const input = record(value, path, ['key', 'id', 'state']);
     return Object.freeze({ key: id(input.key, at(path, 'key')), id: id(input.id, at(path, 'id')), state });
@@ -425,8 +430,9 @@ const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSe
 
 const snapshot = (value: unknown): FlagSnapshot => {
   if (!isRecord(value)) return fail('', 'Expected an object');
-  if (value.version !== FLAG_WIRE_VERSION) {
-    return Number.isInteger(value.version)
+  const version = own(value, 'version');
+  if (version !== FLAG_WIRE_VERSION) {
+    return Number.isInteger(version)
       ? fail('version', `Expected version ${FLAG_WIRE_VERSION}`, 'unsupported_version')
       : fail('version', 'Expected an integer');
   }
@@ -447,15 +453,6 @@ const snapshot = (value: unknown): FlagSnapshot => {
   });
 };
 
-const decode = (value: unknown): FlagSnapshotResult => {
-  try {
-    return { ok: true, snapshot: snapshot(value) as DecodedFlagSnapshot };
-  } catch (error) {
-    if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
-    throw error;
-  }
-};
-
 const isTooLarge = (json: string): boolean =>
   json.length > FLAG_LIMITS.snapshotBytes || new TextEncoder().encode(json).length > FLAG_LIMITS.snapshotBytes;
 
@@ -467,15 +464,20 @@ const tooLarge = (): FlagSnapshotResult => ({
 /**
  * Checks a parsed snapshot. Nothing is coerced, defaulted or dropped: one unknown field, operator or
  * reference rejects the whole snapshot, so a reader never applies a rule it only half understands.
- * The size limit applies to the compact JSON of the snapshot.
+ * The size limit applies to what `JSON.stringify` writes for the snapshot.
  *
  * @param value - The parsed JSON value.
  * @returns The snapshot, or the first problem found. Never throws for JSON data.
  */
 export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
-  const result = decode(value);
-  // Measured on the checked copy, which always has a JSON form.
-  return result.ok && isTooLarge(JSON.stringify(result.snapshot)) ? tooLarge() : result;
+  try {
+    const checked = snapshot(value) as DecodedFlagSnapshot;
+    // Measured on the checked copy, which always has a JSON form.
+    return isTooLarge(JSON.stringify(checked)) ? tooLarge() : { ok: true, snapshot: checked };
+  } catch (error) {
+    if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
+    throw error;
+  }
 };
 
 /**
@@ -492,5 +494,5 @@ export const parseFlagSnapshot = (json: string): FlagSnapshotResult => {
   } catch {
     return { ok: false, issue: { code: 'invalid_json', path: '', message: 'Expected valid JSON' } };
   }
-  return decode(value);
+  return decodeFlagSnapshot(value);
 };

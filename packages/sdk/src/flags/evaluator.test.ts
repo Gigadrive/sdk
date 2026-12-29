@@ -168,11 +168,16 @@ describe('evaluateFlag', () => {
     });
   });
 
-  it('ignores an inherited unit', async () => {
+  it('ignores inherited units and attributes', async () => {
     const snapshot = decode(decisions.snapshot);
-    const units = Object.create({ organization: 'org-allowed' }) as Record<string, string>;
-    expect(await evaluate({ snapshot, key: 'dashboard', fallback: false, context: { units }, now: 0 })).toMatchObject({
-      reason: 'missing_unit',
+    const units = { organization: 'org-allowed' };
+    const decideFor = (context: unknown) => evaluate({ snapshot, key: 'dashboard', fallback: false, context, now: 0 });
+    expect(await decideFor({ units: Object.create(units) as unknown })).toMatchObject({ reason: 'missing_unit' });
+    expect(await decideFor(Object.create({ units }))).toMatchObject({ reason: 'missing_unit' });
+    const attributes = { plan: 'pro', seats: 50 };
+    expect(await decideFor({ ...ORG, attributes })).toMatchObject({ reason: 'rule', rule: 'big-pro' });
+    expect(await decideFor(Object.assign(Object.create({ attributes }) as object, ORG))).toMatchObject({
+      reason: 'default',
     });
   });
 
@@ -199,6 +204,24 @@ describe('evaluateFlag', () => {
     expect(await evaluateFlag({ snapshot, key: 'dashboard', fallback: false, context: allowed, now: 0 })).toMatchObject(
       { value: true, reason: 'allowed' }
     );
+  });
+
+  it('returns no bucket when only the second hash fails', async () => {
+    const snapshot = decode(decisions.snapshot);
+    const { subtle } = crypto;
+    const digest = vi.fn(() => Promise.reject(new Error('disabled')));
+    digest.mockImplementationOnce(((...input: Parameters<typeof subtle.digest>) => subtle.digest(...input)) as never);
+    vi.stubGlobal('crypto', { subtle: { digest } });
+    expect(await evaluateFlag({ snapshot, key: 'rollout', fallback: true, context: ORG, now: 0 })).toEqual({
+      value: true,
+      reason: 'hash_unavailable',
+      variation: null,
+      rule: null,
+      bucket: null,
+      variantBucket: null,
+      revision: 42,
+    });
+    expect(digest).toHaveBeenCalledTimes(2);
   });
 
   it('makes no request and reads no clock', async () => {
@@ -273,6 +296,38 @@ describe('decodeFlagSnapshot', () => {
     for (const result of [decodeFlagSnapshot(above), parseFlagSnapshot(JSON.stringify(above))]) {
       expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
     }
+  });
+
+  it('accepts the same snapshots as text and as an object, however the text writes a number', () => {
+    const numbers = Array.from({ length: 1000 }, () => 1e-6);
+    const flags = Array.from({ length: 6 }, (_, flag) => ({
+      ...edited().flags[1],
+      key: `k${flag}`,
+      id: `i${flag}`,
+      rules: Array.from({ length: 20 }, (__, rule) => ({
+        id: `r${rule}`,
+        conditions: [{ op: 'in', attribute: 'n', values: numbers }],
+        variation: 'on',
+      })),
+    }));
+    const json = JSON.stringify({ ...edited(), flags }).replaceAll('0.000001', '1e-6');
+    expect(json.length).toBeLessThan(FLAG_LIMITS.snapshotBytes);
+    for (const result of [parseFlagSnapshot(json), decodeFlagSnapshot(JSON.parse(json))]) {
+      expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+    }
+  });
+
+  it('treats an inherited field as missing', () => {
+    const inherit = (value: Json, key: string) => {
+      const { [key]: inherited, ...rest } = value;
+      return Object.assign(Object.create({ [key]: inherited }) as object, rest);
+    };
+    expect(decodeFlagSnapshot(inherit({ ...edited(), version: 2 }, 'version'))).toMatchObject({
+      issue: { code: 'malformed', path: 'version' },
+    });
+    const state = edited();
+    state.flags[1] = inherit(state.flags[1], 'state');
+    expect(decodeFlagSnapshot(state)).toMatchObject({ issue: { path: 'flags[1].state' } });
   });
 
   it('does not let a caller change the limits', () => {

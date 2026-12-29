@@ -60,7 +60,7 @@ Decoding is strict. Every field is required, `rollout` can be `null`, and one un
 - `epoch`, `revision` and segment versions are integers from 1 to 2^53 - 1.
 - `expiresAt` is Unix time in milliseconds, as an integer from 0 to 2^53 - 1.
 - Every other number is finite.
-- IDs, keys, unit IDs and attribute names are non-empty and have at most 256 UTF-8 bytes. String values have at most 1024. Strings with a lone surrogate are invalid.
+- `scope`, IDs, keys, unit IDs and attribute names are non-empty and have at most 256 UTF-8 bytes. String values have at most 1024. Strings with a lone surrogate are invalid.
 - Flag keys and flag IDs are unique. So is a segment's pair of ID and version. Variation IDs, and the IDs in each of `allow`, `testGrants` and `rules`, are unique within the flag.
 - Segments and rules have at least one condition. The conditions of a rollout can be empty.
 - A segment cannot refer to a segment. A flag can only use segments of its own unit.
@@ -83,7 +83,7 @@ A publisher must not write an object key twice, and must write integers without 
 | Conditions of a rule, segment or rollout                         | 20              |
 | `deny`, `units` of an `allow` entry, and `values` of a condition | 1,000 each      |
 
-The size is that of the received text. A reader that only gets the parsed value measures its compact JSON, without whitespace between tokens.
+The size limit applies twice: to the received text, and to the snapshot as ECMAScript's `JSON.stringify` writes it, both in UTF-8 bytes. That form has no whitespace between tokens, writes numbers like `0.000001` and `1e-7`, and only escapes `"`, `\` and control characters. The order of the fields does not change its size. A reader that only gets the parsed value checks the second one. A publisher keeps both.
 
 A rejected snapshot has one of these codes:
 
@@ -94,7 +94,7 @@ A rejected snapshot has one of these codes:
 | `limit_exceeded`      | The snapshot, a list or a string is above its maximum                          |
 | `malformed`           | Anything else, such as a missing or unknown field, a wrong type or a reference |
 
-`path` says where the problem is, such as `flags[0].rules[2].variation`. It is empty for the snapshot itself. An unknown field is reported at the object that has it, a missing one at its own path. Which problem is reported first is not specified.
+`path` says where the problem is, such as `flags[0].rules[2].variation`. It is empty for the snapshot itself. An unknown field is reported at the object that has it, a missing one at its own path. A repeated value is reported at its later `key` or `id`, and a repeated pair of segment ID and version at `id`. A segment that does not exist or has another unit is reported at the condition that refers to it. When a snapshot has several problems, any of them can be reported.
 
 The digest and the revisions of single flags are not part of a snapshot. They belong to the response or record that carries it.
 
@@ -130,7 +130,7 @@ A decision has these fields:
 | `variantBucket` | `variant` bucket when the unit is enrolled, otherwise `null`                                       |
 | `revision`      | `revision` of the snapshot                                                                         |
 
-Both buckets are computed whenever the table asks for them, also when the result is already certain: `bucket` with a `basisPoints` of 0 or 10000, and `variantBucket` with a single entry in `split`. A unit that is not enrolled gets the reason `default` with its `bucket`.
+Both buckets are computed whenever the table asks for them, also when the result is already certain: `bucket` with a `basisPoints` of 0 or 10000, and `variantBucket` with a single entry in `split`. A unit that is not enrolled gets the reason `default` with its `bucket`. With `hash_unavailable` both are `null`, even when only the second hash failed.
 
 Conditions compare one attribute, the unit ID (`unit_in`) or a segment. Strings are equal when their code points are, without trimming, case folding or Unicode normalization. Numbers are IEEE 754 doubles. `lt`, `lte`, `gt` and `gte` only match finite numbers. A missing attribute, `null`, a list, an object or a value of another type never matches.
 
@@ -157,6 +157,6 @@ A unit is enrolled when its `enrollment` bucket is below `basisPoints`. An enrol
 
 - `buckets.json` has the encoded message, digest and bucket for each set of fields. `scripts/generate-flag-bucket-fixtures.py` generates it independently of the TypeScript code.
 - `decisions.json` has one snapshot and the expected decision for each case.
-- `invalid-snapshots.json` has changes that make the snapshot of `decisions.json` invalid, with the expected `code` and `path`. Each has one problem, so both have to match.
+- `invalid-snapshots.json` has changes that make the snapshot of `decisions.json` invalid, with the expected `code` and `path`. An implementation has to reject all of them. One change can cause several problems, such as a repeated variation ID that also leaves a reference without its variation. Only then can `code` and `path` be those of another one.
 
 A case can have `edits`. Apply them in order to a copy of the snapshot: set the value at `path`, or delete it when `remove` is `true`.

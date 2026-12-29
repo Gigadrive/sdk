@@ -117,7 +117,8 @@ const decide = async (
 
   if (flag.state === 'off') return outcome('off', flag.offVariation);
 
-  const units = context.units ?? {};
+  // Only own properties count, here and in both containers, so a prototype cannot add a target.
+  const units = (Object.hasOwn(context, 'units') && context.units) || {};
   const unitId: unknown = Object.hasOwn(units, flag.unit) ? units[flag.unit] : undefined;
   if (typeof unitId !== 'string' || unitId === '' || !isEncodable(unitId, FLAG_LIMITS.idBytes)) {
     return outcome('missing_unit', flag.defaultVariation);
@@ -132,7 +133,7 @@ const decide = async (
   const grant = hasTime && flag.testGrants.find((entry) => entry.unitId === unitId && now < entry.expiresAt);
   if (grant) return outcome('test_grant', grant.variation, grant.id);
 
-  const attributes = context.attributes ?? {};
+  const attributes = (Object.hasOwn(context, 'attributes') && context.attributes) || {};
   // Each segment is evaluated once per decision. Many rules can refer to the same large segment.
   const segmentResults = new Map<string, boolean>();
   const matchesSegment = (reference: { id: string; version: number }): boolean => {
