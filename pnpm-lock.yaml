@@ -170,7 +170,7 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: ^4.2.0
-        version: 4.2.2(effect@4.2.1)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@gigadrive/build-utils':
         specifier: workspace:*
         version: link:../build-utils
@@ -188,7 +188,7 @@ importers:
         version: 7.0.1
       effect:
         specifier: ^4.2.0
-        version: 4.2.1
+        version: 4.2.2
       ignore:
         specifier: ^7.0.5
         version: 7.0.18
@@ -485,13 +485,13 @@ importers:
     devDependencies:
       '@effect/platform-node':
         specifier: ^4.2.0
-        version: 4.2.2(effect@4.2.1)(redis@6.4.0)
+        version: 4.2.2(effect@4.2.2)(redis@6.4.0)
       '@types/node':
         specifier: ^24.13.3
         version: 24.19.5
       effect:
         specifier: ^4.2.0
-        version: 4.2.1
+        version: 4.2.2
       esbuild:
         specifier: ^0.28.0
         version: 0.28.2
@@ -5274,8 +5274,8 @@ packages:
   effect@3.22.4:
     resolution: {integrity: sha512-RNshu7AXVxxDh6aS4lothhJ+QoZ4xSykbWNaaVdvDN72RMyVwhCGdALkyl1TbEydgAmRIdD1eTyJqBUGwSBGDA==}
 
-  effect@4.2.1:
-    resolution: {integrity: sha512-8iAVVp7ERkoZ/UnvdLryTMv84qJZTdcBHDJgKuPWsfZNrIvcE+otuWtFeEXvobvCmJqoJ++V18Va7ZjNbF2+xw==}
+  effect@4.2.2:
+    resolution: {integrity: sha512-iYBilUlMJY+NaRfUTB9XmljxG4Dm/q7NDTo6CP5qocYvB91+3XzcFtJnVxKHqU09HZ509TxPtQegXad6Uqnrpg==}
 
   ejs@3.1.10:
     resolution: {integrity: sha512-UeJmFfOrAQS8OJWPZ4qtgHyWExa088/MtK5UEyoJGFH67cDEXkZSviOiKRCZ4Xij0zxI3JECgYs3oKx+AizQBA==}
@@ -8713,19 +8713,19 @@ snapshots:
 
   '@effect/language-service@0.87.5': {}
 
-  '@effect/platform-node-shared@4.2.2(effect@4.2.1)':
+  '@effect/platform-node-shared@4.2.2(effect@4.2.2)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.2.1
+      effect: 4.2.2
       ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.2.2(effect@4.2.1)(redis@6.4.0)':
+  '@effect/platform-node@4.2.2(effect@4.2.2)(redis@6.4.0)':
     dependencies:
-      '@effect/platform-node-shared': 4.2.2(effect@4.2.1)
-      effect: 4.2.1
+      '@effect/platform-node-shared': 4.2.2(effect@4.2.2)
+      effect: 4.2.2
       redis: 6.4.0
       undici: 8.14.1
     transitivePeerDependencies:
@@ -12835,7 +12835,7 @@ snapshots:
       fast-check: 3.23.2
     optional: true
 
-  effect@4.2.1: {}
+  effect@4.2.2: {}
 
   ejs@3.1.10:
     dependencies:
