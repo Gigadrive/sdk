@@ -2220,6 +2220,31 @@
         "variantBucket": 9999,
         "revision": 42
       }
+    },
+    {
+      "name": "attributes that are a list count as empty",
+      "edits": [
+        {
+          "path": ["flags", 1, "rules"],
+          "value": [
+            { "id": "first", "conditions": [{ "op": "equals", "attribute": "0", "value": "pro" }], "variation": "on" }
+          ]
+        },
+        { "path": ["flags", 1, "rollout"], "value": null }
+      ],
+      "key": "dashboard",
+      "fallback": true,
+      "context": { "units": { "organization": "org-408" }, "attributes": ["pro"] },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
     }
   ]
 }

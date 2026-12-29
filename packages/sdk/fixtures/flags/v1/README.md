@@ -132,6 +132,10 @@ A decision has these fields:
 
 Both buckets are computed whenever the table asks for them, also when the result is already certain: `bucket` with a `basisPoints` of 0 or 10000, and `variantBucket` with a single entry in `split`. A unit that is not enrolled gets the reason `default` with its `bucket`. With `hash_unavailable` both are `null`, even when only the second hash failed.
 
+A rule, segment or rollout matches when all of its conditions do.
+
+The context has two optional objects: `units`, with one ID per unit kind, and `attributes`. A context or one of these fields that is not an object, such as a list or a string, counts as empty. In languages with inheritance, only an object's own fields count.
+
 Conditions compare one attribute, the unit ID (`unit_in`) or a segment. Strings are equal when their code points are, without trimming, case folding or Unicode normalization. Numbers are IEEE 754 doubles. `lt`, `lte`, `gt` and `gte` only match finite numbers. A missing attribute, `null`, a list, an object or a value of another type never matches.
 
 ## Buckets

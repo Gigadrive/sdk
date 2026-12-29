@@ -345,6 +345,13 @@ describe('decodeFlagSnapshot', () => {
     expect(decodeFlagSnapshot(state)).toMatchObject({ issue: { path: 'flags[1].state' } });
   });
 
+  it('reports a snapshot that is too long to serialize', () => {
+    vi.spyOn(JSON, 'stringify').mockImplementationOnce(() => {
+      throw new RangeError('Invalid string length');
+    });
+    expect(decodeFlagSnapshot(edited())).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+  });
+
   it('does not let a caller change the limits', () => {
     expect(Object.isFrozen(FLAG_LIMITS)).toBe(true);
   });

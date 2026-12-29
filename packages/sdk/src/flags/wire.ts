@@ -476,6 +476,8 @@ export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
     return isTooLarge(JSON.stringify(checked)) ? tooLarge() : { ok: true, snapshot: checked };
   } catch (error) {
     if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
+    // The JSON is longer than the longest string the runtime can hold.
+    if (error instanceof RangeError) return tooLarge();
     throw error;
   }
 };
