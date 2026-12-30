@@ -50,6 +50,8 @@ One step comes last, after the variation was chosen. For a JSON flag, the value 
 
 `version` in the request is the newest version that the reader understands. The answer can have an older one, and says so in its own `version`. A reader that gets `400 unsupported_version` asks again for the version before.
 
+A reader takes what the API answered last. After version 1 of the revision that it holds in version 2, its number and JSON flags fall back until the API answers with version 2 again. So all processes agree while an API without version 2 is live, whenever they started.
+
 ## Fixtures
 
 - `decisions.json` and `invalid-snapshots.json` work like those of version 1, for a snapshot of version 2.

@@ -12,7 +12,9 @@ export type FlagValue = boolean | string | number | FlagObject;
 /**
  * What a flag can return for a fallback of this type. `false` stands for any boolean, `'light'` for any string and `5`
  * for any number. An object stands for one that has its fields with values of the same types. It can have more of them.
- * Where the fallback has `null` or nothing, the value can be anything.
+ * Where the fallback has `null` or nothing, the value can be anything. So can the entries of a list whose type does not
+ * say that it has any, such as `string[]`, and the fields of a map such as `Record<string, number>`: a flag is not
+ * checked for what the fallback does not show.
  */
 export type ServedValue<Value> = Value extends boolean
   ? boolean
@@ -23,13 +25,37 @@ export type ServedValue<Value> = Value extends boolean
       : Value extends null | undefined
         ? FlagJson
         : Value extends ReadonlyArray<infer Entry>
-          ? ReadonlyArray<[Entry] extends [never] ? FlagJson : ServedValue<Entry>>
+          ? ReadonlyArray<Value extends readonly [unknown, ...unknown[]] ? ServedValue<Entry> : FlagJson>
           : object extends Value
             ? FlagObject
-            : { readonly [Field in keyof Value]: ServedValue<Value[Field]> };
+            : string extends keyof Value
+              ? FlagObject
+              : { readonly [Field in keyof Value]: ServedValue<Value[Field]> };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const isPlain = (value: Record<string, unknown>): boolean => {
+  const prototype: unknown = Object.getPrototypeOf(value);
+  // The `Object` of another realm, such as a test runner, is as good.
+  return prototype === null || Object.getPrototypeOf(prototype) === null;
+};
+
+/** Whether JSON can say it. `JSON.stringify` turns `NaN` into `null` and a date into a string without a word. */
+export const isJson = (value: unknown): boolean => {
+  if (Array.isArray(value)) return Array.from(value).every(isJson);
+  if (isRecord(value)) {
+    return isPlain(value) && Object.values(value).every((entry) => entry === undefined || isJson(entry));
+  }
+  return value === null || ['boolean', 'string'].includes(typeof value) || Number.isFinite(value);
+};
+
+/** A copy that nobody can change. */
+export const frozenCopy = (value: unknown): unknown => {
+  if (Array.isArray(value)) return Object.freeze(value.map(frozenCopy));
+  if (!isRecord(value)) return value;
+  return Object.freeze(Object.fromEntries(Object.entries(value).map(([field, entry]) => [field, frozenCopy(entry)])));
+};
 
 /** Whether code that can work with the fallback can work with the value: see {@link ServedValue}. */
 export const fits = (value: unknown, fallback: unknown): boolean => {

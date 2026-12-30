@@ -181,12 +181,20 @@ export const render = async () => {
   // @ts-expect-error This flag stays on the server.
   void values['internal-pricing'];
   const { theme } = values;
-  const config = { size: 5, search: { limit: 1, tags: [''], note: null } };
+  const config = { size: 5, search: { limit: 1, tags: [''], note: null } } as const;
   const more = await (await createFlags({ clientFlags: config }).forRequest()).forClient();
   const known: [number, number, readonly string[]] = [more.size, more.search.limit, more.search.tags];
   // @ts-expect-error Anything can be where the fallback has null.
   void more.search.note.length;
   void known;
+  const [tag]: readonly string[] = (await request.json('search', { tags: ['a', 'b'] })).tags;
+  const loose: { tags: string[]; limits: Record<string, number> } = { tags: [], limits: { free: 1 } };
+  const served = await request.json('search', loose);
+  // @ts-expect-error The fallback can be empty, and then nothing checks the entries.
+  void served.tags[0]?.trim();
+  // @ts-expect-error Only the fields that the fallback has are checked.
+  void served.limits.pro?.toFixed();
+  void tag;
   const either: { theme: boolean | string } = { theme: 'light' };
   // @ts-expect-error It can also be a boolean.
   void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();

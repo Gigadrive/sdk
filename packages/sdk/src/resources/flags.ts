@@ -1,4 +1,5 @@
-import type { FlagValue } from '../flags/json';
+import { ConfigurationError } from '../errors';
+import { isJson, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
 import { BaseResource } from './base-resource';
@@ -420,6 +421,15 @@ export interface FlagKeyWithSecret extends FlagKey {
   secret: string;
 }
 
+/** `JSON.stringify` would turn some mistakes, such as `NaN`, into a value that the API has to believe. */
+const checkValues = (variations: ReadonlyArray<{ readonly id: string; readonly value: unknown }> = []): void => {
+  const wrong = variations.find(({ value }) => !isJson(value));
+  if (!wrong) return;
+  throw new ConfigurationError(
+    `The value of the variation "${wrong.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+  );
+};
+
 /**
  * Feature flags over REST: define flags, publish rules, and manage segments,
  * schedules and keys.
@@ -471,11 +481,13 @@ export class FlagsResource extends BaseResource {
 
   /** Defines a flag. Your code gets its fallback until you publish rules in the environment. */
   async create(input: CreateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
+    checkValues(input.variations);
     return this.httpClient.post(`${this.application(options)}/flags`, input);
   }
 
   /** Changes what a flag is called, who owns it and which variations it offers. No environment changes what it decides. */
   async update(key: string, input: UpdateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
+    checkValues(input.variations);
     return this.httpClient.patch(this.definition(key, options), input);
   }
 

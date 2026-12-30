@@ -26,7 +26,11 @@ const edited = (decisions, edits) => {
 };
 const runFixtures = async (evaluator, buckets, ...versions) => {
   const same = (actual, expected, name) => {
-    const sorted = (value) => JSON.stringify(value, value && typeof value === 'object' ? Object.keys(value).sort() : undefined);
+    const inOrder = (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : value;
+    const sorted = (value) => JSON.stringify(value, inOrder);
     if (sorted(actual) !== sorted(expected)) throw new Error(name + ': ' + sorted(actual) + ' is not ' + sorted(expected));
   };
   for (const { name, bucket, messageHex, sha256, ...input } of buckets.vectors) {

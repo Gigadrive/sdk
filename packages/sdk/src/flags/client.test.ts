@@ -1139,11 +1139,11 @@ describe('when the access ends', () => {
 describe('numbers and JSON', () => {
   const search = { engine: 'fast', limit: 20 };
   /** Rules of version 2, or what the API makes of them for a reader of version 1. */
-  const answer = (version: 1 | 2, revision = 1) => {
+  const answer = (version: 1 | 2, revision = 1, pageSize = 250) => {
     const body = envelope({ revision });
     const snapshot = JSON.parse(body.snapshot) as { flags: Array<Record<string, unknown>> };
     const more = [
-      { id: 'flag-8', key: 'page-size', type: 'number', on: 250, off: 10 },
+      { id: 'flag-8', key: 'page-size', type: 'number', on: pageSize, off: 10 },
       { id: 'flag-9', key: 'search', type: 'json', on: search, off: {} },
     ].map(({ on, off, ...flag }) => ({
       ...snapshot.flags[0],
@@ -1184,6 +1184,63 @@ describe('numbers and JSON', () => {
       clientFlags: { 'page-size': 5, search: { engine: '' } },
     });
     expect(await (await flags.forRequest(ANN)).forClient()).toEqual({ 'page-size': 250, search });
+  });
+
+  it('gives every request its own fallbacks', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503, 'temporarily_unavailable');
+    const { onError } = withKey(api);
+    const search = { limit: 1, tags: [{ name: 'a' }] };
+    const flags = createFlags({
+      ...{ key: 'gdnet_flags_browser', fetch: api.fetch, onError },
+      clientFlags: { search },
+    });
+    search.limit = 2;
+    search.tags[0].name = 'b';
+    const values = await (await flags.forRequest(ANN)).forClient();
+    expect(values).toEqual({ search: { limit: 1, tags: [{ name: 'a' }] } });
+    expect([values.search, values.search.tags, values.search.tags[0]].every(Object.isFrozen)).toBe(true);
+  });
+
+  it.each([[[]], [null], [Number.NaN], [{ since: new Date() }], [{ weights: [Number.POSITIVE_INFINITY] }]])(
+    'refuses %s as a fallback for a browser',
+    (value) => {
+      expect(() => createFlags({ clientFlags: { search: value as object } })).toThrow(/JSON object/);
+    }
+  );
+
+  it('refuses another text of a version that it has seen, also after the other version', async () => {
+    const api = createApi();
+    api.onRules = () => answer(2);
+    const { flags } = withKey(api);
+    const pageSize = () => flags.decide('page-size', 5, ANN);
+    expect(await pageSize()).toMatchObject({ value: 250 });
+    api.onRules = () => answer(1);
+    sleep(15 * SECOND);
+    expect(await pageSize()).toMatchObject({ value: 5, reason: 'unknown_flag', error: null });
+    api.onRules = () => answer(2, 1, 300);
+    sleep(15 * SECOND);
+    expect(await pageSize()).toMatchObject({ value: 5, error: 'outdated_response' });
+    api.onRules = () => answer(2, 2, 300);
+    sleep(15 * SECOND);
+    expect(await pageSize()).toMatchObject({ value: 300, revision: 2, error: null });
+  });
+
+  it('does not let version 1 confirm rules of version 2', async () => {
+    const api = createApi();
+    api.onRules = () => answer(2);
+    const { flags } = withKey(api);
+    await flags.number('page-size', 5, ANN);
+    const tags: Array<string | null> = [];
+    api.onRules = (headers) => {
+      tags.push(headers.get('if-none-match'));
+      return asked(api).at(-1) === '?version=1' ? answer(1) : problem(400, 'unsupported_version');
+    };
+    sleep(15 * SECOND);
+    await flags.number('page-size', 5, ANN);
+    sleep(15 * SECOND);
+    await flags.number('page-size', 5, ANN);
+    expect(tags.map((tag) => tag !== null)).toEqual([true, false, true, true]);
   });
 
   it('goes on with the other flags when the API has only version 1', async () => {

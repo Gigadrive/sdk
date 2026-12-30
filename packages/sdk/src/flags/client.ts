@@ -9,7 +9,7 @@ import {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
-import { isRecord, type FlagValue, type ServedValue } from './json';
+import { frozenCopy, isJson, isRecord, type FlagValue, type ServedValue } from './json';
 import {
   canonicalUrl,
   flagSource,
@@ -99,10 +99,11 @@ export interface FlagReader {
   /**
    * Decides a JSON flag, whose value is an object. It has every field of the fallback, with a value of the same type.
    * You get the fallback when something of that is missing in the rules. An entry in a list of the fallback is an
-   * example for all entries. Where the fallback has `null` or an empty list, anything can be there. The value is
-   * frozen, because all decisions share it.
+   * example for all entries. Where the fallback has `null` or an empty list, anything can be there. Write the fallback
+   * in place or `as const`, because the type `string[]` does not say whether there is an example. The value is frozen,
+   * because all decisions share it.
    */
-  json<Value extends object>(
+  json<const Value extends object>(
     key: string,
     fallback: Value,
     context?: FlagContext,
@@ -117,7 +118,7 @@ export interface FlagReader {
   ): Promise<FlagResult<boolean>>;
   decide(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<string>>;
   decide(key: string, fallback: number, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<number>>;
-  decide<Value extends object>(
+  decide<const Value extends object>(
     key: string,
     fallback: Value,
     context?: FlagContext,
@@ -178,7 +179,7 @@ const platformWaitUntil = (): WaitUntil | undefined => {
   return undefined;
 };
 
-const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string, unknown]>): void => {
+const checkOptions = (options: FlagsOptions): void => {
   const { timeoutMs, baseUrl } = options;
   if (options.key && (options.clientId || options.clientSecret)) {
     throw new ConfigurationError('Pass either `key` or `clientId` and `clientSecret` to `createFlags`, not both.');
@@ -189,10 +190,10 @@ const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string,
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
-  for (const [key, fallback] of clientFlags) {
-    if (['boolean', 'string', 'number'].includes(typeof fallback) || isRecord(fallback)) continue;
+  for (const [key, fallback] of Object.entries(options.clientFlags ?? {})) {
+    if (isJson(fallback) && (typeof fallback !== 'object' || isRecord(fallback))) continue;
     throw new ConfigurationError(
-      `The fallback of "${key}" in \`clientFlags\` has to be a boolean, a string, a number or a JSON object.`
+      `The fallback of "${key}" in \`clientFlags\` has to be a boolean, a string, a finite number or a JSON object.`
     );
   }
 };
@@ -233,7 +234,7 @@ const createLogger = () => {
  *   // ...
  * }
  */
-export function createFlags<Client extends ClientFlagValues>(
+export function createFlags<const Client extends ClientFlagValues>(
   options: FlagsOptions<Client> & { readonly clientFlags: Client }
 ): Flags<Client>;
 export function createFlags(options?: FlagsOptions & { readonly clientFlags?: undefined }): Flags<Record<never, never>>;
@@ -244,9 +245,11 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       '@gigadrive/sdk/flags works only on a server, because the rules can name your users. Decide flags there and pass the values to the browser.'
     );
   }
-  // A copy, so that nothing can change the list after it was checked.
-  const clientFlags = Object.entries(options.clientFlags ?? {});
-  checkOptions(options, clientFlags);
+  checkOptions(options);
+  // A copy, so that nothing can change the list after it was checked, or a fallback that all requests share.
+  const clientFlags = Object.entries(options.clientFlags ?? {}).map(
+    ([key, value]) => [key, frozenCopy(value)] as const
+  );
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;

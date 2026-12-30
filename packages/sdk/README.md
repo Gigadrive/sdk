@@ -411,7 +411,7 @@ const { engine, limit } = await flags.json('search', { engine: 'exact', limit: 1
 
 In a Gigadrive Function it needs no options, once an owner or admin has allowed the Functions of the environment to read its flags. A server that runs elsewhere needs a flag key. Set `GIGADRIVE_FLAG_KEY`, or pass `createFlags({ key })`. API keys and other credentials of `GigadriveClient` cannot read flags.
 
-The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. For a JSON flag, the fallback also says what your code needs: you get it when the value lacks one of its fields, or has another type there. An entry in a list stands for all of them, and `null` for anything. `decide()` returns the value together with the reason:
+The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. For a JSON flag, the fallback also says what your code needs: you get it when the value lacks one of its fields, or has another type there. An entry in a list stands for all of them, and `null` or an empty list for anything. `decide()` returns the value together with the reason:
 
 ```ts
 const { value, reason, freshness, error } = await flags.decide('new-checkout', false, context);

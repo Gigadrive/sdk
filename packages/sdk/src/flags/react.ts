@@ -99,7 +99,7 @@ const report = (key: string, problem: string): void => {
 export function useFlag(key: string, fallback: boolean): boolean;
 export function useFlag(key: string, fallback: string): string;
 export function useFlag(key: string, fallback: number): number;
-export function useFlag<Value extends object>(key: string, fallback: Value): ServedValue<Value>;
+export function useFlag<const Value extends object>(key: string, fallback: Value): ServedValue<Value>;
 export function useFlag(key: string, fallback: boolean | string | number | object): unknown {
   const values = useContext(flagsContext);
   if (values === null) return fallback;

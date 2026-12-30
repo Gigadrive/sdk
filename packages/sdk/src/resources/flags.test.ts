@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationError } from '../errors';
 import type { HttpClient } from '../http-client';
 import { paginate } from '../pagination';
-import { type FlagRules, FlagsResource } from './flags';
+import { type FlagRules, FlagsResource, type FlagVariation } from './flags';
 
 const http = { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() };
 type Method = keyof typeof http;
@@ -40,6 +40,25 @@ describe('FlagsResource', () => {
   const segment = { generation: 'g1', name: 'Pilots', unit: 'user', conditions: [] } as const;
   const newSegment = { ...segment, conditions: [...segment.conditions] };
   const key = { name: 'Checkout server', expiresAt: '2027-03-31T12:00:00.000Z' };
+
+  it.each<[string, unknown]>([
+    ['NaN', Number.NaN],
+    ['NaN inside an object', { limit: Number.NaN }],
+    ['Infinity in a list', { weights: [1, Number.POSITIVE_INFINITY] }],
+    ['a date', { since: new Date() }],
+    ['an entry without a value', { tags: [undefined] }],
+  ])('refuses %s, which JSON would change', async (_name, value) => {
+    const variations = [
+      { id: 'good', value: { limit: null, note: undefined, tags: [{ name: 'a' }] } },
+      { id: 'bad', value },
+    ] as unknown as FlagVariation[];
+    await expect(flags.create({ ...create, type: 'json', variations })).rejects.toThrow(/variation "bad"/);
+    await expect(flags.update('search', { ...update, variations })).rejects.toThrow(ConfigurationError);
+    expect(http.post).not.toHaveBeenCalled();
+    expect(http.patch).not.toHaveBeenCalled();
+    await flags.create({ ...create, type: 'json', variations: variations.slice(0, 1) });
+    expect(http.post).toHaveBeenCalledOnce();
+  });
 
   it.each<[string, () => Promise<unknown>, Method, string, unknown?]>([
     ['list', () => flags.list({ archived: true }), 'get', FLAGS, { query: { archived: true } }],

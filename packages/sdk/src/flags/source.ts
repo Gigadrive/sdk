@@ -1,6 +1,7 @@
 import { OAuth2ClientCredentialProvider, type TokenResult } from '../auth/credential-provider';
 import { elapsedSince, moment, timeOfDay, type Moment } from './clock';
 import { FlagsError, requestRules, tokenFailure, type DeliveredRules, type DeliveryAnswer } from './delivery';
+import type { FlagWireVersion } from './wire';
 
 /** Rules that were confirmed this recently are used without a request. */
 const FRESH_MS = 15_000;
@@ -91,7 +92,12 @@ const waitFor = (work: Promise<void>, timeoutMs: number, signal?: AbortSignal): 
 export class FlagSource {
   private rules: HeldRules | null = null;
   /** Which rules were the newest. It stays when the access ends, so that older ones are never accepted. */
-  private newest: Omit<DeliveredRules, 'snapshot' | 'etag' | 'expiresAt'> | null = null;
+  private newest:
+    | (Pick<DeliveredRules, 'organizationId' | 'environmentId' | 'epoch' | 'revision'> & {
+        /** Digest by version. One revision has the same text whenever it is asked for in the same version. */
+        readonly digests: ReadonlyMap<FlagWireVersion, string>;
+      })
+    | null = null;
   private access: Access = { ended: false, expiresAt: null, source: this };
   private token: TokenResult | null = null;
   private flight: Flight | null = null;
@@ -222,14 +228,15 @@ export class FlagSource {
 
   private async request(signal: AbortSignal): Promise<DeliveryAnswer> {
     const { baseUrl, fetch } = this;
-    const etag = this.rules?.etag ?? null;
+    const held = this.rules;
+    const etag = held?.etag ?? null;
     const ask = async (): Promise<DeliveryAnswer> => {
       const token = await this.bearer(signal);
       if (typeof token !== 'string') return token;
       const answer = await requestRules({ fetch, baseUrl, token, etag, signal, version: 2 });
       // An API from before version 2 still has all flags that do not need it.
       return answer.kind === 'failed' && answer.error.code === 'unsupported_version'
-        ? requestRules({ fetch, baseUrl, token, etag, signal, version: 1 })
+        ? requestRules({ fetch, baseUrl, token, etag: held?.version === 1 ? etag : null, signal, version: 1 })
         : answer;
     };
     const answer = await ask();
@@ -290,24 +297,25 @@ export class FlagSource {
 
   private accept(rules: DeliveredRules, date: number | null, startedAt: Moment): void {
     const { newest } = this;
+    const { organizationId, environmentId, epoch, revision, version, digest } = rules;
+    let digests: ReadonlyMap<FlagWireVersion, string> = new Map();
     // Every flag key ends some day. An answer without the day would keep the rules beyond it.
     const endless = 'key' in this.credential && rules.expiresAt === null;
-    if (endless || (newest && newest.environmentId !== rules.environmentId)) {
+    if (endless || (newest && newest.environmentId !== environmentId)) {
       return this.fail(new FlagsError('invalid_response'), startedAt);
     }
-    if (newest && newest.organizationId === rules.organizationId) {
-      const newer = rules.epoch - newest.epoch || rules.revision - newest.revision;
-      // Another version of the same revision has another digest.
-      const isSame = rules.digest === newest.digest || rules.version !== newest.version;
-      if (newer < 0 || (newer === 0 && !isSame)) {
+    if (newest && newest.organizationId === organizationId) {
+      const newer = epoch - newest.epoch || revision - newest.revision;
+      if (newer === 0) digests = newest.digests;
+      if (newer < 0 || (digests.get(version) ?? digest) !== digest) {
         return this.fail(new FlagsError('outdated_response'), startedAt);
       }
     } else if (newest) {
       // The application moved. The numbers start anew, and nobody keeps the rules of the former organization.
       this.end();
     }
-    const { organizationId, environmentId, epoch, revision, version, digest } = rules;
-    this.newest = { organizationId, environmentId, epoch, revision, version, digest };
+    digests = new Map([...digests, [version, digest]]);
+    this.newest = { organizationId, environmentId, epoch, revision, digests };
     this.access.expiresAt = rules.expiresAt;
     this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
     this.setTime(date, startedAt);
