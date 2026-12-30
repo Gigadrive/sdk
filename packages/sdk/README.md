@@ -463,7 +463,7 @@ A health check compares the requests of those whom a percentage gave another var
 const request = await flags.forRequest({ units: { user: user.id } }, { requestId: headers.get('x-request-id') });
 ```
 
-Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process reports up to 100 requests of a flag in ten seconds. With a small percentage, few of them get the other variation, so choose longer windows for the comparison. The Functions of the environment need the permission to report. A flag key cannot report requests.
+Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process chooses up to 100 new requests of a flag in ten seconds for that. With a small percentage, few of them get the other variation, so choose longer windows for the comparison. The Functions of the environment need the permission to report. A flag key cannot report requests.
 
 ### OpenFeature
 

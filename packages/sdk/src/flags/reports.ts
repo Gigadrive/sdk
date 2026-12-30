@@ -143,7 +143,8 @@ interface RequestDecisions {
    * empty when none is.
    */
   readonly reports: (RequestReport | null | undefined)[];
-  isReported: boolean;
+  /** Once one is reported, or there was no place in the queue for it. */
+  isDone: boolean;
 }
 
 const isOver = (from: Moment, ms: number): boolean => (elapsedSince(from) ?? ms) >= ms;
@@ -371,12 +372,17 @@ export class FlagReports {
   decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
     // Several readers can be about the same request, for example of a layout and a page.
     const decisions = this.sampled.get(id + flag) ?? this.sample(flag, id);
-    if (!decisions || decisions.isReported) return null;
+    if (!decisions || decisions.isDone) return null;
     const { reports } = decisions;
-    if (reports.length === 0) this.reserved++;
+    if (reports.length === 0) {
+      // Asking again must not help either, because not every variation is decided equally fast.
+      if (this.isFull) decisions.isDone = true;
+      if (decisions.isDone) return null;
+      this.reserved++;
+    }
     const index = reports.push(undefined) - 1;
     return (report, handlers) => {
-      if (decisions.isReported) return;
+      if (decisions.isDone) return;
       reports[index] = report;
       // A request can be in one group only, so the first decision counts, unless it turns out to have no report.
       const first = reports.find((one) => one !== null);
@@ -385,9 +391,14 @@ export class FlagReports {
       // Another decision can still follow, for example one of the page with a fallback that fits.
       reports.length = 0;
       if (!first) return;
-      decisions.isReported = true;
+      decisions.isDone = true;
       this.add(first, handlers);
     };
+  }
+
+  /** Whether the queue has no place for another request. */
+  private get isFull(): boolean {
+    return this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS;
   }
 
   /** Takes a request into the sample that nothing was decided for yet, or returns null. */
@@ -400,7 +411,7 @@ export class FlagReports {
     if (refused && start <= refused.start && !isOver(refused.at, GIVE_UP_REQUEST_MS)) return null;
     for (const [known, { from }] of this.samples) if (isOver(from, REQUESTS_MS)) this.samples.delete(known);
     const running = this.samples.get(flag) ?? { from: moment(), size: 0 };
-    if (running.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) {
+    if (running.size >= REQUESTS_AT_ONCE || this.isFull) {
       this.refuse(flag, start);
       return null;
     }
@@ -413,7 +424,7 @@ export class FlagReports {
       if (!isOld) this.refuse(known.slice(id.length), startOf(known));
       this.sampled.delete(known);
     }
-    const decisions: RequestDecisions = { since: moment(), reports: [], isReported: false };
+    const decisions: RequestDecisions = { since: moment(), reports: [], isDone: false };
     this.sampled.set(id + flag, decisions);
     return decisions;
   }

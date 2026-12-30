@@ -1488,6 +1488,26 @@ describe('requests', () => {
       expect(reported).toContain(last);
     });
 
+    it('get no place in a full queue when they ask again, and no other chance after it', async () => {
+      const api = watchingObjects();
+      api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
+      const { flags } = withKey(api);
+      const context = await controlUser(flags);
+      const id = requestId(0);
+      const ask = async (fallback: Record<string, unknown>) =>
+        (await flags.forRequest(context, { requestId: id })).decide('layout', fallback);
+      await ask({ title: '' });
+      api.onPost = () => problem(503);
+      for (let index = 0; index < 600; index++) flags.converted('order', { id: String(index), ...ANN });
+      expect(await ask({ size: 0 })).toMatchObject({ variation: 'control' });
+      api.onPost = undefined;
+      await pass(2 * MINUTE);
+      expect(await ask({ size: 0 })).toMatchObject({ variation: 'control', freshness: 'live' });
+      await flags.flush();
+      const arrived = api.taken().filter(({ kind }) => kind === 'request');
+      expect(arrived).toEqual([]);
+    });
+
     it('give their places in the queue back when a decision throws', async () => {
       const api = watchingObjects();
       const { flags } = withKey(api);
