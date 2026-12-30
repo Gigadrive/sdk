@@ -119,7 +119,7 @@ const { useFlag } = createRequire(import.meta.url)('@gigadrive/sdk/flags/react')
 ${reactSuite}`,
   'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
 globalThis.useFlag = useFlag;`,
-  'react-types.ts': `import { createFlags, type Flags, type RequestFlags } from '@gigadrive/sdk/flags';
+  'react-types.ts': `import { createFlags, type Flags, type FlagsOptions, type RequestFlags } from '@gigadrive/sdk/flags';
 import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
 import { createElement, type ReactElement } from 'react';
 const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
@@ -137,6 +137,9 @@ export const render = async () => {
   const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;
   // @ts-expect-error Without the list, a value can also be a boolean.
   void (await anyRequest.forClient())['new-checkout'].trim();
+  const configured = (options?: FlagsOptions) => createFlags(options);
+  // @ts-expect-error Nobody knows whether these options list the flag.
+  void (await (await configured().forRequest()).forClient())['new-checkout'].toString();
   // @ts-expect-error Naming the flags does not list them.
   createFlags<{ theme: string }>({});
   // @ts-expect-error Without a list, there are no values.
@@ -330,10 +333,11 @@ try {
     const visits = Array.from({ length: 60 }, (_, index) => Object.entries(pages)[index % 3]);
     await Promise.all(
       visits.map(async ([user, expected], index) => {
-        // Every other one navigates in the browser, which loads the page without its HTML.
+        // Every other one asks for the data that a navigation in the browser loads instead of HTML.
         const isNavigation = index % 2 === 1;
         const response = await visit(user, isNavigation ? { headers: { rsc: '1' }, redirect: 'follow' } : {});
         const content = await response.text();
+        assert.match(response.headers.get('content-type'), isNavigation ? /^text\/x-component/ : /^text\/html/);
         if (!isNavigation) assert.equal(/<button>([^<]*)/.exec(content)?.[1], expected);
         const [checkout, theme] = expected.split(' ');
         const values = `{"new-checkout":${checkout === 'new'},"team-theme":"${theme}"}`;
