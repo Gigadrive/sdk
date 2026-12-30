@@ -18,6 +18,7 @@ import {
   type ExposureOptions,
   type FlagReceipt,
   type FlagReport,
+  type FlagReports,
   type ReportHandlers,
 } from './reports';
 import {
@@ -181,14 +182,15 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
   /**
    * Deletes what was reported about a user or an organization in this environment, and keeps experiments from counting
    * anything that happened before. Wait for it when somebody withdraws their consent, and stop reporting about them.
+   * If they agree again, what happens from about a minute after the withdrawal counts.
    *
    * @throws {@link FlagsError} when the API did not confirm it. Try again then.
    */
   withdraw(units: NonNullable<FlagContext['units']>): Promise<void>;
   /**
-   * Sends what was reported and waits for the answers. It never rejects, and stops when a request fails. One request
-   * has up to 100 events and can take some seconds when the API is slow. Call it before a process ends that has no
-   * `waitUntil`, for example in a script.
+   * Sends what was reported and waits for the answers. It never rejects, and stops when a request fails. It sends
+   * nothing while the API asked for a pause. One request has up to 100 events and can take some seconds when the API is
+   * slow. Call it before a process ends that has no `waitUntil`, for example in a script.
    */
   flush(): Promise<void>;
 }
@@ -287,7 +289,7 @@ const createLogger = (consequence: string) => {
  * can name your users.
  *
  * Inside a Gigadrive Function it needs no options. Create it once, for example at the top of a module. It makes no
- * request before the first decision. The rules are kept in memory and shared by all callers in the process that
+ * request before the first decision or report. The rules are kept in memory and shared by all callers in the process that
  * loaded the same copy of this package. They are refreshed when they are 15 seconds old. If the API cannot be reached,
  * decisions go on with the last known rules for up to 24 hours, and with your fallbacks after that.
  *
@@ -434,29 +436,49 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     onResult: (error) => (error ? tell(error, reportLogger) : reportLogger.reset()),
   };
 
+  /** Where reports of this reader wait. More than one when the credential changed or a request still has its own. */
+  const waiting = new Set<FlagReports>();
+  const reportsOf = (source: ReturnType<typeof findSource>) => {
+    for (const reports of waiting) if (reports.isEmpty) waiting.delete(reports);
+    return new Set([...waiting, ...(source ? [source.reports] : [])]);
+  };
+
   const reporterOf = (
     find: () => ReturnType<typeof findSource>,
     defaultUnits: FlagContext['units'] = {}
   ): FlagReporter => {
-    const add = (event: FlagReport | null) => {
+    /** Adds what `make` returns, or tells that it is not valid when that is null. */
+    const add = (make: () => FlagReport | null) => {
       const from = find();
       if (!from) return report(missing);
-      if (event) from.reports.add(event, handlers);
-      else tell(new FlagsError('invalid_report'), reportLogger);
+      let event: FlagReport | null = null;
+      try {
+        event = make();
+      } catch {
+        // Code without types can pass anything, and a report must never end what it reports about.
+      }
+      if (!event) return tell(new FlagsError('invalid_report'), reportLogger);
+      from.reports.add(event, handlers);
+      for (const reports of reportsOf(from)) waiting.add(reports);
     };
     return {
-      exposed: ({ receipt }, options = {}) => {
-        if (receipt === null) return;
-        const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
-        add(origin && exposure && { kind: 'exposure', ...origin, ...exposure });
+      exposed: (result, options = {}) => {
+        // Not `undefined`: whoever lost the receipt has to know.
+        if (result?.receipt === null) return;
+        add(() => {
+          const [origin, exposure] = [reportOrigin(options), readReceipt(result.receipt as FlagReceipt)];
+          return origin && exposure && { kind: 'exposure', ...origin, ...exposure };
+        });
       },
-      converted: (metric, { id, units: { user, organization } = defaultUnits, ...options }) => {
-        const origin = reportOrigin(options);
-        const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
-        const ids = Object.values(units);
-        const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
-        add(origin && isValid ? { kind: 'conversion', ...origin, id, metric, units } : null);
-      },
+      converted: (metric, event) =>
+        add(() => {
+          const { id, units: { user, organization } = defaultUnits, ...options } = event;
+          const origin = reportOrigin(options);
+          const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+          const ids = Object.values(units);
+          const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
+          return origin && isValid ? { kind: 'conversion', ...origin, id, metric, units } : null;
+        }),
     };
   };
 
@@ -469,19 +491,20 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       if (ids.length === 0 || !ids.every(isReportId)) throw new FlagsError('invalid_report');
       const from = findSource();
       if (!from) throw missing;
-      from.reports.forget(units);
+      for (const reports of reportsOf(from)) reports.forget(units);
       const answer = await from.post('/flags/withdrawals', JSON.stringify({ units }));
       if (answer.kind !== 'done') throw answer.error;
     },
     flush: async () => {
-      await findSource()?.reports.flush(handlers);
+      await Promise.all([...reportsOf(findSource())].map((reports) => reports.flush(handlers)));
     },
     forRequest: async (context, callOptions) => {
       // Reports belong to the environment that decided, also when the credential changes during the request.
       const source = findSource();
+      // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
       const units = { ...context?.units };
       const reading = await read(callOptions);
-      const reader = readerOf(() => reading, context);
+      const reader = readerOf(() => reading, { ...context, units });
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
           const { value } = await reader.decide(key, fallback as string);

@@ -103,6 +103,10 @@ interface Pause {
 /** The next request. */
 interface Scheduled extends Pause {
   readonly timer: ReturnType<typeof setTimeout>;
+  /** Its time came while another request was under way, so it follows that one. */
+  isDue: boolean;
+  /** Of whoever the platform waits for, or of whoever came first. */
+  handlers: ReportHandlers;
   /** Resolves after it. */
   readonly work: Promise<void>;
   readonly over: () => void;
@@ -180,6 +184,10 @@ export class FlagReports {
 
   constructor(private readonly sender: Sender) {}
 
+  get isEmpty(): boolean {
+    return this.queue.length === 0;
+  }
+
   add(report: FlagReport, handlers: ReportHandlers): void {
     const reporting = this.sender.freshReporting;
     if (reporting === null || (reporting && !isListed(report, reporting))) return;
@@ -228,19 +236,28 @@ export class FlagReports {
 
   /** Plans the next request, or keeps the one that is planned. An event in the meantime must not make it earlier. */
   private schedule(delayMs: number, handlers: ReportHandlers, isRetry = false): void {
-    if (this.next === null) {
-      const timer = setTimeout(() => void this.send(handlers), delayMs);
-      let over = () => {};
-      const work = new Promise<void>((resolve) => {
-        over = resolve;
-      });
-      this.next = { from: moment(), delayMs, timer, work, over, isAwaited: false };
-    }
+    this.next ??= this.plan(Math.max(delayMs, this.pause ? remaining(this.pause) : 0), handlers);
     const { next } = this;
     // Nobody stays awake for a retry alone. A process that goes on does it by itself. When another event comes shortly
     // before it, the platform waits for both, because it can be the last one for a long time.
-    if (!next.isAwaited && !isRetry && remaining(next) <= AWAKE_MS) next.isAwaited = handlers.background(next.work);
+    if (!next.isAwaited && !isRetry && remaining(next) <= AWAKE_MS && handlers.background(next.work)) {
+      next.isAwaited = true;
+      next.handlers = handlers;
+    }
     if (!next.isAwaited) (next.timer as { unref?: () => void }).unref?.();
+  }
+
+  private plan(delayMs: number, handlers: ReportHandlers): Scheduled {
+    let over = () => {};
+    const work = new Promise<void>((resolve) => {
+      over = resolve;
+    });
+    const timer = setTimeout(() => {
+      next.isDue = true;
+      void this.send(next.handlers);
+    }, delayMs);
+    const next: Scheduled = { from: moment(), delayMs, timer, isDue: false, handlers, work, over, isAwaited: false };
+    return next;
   }
 
   /** Takes the planned request away, because one is made now or because it has to wait longer. */
@@ -252,19 +269,34 @@ export class FlagReports {
   }
 
   private send(handlers: ReportHandlers): Promise<void> {
+    // What came during a request is not in it, so the planned one stays until that is over.
+    if (this.sending) return this.sending;
     const next = this.unschedule();
-    this.sending ??= this.sendAll(handlers.onResult).then((retryMs) => {
+    this.sending = this.sendAll(handlers.onResult).then((retryMs) => {
       this.sending = null;
-      const isFull = this.queue.length >= MAX_BATCH;
-      // An event that came during the request has planned the next one, which can be too soon or too late now.
-      const planned = retryMs !== null || isFull ? this.unschedule() : null;
-      if (this.queue.length > 0) {
-        this.schedule(retryMs ?? (isFull ? 0 : DELAY_MS), handlers, retryMs !== null && !planned?.isAwaited);
-      }
-      planned?.over();
+      this.goOn(retryMs, handlers);
     });
     if (next) void this.sending.then(next.over);
     return this.sending;
+  }
+
+  /** Plans the request after one that is over, for what failed or came meanwhile. */
+  private goOn(retryMs: number | null, handlers: ReportHandlers): void {
+    const isFull = this.queue.length >= MAX_BATCH;
+    // An event that came during the request has planned the next one, which can be too soon or too late now.
+    const isInTime = this.next !== null && !this.next.isDue && !isFull && retryMs === null;
+    if (isInTime && !this.isEmpty) return;
+    const planned = this.unschedule();
+    if (this.isEmpty) return planned?.over();
+    const isNow = isFull || planned?.isDue;
+    this.schedule(retryMs ?? (isNow ? 0 : DELAY_MS), planned?.handlers ?? handlers, true);
+    const { next } = this;
+    if (!planned || !next) return;
+    // Whoever waits for the events that came meanwhile waits for the request that has them, unless it is far away.
+    if (remaining(next) > AWAKE_MS) return planned.over();
+    void next.work.then(planned.over);
+    next.isAwaited = planned.isAwaited;
+    if (next.isAwaited) (next.timer as { ref?: () => void }).ref?.();
   }
 
   /** Sends everything that waits at the start. Returns how long to wait after a failure, or null when there was none. */

@@ -524,9 +524,94 @@ describe('reports', () => {
     request.converted('order', { id: '1' });
     flags.converted('order', { id: '2', ...ANN });
     await flags.flush();
-    await pass(2 * SECOND);
     expect(first.taken()).toMatchObject([{ kind: 'exposure' }, { id: '1' }]);
     expect(second.taken()).toMatchObject([{ id: '2' }]);
+    // A withdrawal is about everything that waits, whatever it waits for.
+    request.converted('order', { id: '3' });
+    await flags.withdraw({ user: 'ann' });
+    await flags.flush();
+    expect(first.taken()).toEqual([]);
+  });
+
+  it('are about whoever the request started with', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    const context = { units: { user: 'ann' } };
+    const request = await flags.forRequest(context);
+    context.units.user = 'ben';
+    request.exposed(await request.decide('layout', 'old'));
+    request.converted('order', { id: '1' });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }, { units: { user: 'ann' } }]);
+  });
+
+  it('keep a platform awake until an event is sent that came during a slow request', async () => {
+    const api = createApi();
+    const key = `gdnet_flags_${++secrets}`;
+    const first = createFlags({ key, fetch: api.fetch });
+    const done: string[] = [];
+    const waitUntil = (work: Promise<unknown>) => void work.then(() => done.push('over'));
+    const second = createFlags({ key, fetch: api.fetch, waitUntil });
+    await first.decide('layout', 'old', ANN);
+    let release = () => {};
+    api.onPost = () =>
+      new Promise((resolve) => {
+        release = () => resolve(Response.json({ accepted: 1 }));
+      });
+    first.converted('order', { id: '1', ...ANN });
+    await pass(2 * SECOND);
+    second.converted('order', { id: '2', ...ANN });
+    // Its time comes while the first request still waits for its answer.
+    await pass(3 * SECOND);
+    release();
+    await pass(1);
+    expect(api.taken()).toMatchObject([{ id: '1' }, { id: '2' }]);
+    expect(done).toEqual([]);
+    release();
+    await pass(1);
+    expect(done).toEqual(['over']);
+  });
+
+  it('wait as long as the API asks for, also when nothing waits any more', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    let release = () => {};
+    api.onPost = () =>
+      new Promise((resolve) => {
+        release = () => resolve(problem(429, 'rate_limited', { 'Retry-After': '30' }));
+      });
+    flags.converted('order', { id: '1', ...ANN });
+    await pass(2 * SECOND);
+    const answer = release;
+    api.onPost = undefined;
+    await flags.withdraw({ user: 'ann' });
+    answer();
+    await pass(1);
+    api.taken();
+    flags.converted('order', { id: '2', units: { user: 'ben' } });
+    await pass(29 * SECOND);
+    expect(api.taken()).toEqual([]);
+    await pass(2 * SECOND);
+    expect(api.taken()).toMatchObject([{ id: '2' }]);
+  });
+
+  it('never throw, whatever code without types passes', async () => {
+    const { flags, errors } = withKey(createApi());
+    const { exposed, converted } = flags as unknown as Record<string, (...input: unknown[]) => void>;
+    const broken = [
+      () => exposed(undefined),
+      () => exposed({}),
+      () => exposed({ receipt: 'x' }),
+      () => exposed({ receipt: receipt('ann') }, null),
+      () => exposed({ receipt: receipt('ann') }, { at: Symbol('now') }),
+      () => converted('order'),
+      () => converted('order', { id: '1', units: null }),
+      () => converted(undefined, { id: '1', ...ANN }),
+    ];
+    for (const report of broken) expect(report).not.toThrow();
+    await pass(1);
+    expect(errors).toEqual(broken.map(() => 'invalid_report'));
   });
 
   it('are kept when something else than the API answers', async () => {
