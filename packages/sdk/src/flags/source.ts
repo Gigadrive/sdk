@@ -169,7 +169,9 @@ export class FlagSource {
           : { kind: 'failed', error: new FlagsError('invalid_response') };
       }
       const body = bodyOf();
-      return body === null ? { kind: 'done' } : sendReport({ fetch, baseUrl, path, token, body, signal });
+      return body === null
+        ? { kind: 'done', isRepeatable: false }
+        : sendReport({ fetch, baseUrl, path, token, body, signal });
     };
     const work = async () => {
       const answer = await send();

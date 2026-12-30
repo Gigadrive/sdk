@@ -274,7 +274,7 @@ describe('reports', () => {
     expect(api.taken()).toMatchObject([{ metric: 'visit' }, { allocation: 'other' }]);
   });
 
-  it.each([null, undefined, { allocations: 'allocation-1', metrics: [] }])(
+  it.each([null, { allocations: 'allocation-1', metrics: [] }])(
     'are dropped when the credential cannot report (%s)',
     async (reporting) => {
       const api = createApi();
@@ -790,14 +790,58 @@ describe('reports', () => {
   it('have the first exposure, also when it is reported after a later one', async () => {
     const api = createApi();
     const { flags } = withKey(api);
-    const seen = (at: number) => flags.exposed({ receipt: receipt('ann') }, { at });
+    const seen = (at: number) => flags.exposed({ receipt: receipt('ann') }, { at: new Date(at) });
     seen(START - MINUTE);
     await flags.flush();
     seen(START - 5 * MINUTE);
     seen(START - 5 * MINUTE);
-    seen(START - 2 * MINUTE);
     await flags.flush();
     expect(api.taken()).toMatchObject([{ at: START - MINUTE }, { at: START - 5 * MINUTE }]);
+  });
+
+  it('have the exposure of now, also after one that is too old to count', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    flags.exposed({ receipt: receipt('ann') }, { at: new Date(START - 25 * 60 * MINUTE) });
+    flags.exposed({ receipt: receipt('ann') });
+    flags.exposed({ receipt: receipt('ann') });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ at: START - 25 * 60 * MINUTE }, { at: START }]);
+  });
+
+  it('have an exposure again a minute after the API left some out', async () => {
+    const api = createApi();
+    api.onPost = () => Response.json({ accepted: 0, withdrawn: 1 });
+    const { flags } = withKey(api);
+    const see = async () => {
+      flags.exposed({ receipt: receipt('ann') });
+      await flags.flush();
+      return api.taken().length;
+    };
+    expect(await see()).toBe(1);
+    await pass(MINUTE - 1);
+    expect(await see()).toBe(0);
+    api.onPost = undefined;
+    await pass(1);
+    expect(await see()).toBe(1);
+    await pass(2 * MINUTE);
+    expect(await see()).toBe(0);
+  });
+
+  it('wait while the API cannot say what experiments ask for', async () => {
+    const api = createApi();
+    const { reporting } = api;
+    api.reporting = undefined;
+    const { flags, errors } = withKey(api);
+    expect(await flags.string('layout', 'old', ANN)).toBe('new');
+    flags.converted('order', { id: '1', ...ANN });
+    await flags.flush();
+    expect(api.taken()).toEqual([]);
+    expect(errors).toEqual(['unavailable']);
+    api.reporting = reporting;
+    vi.setSystemTime(Date.now() + 15 * SECOND);
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ metric: 'order', at: START }]);
   });
 
   it('take the time and the source of an event also from a class', async () => {

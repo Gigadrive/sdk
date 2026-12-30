@@ -441,14 +441,14 @@ const layout = await request.decide('checkout-layout', 'classic');
 // Where the page shows it, also when it is the classic one:
 request.exposed(layout);
 
-// Where the order is placed. The ID makes it count once, however often it is reported.
-flags.converted('order', { id: order.id, units: { user: user.id } });
+// Where the order is placed. The time matters when you can report it more than once.
+flags.converted('order', { id: order.id, at: order.createdAt, units: { user: user.id } });
 ```
 
 - **Access.** An owner or admin has to allow the Functions of the environment, or the flag key, to report. Reading flags is not enough.
 - **Where to call it.** Call `exposed()` where somebody sees or uses the variation, not where you decide it. It reports nothing when `layout.receipt` is `null`: for a fixed rule, a test grant, a fallback or rules that are not live. You do not need to check that.
 - **Never in the way.** Both return at once and never throw. Events wait for up to two seconds, or until there are 100, and are sent together, after the response where the platform allows it. While the API cannot be reached, they are sent again for up to ten minutes, as long as the process keeps running. At most 1000 wait at a time. The API is told about how many were lost.
-- **Only for experiments.** The SDK sends an event only when an experiment asks for it, by the rules that it read last. When one ends, that can take 15 seconds to arrive, and the API ignores what comes meanwhile.
+- **Only for experiments.** The SDK sends an event only when an experiment asks for it, by the rules that it read last. A new experiment can take 15 seconds to arrive. The API goes on asking for a while after the end of one, for events that are late, and ignores what happened after it.
 - **From a browser.** A browser cannot report by itself. Keep `layout.receipt` on your server, for example in the session, and let the browser call a route of yours once it shows the variation. Find out there who it is and call `exposed({ receipt }, { source: 'client' })` with the receipt that you kept. Do not decide again there, because the answer can be another one than the page shows. Everybody can make up such a call, so an experiment says which source it counts.
 - **Withdrawn consent.** `await flags.withdraw({ user: user.id })` deletes what was reported about somebody in this environment. It rejects when the API did not confirm it, so try again then. Stop reporting about them yourself.
 - **Scripts.** Call `await flags.flush()` before a process ends that has no `waitUntil`. It waits for the answers, and stops at the first request that fails. It sends nothing while the API asked for a pause.
