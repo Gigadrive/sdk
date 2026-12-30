@@ -27,7 +27,7 @@ export const checkTypes = async (work, file, lib) => {
     await run(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'), ...args], { cwd: work });
     console.log(`${file} with ${moduleResolution}: passed`);
   };
-  await Promise.all([check('es2022', 'bundler'), check('nodenext', 'nodenext')]);
+  await all([check('es2022', 'bundler'), check('nodenext', 'nodenext')]);
 };
 
 /** Waits for all checks, so that cleaning up does not disturb the others, and fails with the first failure. */

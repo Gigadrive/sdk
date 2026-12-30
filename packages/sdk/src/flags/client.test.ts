@@ -851,6 +851,13 @@ describe('when the API cannot be reached', () => {
     expect(api.taken()).toEqual(['token']);
   });
 
+  it('says that the token endpoint answered when it sent no JSON', async () => {
+    const api = createApi();
+    api.onToken = () => new Response('<h1>Sign in</h1>', { headers: { 'content-type': 'text/html' } });
+    const flags = createFlags({ clientId: 'proxy', clientSecret: 's', fetch: api.fetch, onError: () => undefined });
+    expect(await flags.decide('new-checkout', false, ANN)).toMatchObject({ error: 'invalid_response' });
+  });
+
   it('starts a new request when the process slept during the last one', async () => {
     const api = createApi();
     let answer: (response: Response) => void = () => undefined;
@@ -1367,6 +1374,18 @@ describe('reporting', () => {
     api.onRules = () => problem(503);
     sleep(60 * SECOND);
     await checkout();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('logs two problems that alternate once each', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const api = createApi();
+    const { checkout } = withKey(api, { onError: undefined });
+    for (const status of [503, 429, 503, 429]) {
+      api.onRules = () => problem(status);
+      await checkout();
+      sleep(60 * SECOND);
+    }
     expect(warn).toHaveBeenCalledTimes(2);
   });
 
