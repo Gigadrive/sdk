@@ -365,7 +365,7 @@ export interface StartFlagScheduleInput extends FlagPublicationDetails {
 export interface FlagHealthLimits {
   /** How many more requests may fail with the variation, in hundredths of a percent of all requests. */
   errorPoints: number;
-  /** From how many milliseconds on a request counts as slow. */
+  /** A request that takes longer than this, in milliseconds, counts as slow. */
   slowMs: number;
   /** How many more requests may be slow with the variation, in hundredths of a percent of all requests. */
   slowPoints: number;

@@ -226,6 +226,8 @@ const isOneOf = <T extends string>(values: readonly T[], value: unknown): value 
  */
 export const isRequestId = (value: unknown): value is string =>
   typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+/** When a request began, in Unix milliseconds. Its ID starts with that. */
+const startOf = (id: string): number => Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
 /** The keys that the API gives to flags. */
 const isFlagKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(value);
@@ -279,6 +281,8 @@ export class FlagReports {
   private failures = 0;
   /** Requests that were reported lately, by flag. */
   private readonly requests = new Map<string, { readonly from: Moment; readonly ids: Set<string> }>();
+  /** When there was no place for a request of a flag the last time, by the time of day. */
+  private readonly refused = new Map<string, number>();
   /** Places in the queue for requests that are being decided. */
   private reserved = 0;
 
@@ -342,13 +346,19 @@ export class FlagReports {
    * Returns what fills the place, or gives it back without a report, or null without a place. Those are no loss.
    */
   reserve(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
-    if (this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) return null;
+    // One that began before the last one without a place had its chance. Otherwise those that take longer would have more
+    // of them, for example when a layout and a page ask one after the other.
+    if (startOf(id) <= (this.refused.get(flag) ?? 0)) return null;
     for (const [known, { from }] of this.requests) {
       if ((elapsedSince(from) ?? REQUESTS_MS) >= REQUESTS_MS) this.requests.delete(known);
     }
     const { ids } = this.requests.get(flag) ?? { ids: new Set<string>() };
     // Another reader can be about the same request.
-    if (ids.size >= REQUESTS_AT_ONCE || ids.has(id)) return null;
+    if (ids.has(id)) return null;
+    if (ids.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) {
+      this.refused.set(flag, timeOfDay());
+      return null;
+    }
     if (ids.size === 0) this.requests.set(flag, { from: moment(), ids });
     ids.add(id);
     this.reserved++;

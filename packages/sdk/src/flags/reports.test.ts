@@ -9,7 +9,7 @@ const MINUTE = 60 * SECOND;
 const START = Date.parse('2027-01-04T08:00:00Z');
 const ANN = { units: { user: 'ann' } };
 
-const snapshot = JSON.stringify({
+const rules = {
   version: 1,
   scope: 'env-1',
   epoch: 3,
@@ -62,7 +62,7 @@ const snapshot = JSON.stringify({
       rollout: null,
     },
   ],
-});
+};
 
 interface Batch {
   readonly sentAt: number;
@@ -71,7 +71,7 @@ interface Batch {
 }
 
 /** Stands in for the API: it takes reports about one experiment that measures orders. */
-const createApi = () => {
+const createApi = (snapshot = JSON.stringify(rules)) => {
   const digest = createHash('sha256').update(snapshot).digest('hex');
   const api = {
     reporting: { allocations: ['allocation-1'], metrics: ['order'] } as unknown,
@@ -105,7 +105,7 @@ const createApi = () => {
       const expiresAt = new Date(START + 90 * 24 * 60 * MINUTE).toISOString();
       const place = { organizationId: 'org-1', applicationId: 'app-1', environmentId: 'env-1', epoch: 3, revision: 1 };
       return Response.json(
-        { version: 1, ...place, digest, expiresAt, snapshot, reporting: api.reporting },
+        { version: JSON.parse(snapshot).version, ...place, digest, expiresAt, snapshot, reporting: api.reporting },
         { headers: { etag } }
       );
     }),
@@ -1097,7 +1097,11 @@ describe('withdraw', () => {
 
 describe('requests', () => {
   const REQUEST = '0190a5b2-0000-7000-8000-000000000001';
-  const requestId = (index: number) => `0190a5b2-0000-7000-8000-${String(index).padStart(12, '0')}`;
+  /** The ID of a request that begins now. */
+  const requestId = (index: number) => {
+    const time = Date.now().toString(16).padStart(12, '0');
+    return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(index).padStart(12, '0')}`;
+  };
   const watching = () => {
     const api = createApi();
     api.reporting = { allocations: [], metrics: [], requests: ['layout'] };
@@ -1288,12 +1292,20 @@ describe('requests', () => {
     for (let index = 0; index < 100; index++) {
       await (await flags.forRequest(ANN, { requestId: requestId(index) })).decide('layout', 'old');
     }
-    const slow = await flags.forRequest(ANN, { requestId: requestId(100) });
+    const id = requestId(100);
+    const slow = await flags.forRequest(ANN, { requestId: id });
     await slow.decide('layout', 'old');
     await pass(10 * SECOND);
     expect(await slow.decide('layout', 'old')).toMatchObject({ freshness: 'live' });
+    // The page asks after the layout, and both are about the same request.
+    await (await flags.forRequest(ANN, { requestId: id })).decide('layout', 'old');
+    const next = requestId(101);
+    await (await flags.forRequest(ANN, { requestId: next })).decide('layout', 'old');
     await flags.flush();
-    expect(api.taken().map(({ id }) => id)).not.toContain(requestId(100));
+    const reported = api.taken().map((event) => event.id);
+    expect(reported).toHaveLength(101);
+    expect(reported).toContain(next);
+    expect(reported).not.toContain(id);
   });
 
   it('keep their limit when many are decided at the same time', async () => {
@@ -1337,6 +1349,58 @@ describe('requests', () => {
     await Promise.all([request.decide('layout', 'old', { units: { user: 'ruled' } }), request.decide('layout', 'old')]);
     await flags.flush();
     expect(api.taken()).toMatchObject([{ id: REQUEST }]);
+  });
+
+  describe('of a flag with objects', () => {
+    const watchingObjects = () => {
+      const variations = [
+        { id: 'control', value: { size: 1 } },
+        { id: 'new', value: { size: 2, title: 'New' } },
+      ];
+      const [flag] = rules.flags;
+      const api = createApi(JSON.stringify({ ...rules, version: 2, flags: [{ ...flag, type: 'json', variations }] }));
+      api.reporting = { allocations: [], metrics: [], requests: ['layout'] };
+      return api;
+    };
+    /** Somebody who gets the variation without a title. */
+    const controlUser = async (flags: FlagsModule.Flags) => {
+      for (let index = 0; ; index++) {
+        const context = { units: { user: `user-${index}` } };
+        if ((await flags.decide('layout', { size: 0 }, context)).variation === 'control') return context;
+      }
+    };
+
+    it('are about the first decision that could use the value', async () => {
+      const api = watchingObjects();
+      const { flags } = withKey(api);
+      const request = await flags.forRequest(await controlUser(flags), { requestId: REQUEST });
+      const decisions = await Promise.all([
+        request.decide('layout', { title: '' }),
+        request.decide('layout', { size: 0 }),
+        request.decide('layout', { title: '' }),
+      ]);
+      expect(decisions.map(({ reason }) => reason)).toEqual(['type_mismatch', expect.any(String), 'type_mismatch']);
+      await flags.flush();
+      expect(api.taken()).toMatchObject([{ id: REQUEST, variation: 'control' }]);
+    });
+
+    it('give their places back when a decision throws', async () => {
+      const api = watchingObjects();
+      const { flags } = withKey(api);
+      const context = await controlUser(flags);
+      const broken = {
+        get size(): number {
+          throw new Error('Not now');
+        },
+      };
+      for (let index = 0; index < 600; index++) {
+        const request = await flags.forRequest(context, { requestId: requestId(index) });
+        await expect(request.decide('layout', broken)).rejects.toThrow('Not now');
+      }
+      await (await flags.forRequest(context, { requestId: REQUEST })).decide('layout', { size: 0 });
+      await flags.flush();
+      expect(api.taken()).toMatchObject([{ id: REQUEST }]);
+    });
   });
 
   it('take no place for a decision that no percentage made', async () => {

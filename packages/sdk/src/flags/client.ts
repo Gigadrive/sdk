@@ -446,6 +446,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         usable &&
         (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }, () => {
           settle = observe(key, rules);
+        }).catch((problem: unknown) => {
+          settle?.(null);
+          throw problem;
         }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
@@ -564,22 +567,31 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const asked = copyContext(context);
       const requestId = callOptions?.requestId;
       const reading = await readFrom(source, callOptions);
-      const told = new Set<string>();
+      /** What each flag gave this request. "settle" is null once it is reported, or when there was no place for it. */
+      const turns = new Map<
+        string,
+        { settle: ReturnType<FlagReports['reserve']>; readonly events: (RequestReport | null | undefined)[] }
+      >();
       const reader = readerOf(
         () => reading,
         asked,
         (key, { snapshot, reporting, access: { source } }) => {
-          // A request can be in one group only, so the first decision counts.
-          if (!isRequestId(requestId) || !reporting?.requests.has(key) || told.has(key)) return;
-          // Before the decision, because one for the default takes less time than the others and would come first.
-          const settle = source.reports.reserve(key, requestId);
-          // Also without a place. Requests that take longer would have more chances to get one.
-          told.add(key);
-          if (!settle) return;
+          if (!isRequestId(requestId) || !reporting?.requests.has(key)) return;
+          // The place is taken before the decision, because one for the default takes less time than the others and would
+          // come first. A request gets one chance, because one that takes longer would have more of them.
+          const turn = turns.get(key) ?? { settle: source.reports.reserve(key, requestId), events: [] };
+          turns.set(key, turn);
+          if (!turn.settle) return;
+          const { events } = turn;
+          const index = events.push(undefined) - 1;
           return (decision) => {
-            const event = decision && requestReportOf(snapshot, key, decision, requestId);
-            settle(event, handlers);
-            if (!event) return void told.delete(key);
+            events[index] = decision && requestReportOf(snapshot, key, decision, requestId);
+            // A request can be in one group only, so the first decision counts, unless it turns out to be none.
+            const first = events.find((event) => event !== null);
+            if (!turn.settle || (!first && events.includes(undefined))) return;
+            turn.settle(first ?? null, handlers);
+            turn.settle = null;
+            if (!first) return void turns.delete(key);
             for (const reports of reportsOf(source)) waiting.add(reports);
           };
         }
