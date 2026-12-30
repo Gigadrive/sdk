@@ -537,7 +537,7 @@ for await (const object of paginate((cursor) => client.storage.objects.list('ass
 ## Errors
 
 All errors extend `GigadriveError`. Notable subclasses: `ApiError` (with `status`
-and optional `code`), `AuthenticationError`, `ConfigurationError`, `UploadError`, and
+and optional `code`, `reason` and `entity`), `AuthenticationError`, `ConfigurationError`, `UploadError`, and
 `UploadSessionExpiredError`.
 
 ```ts
@@ -549,6 +549,10 @@ try {
   if (err instanceof ApiError) console.error(err.status, err.message);
 }
 ```
+
+On most 404s, `err.entity` names the kind of resource that was not found, such as
+`application` or `environment`. It is `undefined` when the API does not send it, and
+new kinds can be added.
 
 ## License
 

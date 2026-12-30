@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 
 import type { WorkflowRunRecord } from '../resources/workflows';
 import { type StandardSchema, type StartedRun, workflow, type WorkflowRun, WorkflowRunFailedError } from './index';
+import { LocalWorkflows } from './local';
 
 /** A schema that turns a numeric string into a number, like `z.object({ page: z.coerce.number() })`. */
 const pageSchema: StandardSchema<{ page: string }, { page: number }> = {
@@ -368,6 +369,20 @@ describe('without credentials', () => {
     await expect(Promise.all(runs.map((run) => run.result()))).resolves.toEqual([11, 12, 13, 14]);
     expect(most).toBe(2);
     await expect(job.listRuns({ status: 'completed', limit: 3 })).resolves.toMatchObject({ items: { length: 3 } });
+  });
+
+  it('names what was not found, like the API', async () => {
+    const local = new LocalWorkflows();
+    await expect(local.getRun('no-such-run')).rejects.toMatchObject({
+      status: 404,
+      code: 'run_not_found',
+      entity: 'workflow_run',
+    });
+    await expect(local.get('no-such-workflow')).rejects.toMatchObject({
+      status: 404,
+      code: 'workflow_not_found',
+      entity: 'workflow',
+    });
   });
 
   it('takes input that is nested deeper than structuredClone allows', async () => {

@@ -418,10 +418,13 @@ export class Queue<T = unknown> {
             const result = results[index];
             if (result?.acknowledged || (attempt > 0 && result?.code === 'message_not_found')) return undefined;
             const code = result?.code ?? 'no_result';
+            const missing = code === 'message_not_found';
             return new ApiError(
               `Acknowledging message failed: ${code}`,
-              code === 'message_not_found' ? 404 : 409,
-              code
+              missing ? 404 : 409,
+              code,
+              undefined,
+              missing ? 'message' : undefined
             );
           });
         } catch (error) {
