@@ -10,12 +10,12 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import type { ClientFlagValues } from './client-values';
+import type { ClientValues } from './client-values';
 
 export type { ClientFlagValues } from './client-values';
 
 /** `null` while the values are on their way, and `undefined` without a provider. */
-type Values = ClientFlagValues | null | undefined;
+type Values = ClientValues | null | undefined;
 
 /**
  * The context of this copy of React. An app can load this file twice, as an ES module and as CommonJS, and the
@@ -31,7 +31,7 @@ const flagsContext = ((): Context<Values> => {
   return created;
 })();
 
-const isPromise = (values: FlagsProviderProps['values']): values is PromiseLike<ClientFlagValues> =>
+const isPromise = (values: FlagsProviderProps['values']): values is PromiseLike<ClientValues> =>
   typeof (values as { then?: unknown } | null)?.then === 'function';
 
 /** Props of {@link FlagsProvider}. */
@@ -41,7 +41,7 @@ export interface FlagsProviderProps {
    * pending or after it failed. Another promise replaces the one before at once, and what that one still brings is
    * ignored. Keep the promise between renders, for example with `useMemo`.
    */
-  readonly values: ClientFlagValues | PromiseLike<ClientFlagValues> | null;
+  readonly values: ClientValues | PromiseLike<ClientValues> | null;
   readonly children?: ReactNode;
 }
 
@@ -55,7 +55,7 @@ export interface FlagsProviderProps {
  * return <FlagsProvider values={await forClient()}>{children}</FlagsProvider>;
  */
 export function FlagsProvider({ values, children }: FlagsProviderProps): ReactElement {
-  const [arrived, setArrived] = useState<{ readonly from: unknown; readonly values: ClientFlagValues } | null>(null);
+  const [arrived, setArrived] = useState<{ readonly from: unknown; readonly values: ClientValues } | null>(null);
   useEffect(() => {
     if (!isPromise(values)) return;
     let isCurrent = true;

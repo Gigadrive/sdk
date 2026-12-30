@@ -212,7 +212,7 @@ export function createFlags<Client extends ClientFlagValues>(
   options: FlagsOptions<Client> & { readonly clientFlags: Client }
 ): Flags<Client>;
 export function createFlags(options?: FlagsOptions & { readonly clientFlags?: undefined }): Flags<Record<never, never>>;
-export function createFlags(options: FlagsOptions): Flags;
+export function createFlags(options?: FlagsOptions): Flags;
 export function createFlags(options: FlagsOptions = {}): Flags {
   if ('document' in globalThis && (typeof process === 'undefined' || !process.versions?.node)) {
     throw new ConfigurationError(
