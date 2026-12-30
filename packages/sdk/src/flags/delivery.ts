@@ -169,6 +169,7 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
   if (!result.ok) return null;
   const { snapshot } = result;
   // An environment without a publication has empty rules of revision 1.
+  if (revision === 0 && snapshot.flags.length + snapshot.segments.length > 0) return null;
   if (snapshot.scope !== environmentId || snapshot.epoch !== epoch || snapshot.revision !== Math.max(revision, 1)) {
     return null;
   }

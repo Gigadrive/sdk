@@ -423,7 +423,8 @@ export interface FlagKeyWithSecret extends FlagKey {
  * Changes to flags, rules, schedules and segments name what they are based on,
  * such as `expectedRevision`. If somebody else changed it in the meantime, the
  * call throws an `ApiError` with the status `409` and nothing changes. Changes
- * to keys and to the access of Functions apply at once, and the last one counts.
+ * to keys and to the access of Functions do not check a version. A key can be
+ * replaced only once, and another `rotateKey` fails with the status `409`.
  */
 export class FlagsResource extends BaseResource {
   constructor(

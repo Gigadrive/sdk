@@ -175,6 +175,7 @@ export class FlagSource {
     const timeout = new FlagsError('timeout');
     const tooLate: DeliveryAnswer = { kind: 'failed', error: timeout };
     const confirmedBefore = this.rules?.confirmedAt;
+    const { access } = this;
     let over = false;
     let settle: (answer: DeliveryAnswer) => void = () => undefined;
     const done = new Promise<void>((resolve) => {
@@ -183,7 +184,9 @@ export class FlagSource {
         over = true;
         clearTimeout(timer);
         this.flight = null;
-        this.apply(answer, startedAt);
+        // The access ended during this request. The next one can say whether there is a new one, and may ask at once.
+        if (access.ended && (answer.kind === 'rules' || answer.kind === 'unchanged')) this.retry = null;
+        else this.apply(answer, startedAt);
         controller.abort();
         resolve();
       };
@@ -243,9 +246,7 @@ export class FlagSource {
       case 'rules':
         return this.accept(answer.rules, answer.date, startedAt);
       case 'unchanged':
-        // The access ended during this request. The next one can read the whole rules at once.
-        if (!this.rules) return void (this.retry = null);
-        this.rules.confirmedAt = startedAt;
+        if (this.rules) this.rules.confirmedAt = startedAt;
         this.setTime(answer.date, startedAt);
         return this.succeed(startedAt);
       case 'denied':

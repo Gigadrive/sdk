@@ -1018,6 +1018,7 @@ describe('answers that do not fit', () => {
     ['another digest', changed((body) => ({ ...body, digest: 'f'.repeat(64) }))],
     ['a changed text', changed((body) => ({ ...body, snapshot: body.snapshot.replace('ann', 'bob') }))],
     ['another revision than its text', changed((body) => ({ ...body, revision: 3 }))],
+    ['rules without a publication', changed(() => ({ ...envelope({ revision: 1 }), revision: 0 }))],
     ['another epoch than its text', changed((body) => ({ ...body, epoch: 3 }))],
     ['the text of another environment', changed((body) => ({ ...body, environmentId: 'env-2' }))],
     ['another environment', changed(() => envelope({ revision: 2, environmentId: 'env-2' }))],
@@ -1135,7 +1136,10 @@ describe('answers that do not fit', () => {
     expect(await checkout()).toMatchObject({ value: true, error: null });
   });
 
-  it('lets a late revocation win over a 304 that is on its way, and asks again at once', async () => {
+  it.each([
+    ['a 304', false],
+    ['new rules', true],
+  ])('lets a late revocation win over %s on the way, and asks again at once', async (_name, isNew) => {
     const api = createApi();
     const { checkout } = withKey(api);
     await checkout();
@@ -1148,6 +1152,7 @@ describe('answers that do not fit', () => {
     await pass(10);
     late[0](problem(401, 'revoked_key'));
     await pass(0);
+    if (isNew) api.publish({ revision: 2 });
     late[1](undefined);
     expect(await waiting).toMatchObject({ value: false, error: 'revoked_key' });
     api.onRules = undefined;
