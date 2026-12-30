@@ -23,7 +23,8 @@ interface Rules {
 
 /** The JSON that the API sends for these rules. */
 const envelope = (rules: Rules = {}) => {
-  const { revision = 1, epoch = 1, allow = ['ann'], organizationId = ORGANIZATION, expiresAt = null, grant } = rules;
+  const { revision = 1, epoch = 1, allow = ['ann'], organizationId = ORGANIZATION, grant } = rules;
+  const { expiresAt = START + 90 * 24 * HOUR } = rules;
   const environmentId = rules.environmentId ?? ENVIRONMENT;
   const flag = {
     key: 'new-checkout',
@@ -250,6 +251,13 @@ describe('credentials', () => {
   });
 
   it('forgets the credential that was not used for the longest time', async () => {
+    vi.stubGlobal(
+      'WeakRef',
+      class {
+        /** As if the garbage collector had run. */
+        deref = () => undefined;
+      }
+    );
     const api = createApi();
     await withKey(api, { key: 'gdflag_first' }).checkout();
     for (let index = 0; index < 49; index++) await withKey(api).checkout();
@@ -262,10 +270,23 @@ describe('credentials', () => {
     expect(api.taken()).toEqual(['rules']);
   });
 
+  it('ends the access of a request that holds the rules of a forgotten credential', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    for (let index = 0; index < 60; index++) await withKey(api).checkout();
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: true, freshness: 'live' });
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(15 * SECOND);
+    expect(await checkout()).toMatchObject({ error: 'revoked_key' });
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
   it('refuses options that cannot work', () => {
     expect(() => createFlags({ key: 'a', clientId: 'b', clientSecret: 'c' })).toThrow(/not both/);
     expect(() => createFlags({ timeoutMs: 0 })).toThrow(/timeoutMs/);
     expect(() => createFlags({ timeoutMs: Number.NaN })).toThrow(/timeoutMs/);
+    expect(() => createFlags({ timeoutMs: 5_001 })).toThrow(/up to 5000/);
     expect(() => createFlags({ baseUrl: 'api.gigadrive.network' })).toThrow(/baseUrl/);
   });
 });
@@ -299,15 +320,30 @@ describe('freshness', () => {
     sleep(20 * SECOND);
     expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'live' });
     expect(await checkout()).toMatchObject({ revision: 1 });
-    expect(work).toHaveLength(1);
-    await work[0];
+    // The platform also gets the requests that somebody waits for, because the request can take longer.
+    expect(work).toHaveLength(2);
+    await work[1];
     expect(await checkout()).toMatchObject({ value: false, revision: 2 });
 
     // From 60 seconds on, a decision waits.
     api.publish({ revision: 3 });
     sleep(60 * SECOND);
     expect(await checkout()).toMatchObject({ value: true, revision: 3, freshness: 'live' });
-    expect(work).toHaveLength(1);
+  });
+
+  it('reports a refresh that failed after the response', async () => {
+    const api = createApi();
+    const work: Promise<unknown>[] = [];
+    const { checkout, errors } = withKey(api, { waitUntil: (promise) => void work.push(promise) });
+    await checkout();
+    api.onRules = () => problem(503);
+    sleep(20 * SECOND);
+    expect(await checkout()).toMatchObject({ freshness: 'live', error: null });
+    await work[1];
+    await pass(0);
+    expect(errors).toEqual(['unavailable']);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale', error: 'unavailable' });
+    expect(errors).toEqual(['unavailable']);
   });
 
   it.each(['@next/request-context', '@vercel/request-context'])('finds waitUntil in %s', async (name) => {
@@ -368,8 +404,11 @@ describe('freshness', () => {
     vi.setSystemTime(START - HOUR);
     api.onRules = () => Response.error();
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', freshness: 'none' });
+    // The clock is right again, but nobody knows what happened in between.
+    vi.setSystemTime(START + 2 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
     api.onRules = undefined;
-    sleep(2 * SECOND);
+    sleep(9 * SECOND);
     expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
   });
 });
@@ -388,6 +427,7 @@ describe('when the API cannot be reached', () => {
     ],
     ['there are too many requests', (api) => void (api.onRules = () => problem(429, 'rate_limited')), 'rate_limited'],
     ['a proxy answers 403', (api) => void (api.onRules = () => new Response('<html>', { status: 403 })), 'unavailable'],
+    ['a firewall answers forbidden', (api) => void (api.onRules = () => problem(403, 'forbidden')), 'forbidden'],
     ['a proxy answers 404', (api) => void (api.onRules = () => problem(404)), 'unavailable'],
     ['a proxy answers 401', (api) => void (api.onRules = () => new Response('', { status: 401 })), 'unavailable'],
     ['a code has the wrong status', (api) => void (api.onRules = () => problem(502, 'revoked_key')), 'unavailable'],
@@ -410,12 +450,16 @@ describe('when the API cannot be reached', () => {
     await checkout();
     breakApi(api);
     sleep(30 * SECOND);
-    expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'live', error: code });
+    expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'stale', error: code });
     sleep(24 * HOUR - 31 * SECOND);
     expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'stale', error: code });
     // Failed attempts do not extend them.
     sleep(SECOND);
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', freshness: 'none', error: code });
+    // Neither does a clock that is set back.
+    sleep(-HOUR);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+    sleep(HOUR);
     expect(new Set(errors)).toEqual(new Set([code]));
 
     api.onRules = undefined;
@@ -433,6 +477,59 @@ describe('when the API cannot be reached', () => {
     expect(answer).not.toHaveBeenCalled();
     await pass(1);
     expect(answer).toHaveBeenCalledWith(true);
+    expect(errors).toEqual(['timeout']);
+  });
+
+  it('uses an answer that comes after the caller stopped waiting', async () => {
+    const api = createApi();
+    api.onRules = () => new Promise((resolve) => setTimeout(() => resolve(undefined), 150));
+    // One in a hurry, and one who shares the request.
+    const key = 'gdflag_slow';
+    const [hasty, patient] = [withKey(api, { key, timeoutMs: 100 }), withKey(api, { key })];
+    const answers = Promise.all([hasty.checkout(), patient.checkout()]);
+    await pass(150);
+    expect(await answers).toMatchObject([
+      { value: false, reason: 'unavailable', error: 'timeout' },
+      { value: true, error: null },
+    ]);
+    expect(await hasty.checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+    expect(api.taken()).toEqual(['rules']);
+    expect([hasty.errors, patient.errors]).toEqual([['timeout'], []]);
+  });
+
+  it('does not wait again for a request that takes too long', async () => {
+    const api = createApi();
+    const { checkout, errors } = withKey(api);
+    await checkout();
+    api.onRules = never;
+    sleep(60 * SECOND);
+    const first = checkout();
+    await pass(2_000);
+    expect(await first).toMatchObject({ value: true, freshness: 'stale', error: 'timeout' });
+    api.taken();
+    // No timer moves here, so these cannot wait.
+    expect(await checkout()).toMatchObject({ value: true, error: 'timeout' });
+    await pass(3_000);
+    expect(await checkout()).toMatchObject({ value: true, error: 'timeout' });
+    expect(api.taken()).toEqual([]);
+    expect(errors).toEqual(['timeout']);
+    api.onRules = undefined;
+    await pass(SECOND);
+    expect(await checkout()).toMatchObject({ freshness: 'live', error: null });
+  });
+
+  it('waits before it asks again when the process was too busy to read the answer', async () => {
+    const api = createApi();
+    let answer: (response: Response) => void = () => undefined;
+    api.onRules = () => new Promise<Response>((resolve) => (answer = resolve));
+    const { checkout, errors } = withKey(api);
+    const before = checkout();
+    await pass(10);
+    sleep(5 * SECOND);
+    answer(Response.json(envelope()));
+    expect(await before).toMatchObject({ value: false, error: 'timeout' });
+    expect(await checkout()).toMatchObject({ value: false, error: 'timeout' });
+    expect(api.taken()).toEqual(['rules']);
     expect(errors).toEqual(['timeout']);
   });
 
@@ -454,6 +551,9 @@ describe('when the API cannot be reached', () => {
     expect(signal?.aborted).toBe(false);
     await pass(400);
     expect(answer).toHaveBeenCalledWith(expect.objectContaining({ error: 'timeout' }));
+    await pass(2_999);
+    expect(signal?.aborted).toBe(false);
+    await pass(1);
     expect(signal?.aborted).toBe(true);
   });
 
@@ -548,8 +648,8 @@ describe('when the API cannot be reached', () => {
     answer(Response.json(envelope({ revision: 9 })));
     expect(await before).toMatchObject({ value: false, reason: 'unavailable' });
     await pass(0);
-    expect(await checkout()).toMatchObject({ revision: 5 });
-    expect(errors).toEqual([]);
+    expect(await checkout()).toMatchObject({ revision: 5, error: null });
+    expect(errors).toEqual(['timeout']);
   });
 
   it('lets one caller give up without disturbing the others', async () => {
@@ -645,7 +745,6 @@ describe('when the access ends', () => {
     [401, 'expired_key'],
     [401, 'revoked_key'],
     [403, 'access_not_granted'],
-    [403, 'forbidden'],
     [404, 'environment_not_found'],
   ])('drops the rules after %i %s, also the pinned ones', async (status, code) => {
     const api = createApi();
@@ -685,6 +784,24 @@ describe('when the access ends', () => {
     await pass(HOUR);
     vi.setSystemTime(START + HOUR - 30 * SECOND);
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
+  it('does not ask for each decision when only this clock says that the key ended', async () => {
+    const api = createApi({ expiresAt: START + 30 * SECOND });
+    const { checkout } = withKey(api);
+    await checkout();
+    sleep(40 * SECOND);
+    api.taken();
+    for (let decision = 0; decision < 3; decision++) {
+      expect(await checkout()).toMatchObject({ value: false, error: 'expired_key' });
+    }
+    expect(api.taken()).toEqual(['check']);
+  });
+
+  it('lets a Function read without an end', async () => {
+    const api = createApi({ expiresAt: null });
+    const flags = createFlags({ clientId: 'endless', clientSecret: 's', fetch: api.fetch });
+    expect(await flags.boolean('new-checkout', false, ANN)).toBe(true);
   });
 
   it('follows an earlier end of the same key', async () => {
@@ -730,6 +847,7 @@ describe('answers that do not fit', () => {
     ['another version', changed((body) => ({ ...body, version: 2 }))],
     ['a bad end', changed((body) => ({ ...body, expiresAt: 'soon' }))],
     ['no end', changed(({ expiresAt: _, ...body }) => body)],
+    ['a key without an end', changed((body) => ({ ...body, expiresAt: null }))],
     ['no organization', changed(({ organizationId: _, ...body }) => body)],
     ['half of the text', changed((body) => JSON.stringify(body).slice(0, 200))],
     ['a list', changed(() => [])],
@@ -757,6 +875,19 @@ describe('answers that do not fit', () => {
     api.onRules = undefined;
     sleep(2 * SECOND);
     expect(await checkout()).toMatchObject({ revision: 1, freshness: 'live', error: null });
+  });
+
+  it('never confirms rules with the tag of others', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    const other = tagOf(envelope({ revision: 2 }));
+    api.onRules = () => Response.json(envelope(), { headers: { etag: other } });
+    expect(await checkout()).toMatchObject({ value: true, revision: 1, error: null });
+    api.onRules = undefined;
+    api.publish({ revision: 2, allow: [] });
+    sleep(15 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, revision: 2 });
+    expect(api.taken()).toEqual(['rules', 'rules']);
   });
 
   it.each<[string, Rules]>([
@@ -808,7 +939,7 @@ describe('answers that do not fit', () => {
     await pass(2_000);
     expect(await slow).toMatchObject({ value: true, error: 'timeout' });
     api.onRules = () => problem(401, 'revoked_key');
-    sleep(2 * SECOND);
+    sleep(4 * SECOND);
     expect(await checkout()).toMatchObject({ value: false, error: 'revoked_key' });
     late();
     await pass(0);

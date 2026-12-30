@@ -10,7 +10,6 @@ const DENIALS = {
   expired_key: 401,
   revoked_key: 401,
   access_not_granted: 403,
-  forbidden: 403,
   environment_not_found: 404,
 } as const;
 
@@ -37,6 +36,8 @@ export type FlagsErrorCode =
   | 'outdated_response'
   /** The API no longer has the version of the rules that this SDK reads. */
   | 'unsupported_version'
+  /** The credential is of a kind that never reads flags. */
+  | 'forbidden'
   | Denial
   | Renewal;
 
@@ -115,6 +116,8 @@ const refusal = (code: unknown, status: number, retryAfter: number | undefined):
   if (has(DENIALS, code) && DENIALS[code] === status) return { kind: 'denied', error: new FlagsError(code, status) };
   if (has(RENEWALS, code) && RENEWALS[code] === status) return { kind: 'renew', error: new FlagsError(code, status) };
   if (code === 'unsupported_version' && status === 400) return failed(code, status, retryAfter);
+  // Never ends an access: the API says it only to credentials that never had one, and a firewall can say it too.
+  if (code === 'forbidden' && status === 403) return failed(code, status, retryAfter);
   return failed(status === 429 ? 'rate_limited' : 'unavailable', status, retryAfter);
 };
 
@@ -165,7 +168,8 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
     digest,
     expiresAt: expiresAt === null ? null : Number(expiresAt),
     snapshot,
-    etag,
+    // The tag of other rules would confirm the wrong ones later. Without a tag, the next request reads them anew.
+    etag: etag?.startsWith(`"${digest}.`) ? etag : null,
   };
 };
 

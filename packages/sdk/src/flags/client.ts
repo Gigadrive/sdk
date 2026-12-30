@@ -8,11 +8,18 @@ import {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
-import { flagSource, STALE_MS, usableNow, type FlagCredential, type FlagReading, type WaitUntil } from './source';
+import {
+  flagSource,
+  REQUEST_MS,
+  STALE_MS,
+  usableNow,
+  type FlagCredential,
+  type FlagReading,
+  type WaitUntil,
+} from './source';
 
 const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
-const MAX_TIMEOUT_MS = 30_000;
 
 /** Options of {@link createFlags}. A Gigadrive Function needs none of them. */
 export interface FlagsOptions {
@@ -31,7 +38,10 @@ export interface FlagsOptions {
   readonly baseUrl?: string;
   /** Another `fetch`. Create the function once: the rules are shared by everybody who passes the same one. */
   readonly fetch?: typeof globalThis.fetch;
-  /** The longest time that a decision waits for the API, in milliseconds. 2000 by default. */
+  /**
+   * The longest time that a decision waits for the API, in milliseconds. 2000 by default, and at most 5000. An answer
+   * that comes later still counts for the next decision.
+   */
   readonly timeoutMs?: number;
   /**
    * Continues work after the response was sent, for example `after` of Next.js. It lets a decision use rules that
@@ -53,7 +63,8 @@ export interface FlagCallOptions {
 
 /**
  * How well the rules of a decision are known: `live` when the API confirmed them within the last minute, `stale`
- * when they are older, and `none` when there were no rules and the value is the fallback.
+ * when they are older or the latest attempt to confirm them failed, and `none` when there were no rules and the
+ * value is the fallback.
  */
 export type FlagFreshness = 'live' | 'stale' | 'none';
 
@@ -127,8 +138,8 @@ const checkOptions = (options: FlagsOptions): void => {
   if (options.key && (options.clientId || options.clientSecret)) {
     throw new ConfigurationError('Pass either `key` or `clientId` and `clientSecret` to `createFlags`, not both.');
   }
-  if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= MAX_TIMEOUT_MS)) {
-    throw new ConfigurationError(`\`timeoutMs\` has to be a number above 0 and up to ${MAX_TIMEOUT_MS}.`);
+  if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= REQUEST_MS)) {
+    throw new ConfigurationError(`\`timeoutMs\` has to be a number above 0 and up to ${REQUEST_MS}.`);
   }
   if (baseUrl !== undefined && !/^https?:\/\/[^/]/.test(baseUrl)) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
@@ -210,9 +221,17 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   const read = async ({ signal }: FlagCallOptions = {}): Promise<FlagReading> => {
     const credential = findCredential(options);
     const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
-    const reading = credential
-      ? await flagSource(baseUrl.replace(/\/+$/, ''), credential, options.fetch).read({ timeoutMs, signal, background })
-      : { rules: null, error: missing };
+    if (!credential) {
+      report(missing);
+      return { rules: null, error: missing };
+    }
+    const source = flagSource(baseUrl.replace(/\/+$/, ''), credential, options.fetch);
+    const reading = await source.read({
+      timeoutMs,
+      signal,
+      // Nobody waits for this one, so its result is reported when it is there.
+      background: (work) => background(work.then(() => report(source.error))),
+    });
     report(reading.error);
     return reading;
   };
@@ -246,7 +265,7 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
       return {
         ...decision,
         revision: rules.revision,
-        freshness: usable.age < STALE_MS ? 'live' : 'stale',
+        freshness: usable.age < STALE_MS && error === null ? 'live' : 'stale',
         error: error?.code ?? null,
       };
     };

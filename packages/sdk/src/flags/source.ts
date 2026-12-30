@@ -7,6 +7,11 @@ const FRESH_MS = 15_000;
 export const STALE_MS = 60_000;
 /** Rules that nobody could confirm for this long are not used any more. */
 const USABLE_MS = 24 * 60 * 60 * 1000;
+/**
+ * A request is given up after this time. It is longer than most callers wait, because they share the request: one
+ * who is in a hurry must not end it for the others.
+ */
+export const REQUEST_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
 /** Above any correction that a running clock gets. */
@@ -37,6 +42,8 @@ const elapsedSince = (start: Moment): number | null => {
 interface Access {
   ended: boolean;
   expiresAt: number | null;
+  /** Keeps the source in memory for as long as somebody holds its rules. See {@link flagSource}. */
+  readonly source: FlagSource;
 }
 
 /** Rules in use. A request that pinned them keeps the object. */
@@ -44,12 +51,15 @@ export interface HeldRules extends DeliveredRules {
   readonly access: Access;
   /** Start of the last request that confirmed them. */
   confirmedAt: Moment;
+  /** The highest age seen since then. Rules that were too old stay so when the clock is set back. */
+  age: number;
 }
 
 /** How old rules are and what time it is, or `null` when they must not be used. */
 export const usableNow = (rules: HeldRules): { readonly age: number; readonly now: number } | null => {
-  const age = elapsedSince(rules.confirmedAt);
-  if (rules.access.ended || age === null || age >= USABLE_MS) return null;
+  const age = Math.max(rules.age, elapsedSince(rules.confirmedAt) ?? Infinity);
+  rules.age = age;
+  if (rules.access.ended || age >= USABLE_MS) return null;
   // Counted from the confirmation, so setting the clock back does not extend anything.
   const now = rules.confirmedAt.wall + age;
   return rules.access.expiresAt !== null && now >= rules.access.expiresAt ? null : { age, now };
@@ -62,6 +72,7 @@ export interface FlagReading {
 }
 
 export interface ReadOptions {
+  /** The longest time to wait. The request goes on for the others, and for the next decision. */
   readonly timeoutMs: number;
   readonly signal?: AbortSignal;
   /** Returns `false` when the platform does not take work. */
@@ -70,14 +81,15 @@ export interface ReadOptions {
 
 interface Flight {
   readonly startedAt: Moment;
-  readonly timeoutMs: number;
   readonly done: Promise<void>;
-  /** Ends it without a result. Whatever still arrives is ignored. */
-  readonly abandon: () => void;
+  /** Ends it as a failure. Whatever still arrives is ignored. */
+  readonly giveUp: () => void;
+  /** What everybody gets who stopped waiting for it. One object, so that it is reported once. */
+  readonly timeout: FlagsError;
 }
 
 /** Waits for a promise that never rejects, but no longer than the caller wants to. */
-const waitFor = (work: Promise<void>, { timeoutMs, signal }: ReadOptions): Promise<void> =>
+const waitFor = (work: Promise<void>, timeoutMs: number, signal?: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
     const stop = () => {
       clearTimeout(timer);
@@ -94,10 +106,10 @@ export class FlagSource {
   private rules: HeldRules | null = null;
   /** The newest rules ever received. They stay when the access ends, so that older ones are never accepted. */
   private newest: DeliveredRules | null = null;
-  private access: Access = { ended: false, expiresAt: null };
+  private access: Access = { ended: false, expiresAt: null, source: this };
   private token: TokenResult | null = null;
   private flight: Flight | null = null;
-  private error: FlagsError | null = null;
+  private failure: FlagsError | null = null;
   private failures = 0;
   private retry: { readonly from: Moment; readonly delayMs: number } | null = null;
   private readonly tokens: OAuth2ClientCredentialProvider | null;
@@ -118,6 +130,11 @@ export class FlagSource {
           );
   }
 
+  /** What went wrong in the last request, or `null` when nothing did. */
+  get error(): FlagsError | null {
+    return this.failure;
+  }
+
   /** The current rules. It asks the API when they are due, and never rejects. */
   async read(options: ReadOptions): Promise<FlagReading> {
     const usable = this.rules && usableNow(this.rules);
@@ -128,25 +145,29 @@ export class FlagSource {
     let flight = this.running();
     if (flight === null) {
       if (!this.isDue()) return this.reading();
-      flight = this.start(options.timeoutMs);
-      if (!recent || !options.background(flight.done)) await waitFor(flight.done, options);
-    } else if (!recent) {
-      await waitFor(flight.done, options);
+      flight = this.start();
+      if (options.background(flight.done) && recent) return this.reading();
+    } else if (recent) {
+      return this.reading();
     }
-    return this.reading();
+    // Counted from the start of the request, so an API that hangs does not hold up one decision after the other.
+    const left = options.timeoutMs - (elapsedSince(flight.startedAt) ?? 0);
+    if (left > 0) await waitFor(flight.done, left, options.signal);
+    const late = this.flight === flight && !options.signal?.aborted;
+    return this.reading(late ? flight.timeout : this.failure);
   }
 
-  private reading(): FlagReading {
-    return { rules: this.rules && usableNow(this.rules) ? this.rules : null, error: this.error };
+  private reading(error = this.failure): FlagReading {
+    return { rules: this.rules && usableNow(this.rules) ? this.rules : null, error };
   }
 
-  /** The request that is under way. One from before the process was paused is given up. */
+  /** The request that is under way. One that took too long is given up, for example because the process was paused. */
   private running(): Flight | null {
     const { flight } = this;
     if (flight === null) return null;
     const elapsed = elapsedSince(flight.startedAt);
-    if (elapsed !== null && elapsed <= flight.timeoutMs) return flight;
-    flight.abandon();
+    if (elapsed !== null && elapsed < REQUEST_MS) return flight;
+    flight.giveUp();
     return null;
   }
 
@@ -156,10 +177,12 @@ export class FlagSource {
     return elapsed === null || elapsed >= this.retry.delayMs;
   }
 
-  private start(timeoutMs: number): Flight {
+  private start(): Flight {
     const startedAt = moment();
     const controller = new AbortController();
-    let settle: (answer: DeliveryAnswer | null) => void = () => undefined;
+    const timeout = new FlagsError('timeout');
+    const tooLate: DeliveryAnswer = { kind: 'failed', error: timeout };
+    let settle: (answer: DeliveryAnswer) => void = () => undefined;
     const done = new Promise<void>((resolve) => {
       let over = false;
       settle = (answer) => {
@@ -167,20 +190,21 @@ export class FlagSource {
         over = true;
         clearTimeout(timer);
         this.flight = null;
-        if (answer) this.apply(answer, startedAt);
+        this.apply(answer, startedAt);
         controller.abort();
         resolve();
       };
-      const timer = setTimeout(() => settle({ kind: 'failed', error: new FlagsError('timeout') }), timeoutMs);
+      const timer = setTimeout(() => settle(tooLate), REQUEST_MS);
     });
-    const flight: Flight = { startedAt, timeoutMs, done, abandon: () => settle(null) };
+    const flight: Flight = { startedAt, done, timeout, giveUp: () => settle(tooLate) };
     this.flight = flight;
     void this.request(controller.signal)
       .catch((): DeliveryAnswer => ({ kind: 'failed', error: new FlagsError('network_error') }))
       .then((answer) => {
-        // The timer stands still with the process, so an answer can be hours old without being late for it.
+        // The timer stands still with the process, so an answer can be hours old without being late for it. The end
+        // of the access counts in any case.
         const elapsed = elapsedSince(startedAt);
-        settle(elapsed !== null && elapsed <= timeoutMs ? answer : null);
+        settle(answer.kind === 'denied' || (elapsed !== null && elapsed < REQUEST_MS) ? answer : tooLate);
       });
     return flight;
   }
@@ -217,30 +241,34 @@ export class FlagSource {
       case 'rules':
         return this.accept(answer.rules, startedAt);
       case 'unchanged':
-        if (this.rules) this.rules.confirmedAt = startedAt;
-        return this.succeed();
+        if (this.rules) Object.assign(this.rules, { confirmedAt: startedAt, age: 0 });
+        return this.succeed(startedAt);
       case 'denied':
         this.end();
-        return this.fail(answer.error);
+        return this.fail(answer.error, startedAt);
       case 'renew':
         // The API refused a new token too. That can be a fault on its side, so the rules stay until they expire.
         this.token = null;
-        return this.fail(answer.error);
+        return this.fail(answer.error, startedAt);
       case 'failed':
         if (answer.error.status === 401) this.token = null;
         // An answer about other rules must not come again.
         if (answer.error.status === 304 && this.rules) this.rules = { ...this.rules, etag: null };
-        return this.fail(answer.error, answer.retryAfterSeconds);
+        return this.fail(answer.error, startedAt, answer.retryAfterSeconds);
     }
   }
 
   private accept(rules: DeliveredRules, startedAt: Moment): void {
     const { newest } = this;
-    if (newest && newest.environmentId !== rules.environmentId) return this.fail(new FlagsError('invalid_response'));
+    // Every flag key ends some day. An answer without the day would keep the rules beyond it.
+    const endless = 'key' in this.credential && rules.expiresAt === null;
+    if (endless || (newest && newest.environmentId !== rules.environmentId)) {
+      return this.fail(new FlagsError('invalid_response'), startedAt);
+    }
     if (newest && newest.organizationId === rules.organizationId) {
       const newer = rules.epoch - newest.epoch || rules.revision - newest.revision;
       if (newer < 0 || (newer === 0 && rules.digest !== newest.digest)) {
-        return this.fail(new FlagsError('outdated_response'));
+        return this.fail(new FlagsError('outdated_response'), startedAt);
       }
     } else if (newest) {
       // The application moved. The numbers start anew, and nobody keeps the rules of the former organization.
@@ -248,43 +276,59 @@ export class FlagSource {
     }
     this.newest = rules;
     this.access.expiresAt = rules.expiresAt;
-    this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
-    this.succeed();
+    this.rules = { ...rules, access: this.access, confirmedAt: startedAt, age: 0 };
+    this.succeed(startedAt);
   }
 
   /** Takes the rules away, also from requests that pinned them. */
   private end(): void {
     this.access.ended = true;
-    this.access = { ended: false, expiresAt: null };
+    this.access = { ended: false, expiresAt: null, source: this };
     this.rules = null;
     this.token = null;
   }
 
-  private succeed(): void {
-    this.error = null;
+  private succeed(startedAt: Moment): void {
+    // The clock of this process can be ahead of the API near the end of a key. Without a pause, every decision
+    // would ask again.
+    if (this.rules && !usableNow(this.rules)) return this.fail(new FlagsError('expired_key'), startedAt);
+    this.failure = null;
     this.failures = 0;
     this.retry = null;
   }
 
-  private fail(error: FlagsError, retryAfter = 0): void {
-    this.error = error;
+  private fail(error: FlagsError, startedAt: Moment, retryAfter = 0): void {
+    this.failure = error;
     const backoff = Math.min(1_000 * 2 ** this.failures, MAX_RETRY_MS);
     this.failures = Math.min(this.failures + 1, 10);
     // Random, so that processes that failed together do not come back together.
     const jitter = backoff / 2 + (Math.random() * backoff) / 2;
+    // After a request that took too long, the wait began when it should have been over. A process that was paused
+    // in between has waited already.
+    const deadline = { wall: startedAt.wall + REQUEST_MS, steady: startedAt.steady + REQUEST_MS };
     this.retry = {
-      from: moment(),
+      from: (elapsedSince(deadline) ?? 0) >= 0 ? deadline : moment(),
       delayMs: retryAfter > 0 ? Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) * 1_000 + jitter : jitter,
     };
   }
 }
 
-/** Sources per `fetch`. A process rarely has more than one credential. */
+/** Sources that are kept per `fetch`. A process rarely has more than one credential. */
 const MAX_SOURCES = 50;
+
+interface Sources {
+  /** In the order of their last use. */
+  readonly kept: Map<string, FlagSource>;
+  /**
+   * The ones that made room for others. A request can still hold their rules, and has to learn about the end of the
+   * access when somebody else uses the credential again.
+   */
+  readonly released: Map<string, WeakRef<FlagSource>>;
+}
 
 /** Asks through the current global `fetch`, because frameworks replace it. */
 const globalFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
-const sources = new WeakMap<typeof globalThis.fetch, Map<string, FlagSource>>();
+const sources = new WeakMap<typeof globalThis.fetch, Sources>();
 
 /** Next.js can cache what `fetch` returns. Some edge runtimes do not know the option and refuse it. */
 const uncached =
@@ -302,14 +346,20 @@ export const flagSource = (
   fetch: typeof globalThis.fetch = globalFetch
 ): FlagSource => {
   let known = sources.get(fetch);
-  if (!known) sources.set(fetch, (known = new Map<string, FlagSource>()));
+  if (!known) sources.set(fetch, (known = { kept: new Map(), released: new Map() }));
+  const { kept, released } = known;
   const id = JSON.stringify(
     'key' in credential ? [baseUrl, credential.key] : [baseUrl, credential.clientId, credential.clientSecret]
   );
-  const source = known.get(id) ?? new FlagSource(baseUrl, credential, uncached(fetch));
-  // The first entry is the one that was not used for the longest time.
-  known.delete(id);
-  known.set(id, source);
-  if (known.size > MAX_SOURCES) known.delete([...known.keys()][0]);
+  const source = kept.get(id) ?? released.get(id)?.deref() ?? new FlagSource(baseUrl, credential, uncached(fetch));
+  released.delete(id);
+  kept.delete(id);
+  kept.set(id, source);
+  if (kept.size > MAX_SOURCES) {
+    for (const [unused, reference] of released) if (!reference.deref()) released.delete(unused);
+    const [oldest, least] = [...kept][0];
+    kept.delete(oldest);
+    released.set(oldest, new WeakRef(least));
+  }
   return source;
 };

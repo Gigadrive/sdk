@@ -35,7 +35,7 @@ const startApi = async () => {
     const snapshot = JSON.stringify({ version: 1, scope: 'env-1', epoch: 1, revision, segments: [], flags: [flag] });
     const digest = createHash('sha256').update(snapshot).digest('hex');
     const scope = { organizationId: 'org-1', applicationId: 'app-1', environmentId: 'env-1' };
-    const body = { version: 1, ...scope, epoch: 1, revision, digest, expiresAt: null, snapshot };
+    const body = { version: 1, ...scope, epoch: 1, revision, digest, expiresAt: '2099-01-01T00:00:00.000Z', snapshot };
     return { etag: `"${digest}.${'0'.repeat(32)}"`, body };
   };
   const { etag, body } = serve(3);
