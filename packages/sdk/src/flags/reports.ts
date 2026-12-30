@@ -18,12 +18,12 @@ const GIVE_UP_MS = 10 * 60_000;
 /** The API counts no request that is older. */
 const GIVE_UP_REQUEST_MS = 3 * 60_000;
 /**
- * Requests that a process reports for each flag in this time. The health checks compare shares, so a busy process does
+ * Requests that a process chooses for each flag in this time. The health checks compare shares, so a busy process does
  * not have to send all of its requests a second time.
  */
 const REQUESTS_AT_ONCE = 100;
 const REQUESTS_MS = 10_000;
-/** While so many events wait, no request is reported. Those that wait also make room when an experiment needs it. */
+/** While so many events wait, no request is reported. Those that wait are given up when an experiment needs the room. */
 const MAX_QUEUED_REQUESTS = 500;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
@@ -143,7 +143,7 @@ interface RequestDecisions {
    * empty when none is.
    */
   readonly reports: (RequestReport | null | undefined)[];
-  /** Once one is reported, or there was no place in the queue for it. */
+  /** Once one is reported, or there was no place in the queue for one. */
   isDone: boolean;
 }
 
@@ -320,12 +320,12 @@ export class FlagReports {
     const key = knownKey(report);
     if (key !== null && this.isKnown(key, report.at)) return;
     if (this.queue.length >= MAX_QUEUED) {
-      const oldest = report.kind === 'request' ? undefined : this.queue.find((queued) => isRequest(queued));
-      if (!oldest) {
-        if (report.kind !== 'request') this.lost++;
+      if (report.kind === 'request') return;
+      if (!this.queue.some(isRequest)) {
+        this.lost++;
         return;
       }
-      this.drop((queued) => queued === oldest);
+      this.dropRequests();
     }
     const queued = { report, since: moment(), key, knownMs: KNOWN_MS };
     if (key !== null) {
@@ -367,7 +367,8 @@ export class FlagReports {
    * Hears that a percentage is about to decide for a request, and takes the request into the sample while it is one of
    * the first ones. That happens before the decision and whatever comes of it, because otherwise requests with one
    * variation would be in the sample more often. Returns what takes the report, or null for a decision that turned out
-   * to have none. Returns null when the request is reported already, or is not in the sample, which is no loss.
+   * to have none. Returns null when the request is reported already, is not in the sample, or found no place in the queue.
+   * That is no loss.
    */
   decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
     // Several readers can be about the same request, for example of a layout and a page.
@@ -394,6 +395,19 @@ export class FlagReports {
       decisions.isDone = true;
       this.add(first, handlers);
     };
+  }
+
+  /**
+   * Makes room for experiments. All requests go, also those that are being decided: one with the default is decided
+   * faster than the others, so the first ones of the queue would mostly be of one variation.
+   */
+  private dropRequests(): void {
+    this.drop(isRequest);
+    for (const decisions of this.sampled.values()) {
+      if (decisions.reports.length > 0) this.reserved--;
+      decisions.reports.length = 0;
+      decisions.isDone = true;
+    }
   }
 
   /** Whether the queue has no place for another request. */
