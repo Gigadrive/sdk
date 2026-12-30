@@ -38,7 +38,8 @@ interface RawTokenResponse {
  * malformed payloads that would otherwise yield `Authorization: Bearer undefined`.
  */
 const parseTokenResponse = (payload: unknown): RawTokenResponse => {
-  const data = payload as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
+  // Valid JSON can also be null.
+  const data = (payload ?? {}) as { access_token?: unknown; refresh_token?: unknown; expires_in?: unknown };
   if (typeof data.access_token !== 'string' || data.access_token.length === 0) {
     throw new AuthenticationError('Token endpoint returned no access_token');
   }

@@ -152,6 +152,8 @@ const knownKey = (report: FlagReport): string | null =>
         report.flag,
         report.epoch,
         report.allocation,
+        // The API does not count one that nobody drew.
+        report.variation,
         report.unit.kind,
         report.unit.id,
         report.source,
