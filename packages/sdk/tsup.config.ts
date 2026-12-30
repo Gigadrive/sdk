@@ -47,4 +47,11 @@ export default [
     entry: { 'flags/index': 'src/flags/index.ts', 'flags/browser': 'src/flags/browser.ts' },
     removeNodeProtocol: false,
   },
+  // Client components, which need the optional `react` peer.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { 'flags/react': 'src/flags/react.ts' },
+  },
 ];

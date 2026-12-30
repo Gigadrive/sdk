@@ -426,7 +426,52 @@ In Next.js, call `await connection()` before you decide a flag on a page that re
 
 The entry point runs in Node.js and in the edge runtime of Next.js. Cloudflare Workers are not supported.
 
-A bundle for the browser contains only an error message, because the rules can name your users. Decide on the server and pass the values on. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+A bundle for the browser contains only an error message, because the rules can name your users. [Pass the values on](#flags-in-the-browser) instead. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+
+### Flags in the browser
+
+A browser gets the values that your server decided, and nothing else. List the flags that it may know in `clientFlags`, with their fallbacks. `forClient()` decides these for one request, and nothing about any other flag leaves the server:
+
+```ts
+// lib/flags.ts
+import { createFlags } from '@gigadrive/sdk/flags';
+
+export const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
+```
+
+`FlagsProvider` and `useFlag` from `@gigadrive/sdk/flags/react` hand the values to your components. They need React 18 or 19, which nothing else in this package does. The first render in the browser shows the same as the server did. In Next.js:
+
+```tsx
+// app/checkout/page.tsx
+import { FlagsProvider } from '@gigadrive/sdk/flags/react';
+
+export default async function Page() {
+  const session = await getSession(); // reads a cookie, so the page is rendered for each request
+  const request = await flags.forRequest({ units: { user: session.userId, organization: session.organizationId } });
+  return (
+    <FlagsProvider values={await request.forClient()}>
+      <Checkout />
+    </FlagsProvider>
+  );
+}
+```
+
+```tsx
+// app/checkout/checkout.tsx
+'use client';
+
+import { useFlag } from '@gigadrive/sdk/flags/react';
+
+export const Checkout = () => (useFlag('new-checkout', false) ? <NewCheckout /> : <OldCheckout />);
+```
+
+- **Check again on the server.** Everybody can change values in their own browser. A Server Action or route that a flag protects has to decide it itself, from the session.
+- **Different lists.** For a part of your app that may know other flags, call `createFlags` again with its own list. Both share the rules. A provider inside another one replaces its values, so list every flag that the components below it use.
+- **Never share the page.** It belongs to one user, so keep it out of a CDN, `use cache` and static rendering.
+- **When somebody signs in, signs out or switches the organization,** render the provider anew. A provider in a layout of Next.js keeps its values during navigation, so call `revalidatePath('/', 'layout')` in the Server Action that changes the session.
+- **An app without a server render** can load the values from a route of yours that returns `forClient()`, with `Cache-Control: private, no-store`. Pass the promise as `values`, and a new one for each user. Components have their fallbacks until it arrives, and never the values of the user before.
+
+Without React, put the object into your page the way your framework passes data. If you write it into a `<script>` yourself, escape it: `JSON.stringify(values).replaceAll('<', '\\u003c')`.
 
 ### Manage flags
 

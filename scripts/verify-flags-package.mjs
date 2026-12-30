@@ -1,7 +1,8 @@
 /**
  * Checks `@gigadrive/sdk/flags` as customers get it: packs the built SDK, unpacks it without its dependencies and
  * reads flags from a local stand-in for the API, in a cold Node.js process (`import` and `require`), in an edge
- * runtime and in a Next.js server. Also checks that a browser gets no part of it.
+ * runtime and in a Next.js server. Also checks that a browser gets no part of it, and only the values that
+ * `@gigadrive/sdk/flags/react` is given.
  * Run `pnpm build` first.
  */
 import { EdgeVM } from '@edge-runtime/vm';
@@ -19,7 +20,10 @@ import { all, checkTypes, installPackedSdk, root, run } from './packed-sdk.mjs';
 const CLIENT = { id: 'function-1', secret: 'function-secret' };
 const KEY = 'gdnet_flags_example';
 
-/** Answers like the API of Gigadrive Network, for one environment with one flag that `ann` gets. */
+/** Two users of one organization. The IDs are easy to find in whatever a browser gets. */
+const [ANN, BEN, TEAM] = ['user-ann-4711', 'user-ben-4712', 'team-acme-4713'];
+
+/** Answers like the API of Gigadrive Network, for one environment with three flags. */
 const startApi = async () => {
   const calls = [];
   const variations = [
@@ -29,10 +33,22 @@ const startApi = async () => {
   const flag = {
     ...{ key: 'new-checkout', id: 'flag-1', state: 'on', type: 'boolean', unit: 'user', variations },
     ...{ offVariation: 'off', defaultVariation: 'off', deny: [], testGrants: [], rules: [], rollout: null },
-    allow: [{ id: 'team', units: ['ann'], variation: 'on' }],
+    allow: [{ id: 'team', units: ['ann', ANN], variation: 'on' }],
   };
+  const themes = [
+    { id: 'on', value: 'dark' },
+    { id: 'off', value: 'light' },
+  ];
+  const flags = [
+    flag,
+    {
+      ...{ ...flag, key: 'team-theme', id: 'flag-2', type: 'string', unit: 'organization', variations: themes },
+      allow: [{ id: 'pilot', units: [TEAM], variation: 'on' }],
+    },
+    { ...flag, key: 'internal-pricing', id: 'flag-3' },
+  ];
   const serve = (revision) => {
-    const snapshot = JSON.stringify({ version: 1, scope: 'env-1', epoch: 1, revision, segments: [], flags: [flag] });
+    const snapshot = JSON.stringify({ version: 1, scope: 'env-1', epoch: 1, revision, segments: [], flags });
     const digest = createHash('sha256').update(snapshot).digest('hex');
     const scope = { organizationId: 'org-1', applicationId: 'app-1', environmentId: 'env-1' };
     const body = { version: 1, ...scope, epoch: 1, revision, digest, expiresAt: '2099-01-01T00:00:00.000Z', snapshot };
@@ -78,7 +94,69 @@ const check = async (createFlags, options) => {
 };`;
 const EXPECTED = '[true,"allowed",3,"live",false,"plain",[]]';
 
+/** What a server and a browser do with `@gigadrive/sdk/flags/react`. */
+const reactSuite = `
+const page = (values) => React.createElement(FlagsProvider, { values }, React.createElement(Page));
+function Page() {
+  return React.createElement('p', null, \`\${useFlag('new-checkout', false)} \${useFlag('theme', 'light')}\`);
+}
+console.log(renderToString(page({ 'new-checkout': true, theme: 'dark' })) + renderToString(page(null)));`;
+const REACT_EXPECTED = '<p>true dark</p><p>false light</p>';
+
 const files = {
+  'without-react.cjs': `require('@gigadrive/sdk/flags/react');`,
+  'react.cjs': `const React = require('react');
+const { renderToString } = require('react-dom/server');
+const { FlagsProvider } = require('@gigadrive/sdk/flags/react');
+const { useFlag } = require('@gigadrive/sdk/flags/react');
+${reactSuite}`,
+  // The hook comes from the CommonJS file, and the provider from the ES module.
+  'react.mjs': `import React from 'react';
+import { createRequire } from 'node:module';
+import { renderToString } from 'react-dom/server';
+import { FlagsProvider } from '@gigadrive/sdk/flags/react';
+const { useFlag } = createRequire(import.meta.url)('@gigadrive/sdk/flags/react');
+${reactSuite}`,
+  'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
+globalThis.useFlag = useFlag;`,
+  'react-types.ts': `import { createFlags, type Flags, type FlagsOptions, type RequestFlags } from '@gigadrive/sdk/flags';
+import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
+import { createElement, type ReactElement } from 'react';
+const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
+export const render = async () => {
+  const request = await flags.forRequest({ units: { user: 'u' } });
+  const values: { readonly 'new-checkout': boolean; readonly theme: string } = await request.forClient();
+  // @ts-expect-error This flag stays on the server.
+  void values['internal-pricing'];
+  const { theme } = values;
+  const either: { theme: boolean | string } = { theme: 'light' };
+  // @ts-expect-error It can also be a boolean.
+  void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();
+  const anyFlags: Flags = flags;
+  const anyRequest: RequestFlags = await anyFlags.forRequest();
+  const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;
+  // @ts-expect-error Without the list, a value can also be a boolean.
+  void (await anyRequest.forClient())['new-checkout'].trim();
+  const configured = (options?: FlagsOptions) => createFlags(options);
+  // @ts-expect-error Nobody knows whether these options list the flag.
+  void (await (await configured().forRequest()).forClient())['new-checkout'].toString();
+  // @ts-expect-error Naming the flags does not list them.
+  createFlags<{ theme: string }>({});
+  // @ts-expect-error Without a list, there are no values.
+  void (await (await createFlags().forRequest()).forClient()).theme;
+  // Older types of React 18 only take a component that returns an element.
+  const element: ReactElement = FlagsProvider({ values: null, children: String(isOn) });
+  void element;
+  // @ts-expect-error A decision has more than its value.
+  createElement(FlagsProvider, { values: { theme: await request.decide('theme', theme) } });
+  return createElement(FlagsProvider, { values });
+};
+export function Page(): string {
+  const isNew: boolean = useFlag('new-checkout', false);
+  // @ts-expect-error A string flag needs a string as its fallback.
+  const theme: string = useFlag('theme', isNew);
+  return theme;
+}`,
   'consumer.cjs': `${suite}
 check(require('@gigadrive/sdk/flags').createFlags).then(console.log);`,
   'consumer.mjs': `import { createFlags } from '@gigadrive/sdk/flags';
@@ -107,7 +185,42 @@ const nextApp = {
   'package.json': JSON.stringify({ name: 'flags-next-example', private: true }),
   'lib/flags.js': `import { createFlags } from '@gigadrive/sdk/flags';
 import { after } from 'next/server';
-export const flags = createFlags({ waitUntil: after });`,
+export const flags = createFlags({
+  waitUntil: after,
+  clientFlags: { 'new-checkout': false, 'team-theme': 'light' },
+});`,
+  // Two users of one organization, and somebody who is not signed in.
+  'lib/session.js': `import { cookies } from 'next/headers';
+import { flags } from './flags';
+const teams = { '${ANN}': '${TEAM}', '${BEN}': '${TEAM}' };
+export const requestFlags = async () => {
+  const user = (await cookies()).get('user')?.value;
+  return flags.forRequest({ units: user ? { user, organization: teams[user] } : {} });
+};`,
+  'app/shop/page.js': `import { FlagsProvider } from '@gigadrive/sdk/flags/react';
+import { requestFlags } from '../../lib/session';
+import { buy } from './actions';
+import { Checkout } from './checkout';
+export default async function Shop() {
+  const request = await requestFlags();
+  const price = (await request.boolean('internal-pricing', false)) ? 9 : 10;
+  return <FlagsProvider values={await request.forClient()}><Checkout price={price} buy={buy} /></FlagsProvider>;
+}`,
+  'app/shop/checkout.js': `'use client';
+import { useFlag } from '@gigadrive/sdk/flags/react';
+export function Checkout({ price, buy }) {
+  const isNew = useFlag('new-checkout', false);
+  const theme = useFlag('team-theme', 'light');
+  return <form action={buy}><button>{\`\${isNew ? 'new' : 'old'} \${theme} \${price}\`}</button></form>;
+}`,
+  // The browser says nothing about the flag here. Whoever sends the form is decided again.
+  'app/shop/actions.js': `'use server';
+import { redirect } from 'next/navigation';
+import { requestFlags } from '../../lib/session';
+export async function buy() {
+  const isNew = await (await requestFlags()).boolean('new-checkout', false);
+  redirect(isNew ? '/shop?paid=new' : '/shop?paid=old');
+}`,
   'app/layout.js': `export default function Layout({ children }) {
   return <html lang="en"><body>{children}</body></html>;
 }`,
@@ -153,6 +266,10 @@ try {
     const code = await readFile(path.join(installed, 'dist', file), 'utf8');
     assert.doesNotMatch(code, /GIGADRIVE_FLAG_KEY|flags\/snapshot/, `${file} contains the flags client`);
   }
+
+  // The rest of the SDK needs no React, and says so when somebody uses this part without it.
+  const withoutReact = run(process.execPath, ['without-react.cjs'], { cwd: work, env: system });
+  await assert.rejects(withoutReact, /Cannot find module 'react'[^]*sdk\/dist\/flags\/react\.js/);
 
   /** A cold start. The process also has to end by itself, which a timer in the background would prevent. */
   const node = async (file, credential) => {
@@ -202,6 +319,70 @@ try {
     assert.match(vm.context.message, /works only on a server/);
     console.log('browser bundle: passed');
   };
+  /** Many people at once, each with a page of their own, and nothing in it but the values. */
+  const shop = async (app, url) => {
+    const visit = (user, options) =>
+      fetch(`${url}/shop`, {
+        redirect: 'manual',
+        ...options,
+        headers: { ...options?.headers, cookie: `user=${user}` },
+      });
+    const pages = { [ANN]: 'new dark 9', [BEN]: 'old dark 10', nobody: 'old light 10' };
+    const secrets = [ANN, BEN, TEAM, KEY, CLIENT.id, CLIENT.secret, 'token-1', 'env-1', 'org-1', 'flag-1', 'allowed'];
+    const secret = new RegExp([...secrets, 'internal-pricing', 'variation', 'snapshot'].join('|'));
+    const visits = Array.from({ length: 60 }, (_, index) => Object.entries(pages)[index % 3]);
+    await Promise.all(
+      visits.map(async ([user, expected], index) => {
+        // Every other one asks for the data that a navigation in the browser loads instead of HTML.
+        const isNavigation = index % 2 === 1;
+        const response = await visit(user, isNavigation ? { headers: { rsc: '1' }, redirect: 'follow' } : {});
+        const content = await response.text();
+        assert.match(response.headers.get('content-type'), isNavigation ? /^text\/x-component/ : /^text\/html/);
+        if (!isNavigation) assert.equal(/<button>([^<]*)/.exec(content)?.[1], expected);
+        const [checkout, theme] = expected.split(' ');
+        const values = `{"new-checkout":${checkout === 'new'},"team-theme":"${theme}"}`;
+        assert(content.replaceAll('\\"', '"').includes(`"values":${values}`), `${user} got other values`);
+        assert.doesNotMatch(content, secret);
+        assert.match(response.headers.get('cache-control'), /no-store/);
+      })
+    );
+    const action = /name="(\$ACTION_ID_[^"]+)"/.exec(await (await visit(ANN)).text())?.[1];
+    assert(action, 'The page has no form');
+    for (const [user, paid] of [
+      [ANN, 'new'],
+      [BEN, 'old'],
+    ]) {
+      const body = new FormData();
+      body.set(action, '');
+      const response = await visit(user, { method: 'POST', body });
+      assert.equal(response.headers.get('location'), `/shop?paid=${paid}`);
+    }
+    const assets = path.join(app, '.next/static');
+    const scripts = (await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js'));
+    const code = (await Promise.all(scripts.map((name) => readFile(path.join(assets, name), 'utf8')))).join('\n');
+    assert.match(code, /new-checkout/);
+    assert.doesNotMatch(code, /internal-pricing|flags\/snapshot|oauth2|GIGADRIVE_|team-acme|user-ann/);
+  };
+  const react = async () => {
+    // React comes with the folder of another package of this repository.
+    for (const name of ['react', 'react-dom']) {
+      const target = await realpath(path.join(root, 'packages/sdk/node_modules', name));
+      await symlink(target, path.join(work, 'node_modules', name));
+    }
+    await mkdir(path.join(work, 'node_modules/@types'));
+    const types = await realpath(path.join(root, 'packages/sdk/node_modules/@types/react'));
+    await symlink(types, path.join(work, 'node_modules/@types/react'));
+    for (const file of ['react.cjs', 'react.mjs']) {
+      const { stdout, stderr } = await run(process.execPath, [file], { cwd: work, env: system });
+      assert.deepEqual([stdout.trim(), stderr], [REACT_EXPECTED, '']);
+      const built = await readFile(path.join(installed, 'dist/flags', file.replace('cjs', 'js')), 'utf8');
+      assert.match(built, /^("use strict";\s*)?"use client";/);
+    }
+    const code = await bundle('react-browser.js', { platform: 'browser', external: ['react'] });
+    assert.doesNotMatch(code, /oauth2|snapshot|authorization|GIGADRIVE_/i, 'The hooks contain a part of the server');
+    await checkTypes(work, 'react-types.ts', 'es2022,dom');
+    console.log('React: passed');
+  };
   const next = async () => {
     const app = path.join(work, 'next');
     await writeAll(app, nextApp);
@@ -235,11 +416,13 @@ try {
       assert.match(await text('/'), /checkout true allowed/);
       assert.deepEqual([await text('/api?user=ann'), await text('/api?user=ben')], ['true', 'false']);
       console.log('Next.js server: passed');
+      await shop(app, url);
+      console.log('Next.js client components: passed');
     } finally {
       server.kill();
     }
   };
-  await all([edge(), browser(), next(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
+  await all([edge(), browser(), next(), react(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
 } catch (error) {
   // tsc and Next.js report on stdout.
   if (error?.stdout) console.error(error.stdout);
