@@ -362,6 +362,15 @@ describe('credentials', () => {
     await withKey(api).checkout();
     expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, reason: 'unavailable' });
     expect(await checkout()).toMatchObject({ value: true, error: null });
+
+    // One whose answer is still under way hears why it gets none.
+    let answer: (response: Response) => void = () => undefined;
+    api.onRules = () => new Promise<Response>((resolve) => (answer = resolve));
+    const first = withKey(api).checkout();
+    api.onRules = undefined;
+    await Promise.all(Array.from({ length: 50 }, () => withKey(api).checkout()));
+    expect(await first).toMatchObject({ value: false, error: 'unavailable' });
+    answer(problem(503));
   });
 
   it('watches each forgotten credential once, however often they take turns', async () => {
@@ -775,8 +784,10 @@ describe('when the API cannot be reached', () => {
   it.each([
     ['breaks off', (controller: ReadableStreamDefaultController) => controller.error(new TypeError('terminated'))],
     ['never ends', () => undefined],
-  ])('honors Retry-After when the body %s', async (name, start) => {
-    const refuse = () => new Response(new ReadableStream({ start }), { status: 503, headers: { 'retry-after': '20' } });
+  ])('honors Retry-After when the body %s, and does not keep it', async (name, start) => {
+    const cancel = vi.fn();
+    const refuse = () =>
+      new Response(new ReadableStream({ start, cancel }), { status: 503, headers: { 'retry-after': '20' } });
     const api = createApi();
     api.onRules = refuse;
     api.onToken = refuse;
@@ -788,20 +799,17 @@ describe('when the API cannot be reached', () => {
     });
     const clients = [withKey(api).checkout, () => functions.decide('new-checkout', false, ANN)];
     for (const [index, checkout] of clients.entries()) {
-      const first = checkout();
-      await pass(SECOND);
-      expect(await first).toMatchObject({ error: 'unavailable' });
+      expect(await checkout()).toMatchObject({ error: 'unavailable' });
       const request = [index === 0 ? 'rules' : 'token'];
       expect(api.taken()).toEqual(request);
-      sleep(19 * SECOND);
+      sleep(20 * SECOND);
       await checkout();
       expect(api.taken()).toEqual([]);
-      sleep(2 * SECOND);
-      const again = checkout();
-      await pass(SECOND);
-      await again;
+      sleep(SECOND);
+      await checkout();
       expect(api.taken()).toEqual(request);
     }
+    if (name === 'never ends') expect(cancel).toHaveBeenCalledTimes(4);
   });
 
   it('honors Retry-After of the token endpoint', async () => {

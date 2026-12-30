@@ -67,7 +67,7 @@ interface Flight {
   readonly startedAt: Moment;
   readonly done: Promise<void>;
   /** Ends it as a failure. Whatever still arrives is ignored. */
-  readonly giveUp: () => void;
+  readonly giveUp: (error?: FlagsError) => void;
   /** What everybody gets who stopped waiting for it. One object, so that it is reported once. */
   readonly timeout: FlagsError;
   /** Somebody stopped waiting for it. */
@@ -192,7 +192,13 @@ export class FlagSource {
       };
       const timer = setTimeout(() => settle(tooLate), REQUEST_MS);
     });
-    const flight: Flight = { startedAt, done, timeout, late: false, giveUp: () => settle(tooLate) };
+    const flight: Flight = {
+      startedAt,
+      done,
+      timeout,
+      late: false,
+      giveUp: (error = timeout) => settle({ kind: 'failed', error }),
+    };
     this.flight = flight;
     void this.request(controller.signal)
       .catch((): DeliveryAnswer => ({ kind: 'failed', error: new FlagsError('network_error') }))
@@ -301,8 +307,14 @@ export class FlagSource {
     this.succeed(startedAt);
   }
 
-  /** Takes the rules away, also from requests that pinned them and from an answer that is under way. */
-  end(): void {
+  /** Ends it to make room for others. A request that is under way ends too, with an error that says so. */
+  forget(): void {
+    this.end();
+    this.flight?.giveUp(new FlagsError('unavailable'));
+  }
+
+  /** Takes the rules away, also from requests that pinned them. */
+  private end(): void {
     this.access.ended = true;
     this.access = { ended: false, expiresAt: null, source: this };
     this.rules = null;
@@ -368,6 +380,20 @@ const uncached =
       typeof Request !== 'undefined' && 'cache' in Request.prototype ? { ...init, cache: 'no-store' } : init
     );
 
+/**
+ * An overload says everything in its status and headers. Nobody waits for the text, which may never end, so that the
+ * time to wait does not get lost with it.
+ */
+const withoutOverloadText =
+  (fetch: typeof globalThis.fetch): typeof globalThis.fetch =>
+  async (input, init) => {
+    const response = await fetch(input, init);
+    const { status, headers } = response;
+    if (status !== 429 && status < 500) return response;
+    void response.body?.cancel().catch(() => undefined);
+    return new Response(null, { status, headers });
+  };
+
 /** One spelling for each API, so that everybody who uses a credential with it shares the source. */
 export const canonicalUrl = (url: string): string | null => {
   try {
@@ -392,7 +418,10 @@ export const flagSource = (
       ? [baseUrl, credential.key]
       : [baseUrl, credential.clientId.toLowerCase(), credential.clientSecret]
   );
-  const source = kept.get(id) ?? released.get(id)?.deref() ?? new FlagSource(baseUrl, credential, uncached(fetch));
+  const source =
+    kept.get(id) ??
+    released.get(id)?.deref() ??
+    new FlagSource(baseUrl, credential, withoutOverloadText(uncached(fetch)));
   // Otherwise each round trip of a source that is never collected would leave another entry behind.
   if (released.delete(id)) unused?.unregister(source);
   kept.delete(id);
@@ -405,7 +434,7 @@ export const flagSource = (
       unused.register(least, { released, id: oldest }, least);
     } else {
       // Nobody could tell a request that still holds the rules when the access ends.
-      least.end();
+      least.forget();
     }
   }
   return source;

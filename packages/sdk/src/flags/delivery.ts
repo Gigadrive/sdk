@@ -1,5 +1,4 @@
 import { AuthenticationError, GigadriveError } from '../errors';
-import { refusalText } from '../refusal-text';
 import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
 import { FLAG_WIRE_VERSION, isRecord, parseFlagSnapshot, type DecodedFlagSnapshot } from './wire';
@@ -218,8 +217,9 @@ export const requestRules = async (input: {
     return etag !== null && tag === etag ? { kind: 'unchanged', date } : failed('invalid_response', status);
   }
   if (status !== 200) {
-    const problem = parse(await refusalText(response));
-    return refusal(problem?.code, status, retryAfterSeconds(response.headers));
+    // The status counts even when the connection ends before the body does.
+    const problem = await response.text().catch(() => '');
+    return refusal(parse(problem)?.code, status, retryAfterSeconds(response.headers));
   }
   const rules = await readRules(await response.text(), tag);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
