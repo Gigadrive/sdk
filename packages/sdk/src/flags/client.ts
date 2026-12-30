@@ -155,7 +155,7 @@ const platformWaitUntil = (): WaitUntil | undefined => {
   return undefined;
 };
 
-const checkOptions = (options: FlagsOptions): void => {
+const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string, unknown]>): void => {
   const { timeoutMs, baseUrl } = options;
   if (options.key && (options.clientId || options.clientSecret)) {
     throw new ConfigurationError('Pass either `key` or `clientId` and `clientSecret` to `createFlags`, not both.');
@@ -166,7 +166,7 @@ const checkOptions = (options: FlagsOptions): void => {
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
-  for (const [key, fallback] of Object.entries(options.clientFlags ?? {})) {
+  for (const [key, fallback] of clientFlags) {
     if (typeof fallback === 'boolean' || typeof fallback === 'string') continue;
     throw new ConfigurationError(`The fallback of "${key}" in \`clientFlags\` has to be a boolean or a string.`);
   }
@@ -208,18 +208,21 @@ const createLogger = () => {
  *   // ...
  * }
  */
-export const createFlags = <Client extends ClientFlagValues = Record<never, never>>(
-  options: FlagsOptions<Client> = {}
-): Flags<Client> => {
+export function createFlags<Client extends ClientFlagValues>(
+  options: FlagsOptions<Client> & { readonly clientFlags: Client }
+): Flags<Client>;
+export function createFlags(options?: FlagsOptions & { readonly clientFlags?: undefined }): Flags<Record<never, never>>;
+export function createFlags(options: FlagsOptions): Flags;
+export function createFlags(options: FlagsOptions = {}): Flags {
   if ('document' in globalThis && (typeof process === 'undefined' || !process.versions?.node)) {
     throw new ConfigurationError(
       '@gigadrive/sdk/flags works only on a server, because the rules can name your users. Decide flags there and pass the values to the browser.'
     );
   }
-  checkOptions(options);
+  // A copy, so that nothing can change the list after it was checked.
+  const clientFlags = Object.entries(options.clientFlags ?? {});
+  checkOptions(options, clientFlags);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
-  // A copy, so that nothing can add a flag to the list later.
-  const clientFlags = Object.entries<boolean | string>(options.clientFlags ?? {});
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
@@ -328,9 +331,9 @@ export const createFlags = <Client extends ClientFlagValues = Record<never, neve
             : reader.decide(key, fallback));
           return [key, value] as const;
         });
-        return Object.fromEntries(await Promise.all(values)) as ClientValues<Client>;
+        return Object.fromEntries(await Promise.all(values));
       };
       return { ...reader, forClient };
     },
   };
-};
+}

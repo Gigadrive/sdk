@@ -137,6 +137,10 @@ export const render = async () => {
   const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;
   // @ts-expect-error Without the list, a value can also be a boolean.
   void (await anyRequest.forClient())['new-checkout'].trim();
+  // @ts-expect-error Naming the flags does not list them.
+  createFlags<{ theme: string }>({});
+  // @ts-expect-error Without a list, there are no values.
+  void (await (await createFlags().forRequest()).forClient()).theme;
   // Older types of React 18 only take a component that returns an element.
   const element: ReactElement = FlagsProvider({ values: null, children: String(isOn) });
   void element;
