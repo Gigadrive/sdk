@@ -129,8 +129,23 @@ interface Queued {
   knownMs: number;
 }
 
-/** What each decision about a request has to report, in their order, and `undefined` for one that is being made. */
-type RequestDecisions = (RequestReport | null | undefined)[] | 'reported';
+/** How many requests of a flag have a place, since when. */
+interface Sample {
+  readonly from: Moment;
+  size: number;
+}
+
+/** The decisions about one request and flag. */
+interface RequestDecisions {
+  readonly since: Moment;
+  readonly sample: Sample;
+  /** What each one has to report, in the order in which they began, and `undefined` for one that is being made. */
+  readonly reports: (RequestReport | null | undefined)[];
+  /** Until one is reported, or none can be. */
+  isOpen: boolean;
+}
+
+const isOver = (from: Moment, ms: number): boolean => (elapsedSince(from) ?? ms) >= ms;
 
 const isRequest = ({ report }: Queued): boolean => report.kind === 'request';
 const isForExperiment = (queued: Queued): boolean => !isRequest(queued);
@@ -282,11 +297,10 @@ export class FlagReports {
   /** The request that is under way, and whether everything arrived. */
   private sending: Promise<boolean> | null = null;
   private failures = 0;
-  /** Requests that were reported lately, by flag. */
-  private readonly requests = new Map<
-    string,
-    { readonly from: Moment; readonly places: Map<string, RequestDecisions> }
-  >();
+  /** The running sample of each flag. */
+  private readonly samples = new Map<string, Sample>();
+  /** The requests with a place, for as long as the API takes reports about them, in the order in which they came. */
+  private readonly decided = new Map<string, RequestDecisions>();
   /** When the latest request without a place began, by flag, and when it asked. */
   private readonly refused = new Map<string, { readonly start: number; readonly at: Moment }>();
   /** Places in the queue for requests that are being decided. */
@@ -350,54 +364,59 @@ export class FlagReports {
   /**
    * Hears that a percentage is about to decide for a request, and keeps a place for its report while it is one of the
    * first ones. The place is taken before the decision, because one for the default takes less time than the others and
-   * would come first. Returns what takes the report, or null for a decision that turned out to have none, and says
-   * whether the request is reported with it. Returns null without a place, which is no loss.
+   * would come first. Returns what takes the report, or null for a decision that turned out to have none. Returns null
+   * when the request is reported already, or without a place, which is no loss.
    */
-  decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => boolean) | null {
+  decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
+    const key = id + flag;
+    // Several readers can be about the same request, for example of a layout and a page.
+    const decisions = this.decided.get(key) ?? this.place(flag, id);
+    if (!decisions?.isOpen) return null;
+    const { reports, sample } = decisions;
+    const index = reports.push(undefined) - 1;
+    return (report, handlers) => {
+      reports[index] = report;
+      // A request can be in one group only, so the first decision counts, unless it turns out to have no report.
+      const first = reports.find((one) => one !== null);
+      if (!decisions.isOpen || (!first && reports.includes(undefined))) return;
+      decisions.isOpen = false;
+      this.reserved--;
+      if (first) return this.add(first, handlers);
+      sample.size--;
+      if (this.decided.get(key) === decisions) this.decided.delete(key);
+    };
+  }
+
+  /** Takes a place for a request that nothing was decided for yet. */
+  private place(flag: string, id: string): RequestDecisions | null {
     const start = startOf(id);
     const refused = this.refused.get(flag);
-    // One that began before the last one without a place had its chance. Otherwise those that take longer would have more
-    // of them, for example when a layout and a page ask one after the other. Only IDs are compared, because the clock
-    // here can be another one than the clock of whoever gave them.
-    if (refused && start <= refused.start && (elapsedSince(refused.at) ?? GIVE_UP_REQUEST_MS) < GIVE_UP_REQUEST_MS) {
-      return null;
-    }
-    for (const [known, { from }] of this.requests) {
-      if ((elapsedSince(from) ?? REQUESTS_MS) >= REQUESTS_MS) this.requests.delete(known);
-    }
-    const { places } = this.requests.get(flag) ?? { places: new Map<string, RequestDecisions>() };
-    const known = places.get(id);
-    if (known === 'reported') return null;
-    if (!known && (places.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS)) {
+    // One that began before the last one without a place gets none, also when it asks for the first time. Otherwise those
+    // that take longer would have more chances, for example when a layout and a page ask one after the other. Only IDs
+    // are compared, because the clock here can be another one than the clock of whoever gave them.
+    if (refused && start <= refused.start && !isOver(refused.at, GIVE_UP_REQUEST_MS)) return null;
+    for (const [known, { from }] of this.samples) if (isOver(from, REQUESTS_MS)) this.samples.delete(known);
+    const sample = this.samples.get(flag) ?? { from: moment(), size: 0 };
+    if (sample.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) {
       this.refuse(flag, start);
       return null;
     }
-    // Several readers can be about the same request, for example of a layout and a page.
-    const decisions = known ?? [];
-    if (!known) {
-      if (places.size === 0) this.requests.set(flag, { from: moment(), places });
-      places.set(id, decisions);
-      this.reserved++;
+    this.samples.set(flag, sample);
+    sample.size++;
+    this.reserved++;
+    for (const [known, { since }] of this.decided) {
+      if (this.decided.size < MAX_KNOWN && !isOver(since, GIVE_UP_REQUEST_MS)) break;
+      this.decided.delete(known);
     }
-    const index = decisions.push(undefined) - 1;
-    return (report, handlers) => {
-      decisions[index] = report;
-      // A request can be in one group only, so the first decision counts, unless it turns out to have no report.
-      const first = decisions.find((decision) => decision !== null);
-      if (places.get(id) !== decisions || (!first && decisions.includes(undefined))) return false;
-      this.reserved--;
-      if (first) {
-        places.set(id, 'reported');
-        this.add(first, handlers);
-      } else places.delete(id);
-      return first !== undefined;
-    };
+    const decisions: RequestDecisions = { since: moment(), sample, reports: [], isOpen: true };
+    this.decided.set(id + flag, decisions);
+    return decisions;
   }
 
   /** Remembers the latest request without a place, for as long as the API takes reports about it. */
   private refuse(flag: string, start: number): void {
     for (const [known, { at }] of this.refused) {
-      if ((elapsedSince(at) ?? GIVE_UP_REQUEST_MS) >= GIVE_UP_REQUEST_MS) this.refused.delete(known);
+      if (isOver(at, GIVE_UP_REQUEST_MS)) this.refused.delete(known);
     }
     this.refused.set(flag, { start: Math.max(start, this.refused.get(flag)?.start ?? 0), at: moment() });
   }

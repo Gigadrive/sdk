@@ -567,18 +567,15 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const asked = copyContext(context);
       const requestId = callOptions?.requestId;
       const reading = await readFrom(source, callOptions);
-      /** Keys of the flags that this reader reported for the request. */
-      const reported = new Set<string>();
       const reader = readerOf(
         () => reading,
         asked,
         (key, { snapshot, reporting, access: { source } }) => {
-          if (!isRequestId(requestId) || !reporting?.requests.has(key) || reported.has(key)) return;
+          if (!isRequestId(requestId) || !reporting?.requests.has(key)) return;
           const settle = source.reports.decides(key, requestId);
           if (!settle) return;
           return (decision) => {
-            if (!settle(decision && requestReportOf(snapshot, key, decision, requestId), handlers)) return;
-            reported.add(key);
+            settle(decision && requestReportOf(snapshot, key, decision, requestId), handlers);
             for (const reports of reportsOf(source)) waiting.add(reports);
           };
         }

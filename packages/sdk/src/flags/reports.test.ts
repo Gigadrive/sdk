@@ -1308,6 +1308,20 @@ describe('requests', () => {
     expect(reported).not.toContain(id);
   });
 
+  it('are reported once, also when their decisions are far apart', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    const id = requestId(0);
+    for (let second = 0; second < 60; second += 15) {
+      expect(await (await flags.forRequest(ANN, { requestId: id })).decide('layout', 'old')).toMatchObject({
+        freshness: 'live',
+      });
+      await pass(15 * SECOND);
+    }
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id }]);
+  });
+
   it('have their chance whatever the clock of the process says', async () => {
     const api = watching();
     const { flags } = withKey(api);
@@ -1410,14 +1424,32 @@ describe('requests', () => {
       const context = await controlUser(flags);
       const layout = await flags.forRequest(context, { requestId: REQUEST });
       const page = await flags.forRequest(context, { requestId: REQUEST });
-      const decisions = await Promise.all([
-        layout.decide('layout', { title: '' }),
-        page.decide('layout', { size: 0 }),
-        layout.decide('layout', { size: 0 }),
-      ]);
-      expect(decisions.map(({ reason }) => reason === 'type_mismatch')).toEqual([true, false, false]);
+      const decisions = await Promise.all([layout.decide('layout', { title: '' }), page.decide('layout', { size: 0 })]);
+      expect(decisions.map(({ reason }) => reason === 'type_mismatch')).toEqual([true, false]);
       await flags.flush();
       expect(api.taken()).toMatchObject([{ id: REQUEST, variation: 'control' }]);
+    });
+
+    it('stay together when another request finds no place between them', async () => {
+      const api = watchingObjects();
+      const { flags } = withKey(api);
+      const context = await controlUser(flags);
+      for (let index = 0; index < 99; index++) {
+        await (await flags.forRequest(context, { requestId: requestId(index) })).decide('layout', { size: 0 });
+      }
+      const last = requestId(99);
+      const layout = await flags.forRequest(context, { requestId: last });
+      const page = await flags.forRequest(context, { requestId: last });
+      const other = await flags.forRequest(context, { requestId: requestId(100) });
+      await Promise.all([
+        layout.decide('layout', { title: '' }),
+        other.decide('layout', { size: 0 }),
+        page.decide('layout', { size: 0 }),
+      ]);
+      await flags.flush();
+      const reported = api.taken().map((event) => event.id);
+      expect(reported).toHaveLength(100);
+      expect(reported).toContain(last);
     });
 
     it('give their places back when a decision throws', async () => {
