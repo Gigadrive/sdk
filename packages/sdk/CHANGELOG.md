@@ -1,5 +1,17 @@
 # @gigadrive/sdk
 
+## 0.25.0
+
+### Minor Changes
+
+- Plan, launch, stop and archive experiments with `client.flags`, and read their results with `flags.getExperiment()`. ([#731](https://github.com/Gigadrive/sdk/pull/731))
+
+- Report exposures and conversions to experiments with `flags.exposed()` and `flags.converted()`. Events are collected and sent in the background, and never hold up a decision. `flags.withdraw()` deletes what was reported about a user or an organization, and `flags.flush()` sends what waits. `decide()` returns a `receipt` when an experiment can count the decision. In `client.flags`, `setAccess` and `createKey` take `reports`. ([#727](https://github.com/Gigadrive/sdk/pull/727))
+
+- Feature flags can have numbers and JSON objects. Read them with `flags.number()` and `flags.json()`, in `clientFlags` and with `useFlag()`. A JSON value that lacks a field of your fallback counts as the wrong type, so you get the fallback. The evaluator reads wire format v2 next to v1, and releases before this one go on with their boolean and string flags. ([#726](https://github.com/Gigadrive/sdk/pull/726))
+
+  Add `@gigadrive/sdk/flags/openfeature`, a provider for `@openfeature/server-sdk` that decides with the reader from `createFlags()`. The OpenFeature SDK is an optional peer dependency.
+
 ## 0.24.0
 
 ### Minor Changes
