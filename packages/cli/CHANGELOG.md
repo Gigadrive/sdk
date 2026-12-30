@@ -1,5 +1,12 @@
 # gigadrive
 
+## 3.3.1
+
+### Patch Changes
+
+- Updated dependencies [[`4836262`](https://github.com/Gigadrive/sdk/commit/48362626866967ac1601018c0d452b2200a149a7), [`e722f6f`](https://github.com/Gigadrive/sdk/commit/e722f6ff0500cc6b9cfd33ba49d4a621bd9b7831), [`7c9008b`](https://github.com/Gigadrive/sdk/commit/7c9008baebb022523a84c86a2b441120891b7dcd)]:
+  - @gigadrive/sdk@0.24.0
+
 ## 3.3.0
 
 ### Minor Changes

@@ -1,5 +1,17 @@
 # @gigadrive/sdk
 
+## 0.24.0
+
+### Minor Changes
+
+- Add `@gigadrive/sdk/flags/evaluator`, a pure evaluator for boolean and string feature flags. It strictly decodes flag snapshots in wire format v1, decides a flag with its reason, and assigns stable percentage buckets that are the same in Node.js, edge runtimes and browsers. The golden fixtures ship with the package under `@gigadrive/sdk/fixtures/flags/v1/`. ([#721](https://github.com/Gigadrive/sdk/pull/721))
+
+- Add `@gigadrive/sdk/flags`. `createFlags()` reads the feature flags of an environment on a server and decides them in the process, with the credential of a Gigadrive Function or a flag key. Decisions never throw: they use the last known rules while the API cannot be reached, and your fallback without any. Add `client.flags` to create flags, publish rules and manage segments, schedules and keys. ([#724](https://github.com/Gigadrive/sdk/pull/724))
+
+  `AuthenticationError` now has the `code` and `retryAfterSeconds` of the token endpoint, and `paginate` also accepts pages whose last `nextCursor` is `null`.
+
+- Add `@gigadrive/sdk/flags/react` with `FlagsProvider` and `useFlag`, which show flag values that a server decided. List the flags that a browser may know in `createFlags({ clientFlags })`, and get their values for one request with `forClient()`. React 18 or 19 is an optional peer dependency. ([#725](https://github.com/Gigadrive/sdk/pull/725))
+
 ## 0.23.0
 
 ### Minor Changes
