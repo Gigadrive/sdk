@@ -127,6 +127,8 @@ const refusal = (code: unknown, status: number, retryAfter: number | undefined):
 
 /** What a failed token request means for the access. */
 export const tokenFailure = (error: unknown): DeliveryAnswer => {
+  // The endpoint answered with something that is no JSON, such as the page of a proxy.
+  if (error instanceof SyntaxError) return failed('invalid_response');
   // Without a status there was an answer that held no token.
   if (!(error instanceof AuthenticationError)) return failed('network_error');
   if (error.status === undefined) return failed('invalid_response');
