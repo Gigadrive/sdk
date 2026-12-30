@@ -1416,24 +1416,17 @@ describe('values for a browser', () => {
     expect(values).toEqual({ 'new-checkout': true, theme: 'dark' });
     // Frameworks only pass on plain objects.
     expect(Object.getPrototypeOf(values)).toBe(Object.prototype);
-    expect(await request.forClient(['theme'])).toEqual({ theme: 'dark' });
     expect(await (await flags.forRequest({ units: { user: 'ben' } })).forClient()).toEqual({
       'new-checkout': false,
       theme: 'light',
     });
   });
 
-  it('refuses a flag that is not listed', async () => {
+  it('takes no flag that is added to the list later, and none without a list', async () => {
     const listed: Record<string, boolean | string> = { ...clientFlags };
     const { flags } = withKey(createApi(), { clientFlags: listed });
     listed.beta = false;
-    const request = await flags.forRequest(ANN);
-    for (const key of ['beta', 'constructor']) {
-      await expect(request.forClient(['theme', key])).rejects.toThrow(`"${key}" is not in \`clientFlags\``);
-    }
-    await expect((await withKey(createApi()).flags.forRequest(ANN)).forClient(['theme'])).rejects.toThrow(
-      'clientFlags'
-    );
+    expect(await (await flags.forRequest(ANN)).forClient()).toEqual({ 'new-checkout': true, theme: 'dark' });
     expect(await (await withKey(createApi()).flags.forRequest(ANN)).forClient()).toEqual({});
   });
 

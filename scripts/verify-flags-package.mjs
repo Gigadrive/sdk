@@ -104,6 +104,7 @@ console.log(renderToString(page({ 'new-checkout': true, theme: 'dark' })) + rend
 const REACT_EXPECTED = '<p>true dark</p><p>false light</p>';
 
 const files = {
+  'without-react.cjs': `require('@gigadrive/sdk/flags/react');`,
   'react.cjs': `const React = require('react');
 const { renderToString } = require('react-dom/server');
 const { FlagsProvider } = require('@gigadrive/sdk/flags/react');
@@ -118,16 +119,27 @@ const { useFlag } = createRequire(import.meta.url)('@gigadrive/sdk/flags/react')
 ${reactSuite}`,
   'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
 globalThis.useFlag = useFlag;`,
-  'react-types.ts': `import { createFlags } from '@gigadrive/sdk/flags';
+  'react-types.ts': `import { createFlags, type Flags, type RequestFlags } from '@gigadrive/sdk/flags';
 import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
-import { createElement } from 'react';
+import { createElement, type ReactElement } from 'react';
 const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
 export const render = async () => {
   const request = await flags.forRequest({ units: { user: 'u' } });
   const values: { readonly 'new-checkout': boolean; readonly theme: string } = await request.forClient();
-  const { theme }: { theme: string } = await request.forClient(['theme']);
   // @ts-expect-error This flag stays on the server.
-  await request.forClient(['internal-pricing']);
+  void values['internal-pricing'];
+  const { theme } = values;
+  const either: { theme: boolean | string } = { theme: 'light' };
+  // @ts-expect-error It can also be a boolean.
+  void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();
+  const anyFlags: Flags = flags;
+  const anyRequest: RequestFlags = await anyFlags.forRequest();
+  const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;
+  // @ts-expect-error Without the list, a value can also be a boolean.
+  void (await anyRequest.forClient())['new-checkout'].trim();
+  // Older types of React 18 only take a component that returns an element.
+  const element: ReactElement = FlagsProvider({ values: null, children: String(isOn) });
+  void element;
   // @ts-expect-error A decision has more than its value.
   createElement(FlagsProvider, { values: { theme: await request.decide('theme', theme) } });
   return createElement(FlagsProvider, { values });
@@ -249,7 +261,8 @@ try {
   }
 
   // The rest of the SDK needs no React, and says so when somebody uses this part without it.
-  await assert.rejects(run(process.execPath, ['react.cjs'], { cwd: work, env: system }), /Cannot find module 'react'/);
+  const withoutReact = run(process.execPath, ['without-react.cjs'], { cwd: work, env: system });
+  await assert.rejects(withoutReact, /Cannot find module 'react'[^]*sdk\/dist\/flags\/react\.js/);
 
   /** A cold start. The process also has to end by itself, which a timer in the background would prevent. */
   const node = async (file, credential) => {

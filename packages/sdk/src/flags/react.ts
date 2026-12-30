@@ -1,6 +1,15 @@
 'use client';
 
-import { createContext, createElement, useContext, useEffect, useState, type Context, type ReactNode } from 'react';
+import {
+  createContext,
+  createElement,
+  useContext,
+  useEffect,
+  useState,
+  type Context,
+  type ReactElement,
+  type ReactNode,
+} from 'react';
 import type { ClientFlagValues } from './client-values';
 
 export type { ClientFlagValues } from './client-values';
@@ -45,7 +54,7 @@ export interface FlagsProviderProps {
  * const { forClient } = await flags.forRequest({ units: { user: session.userId } });
  * return <FlagsProvider values={await forClient()}>{children}</FlagsProvider>;
  */
-export function FlagsProvider({ values, children }: FlagsProviderProps): ReactNode {
+export function FlagsProvider({ values, children }: FlagsProviderProps): ReactElement {
   const [arrived, setArrived] = useState<{ readonly from: unknown; readonly values: ClientFlagValues } | null>(null);
   useEffect(() => {
     if (!isPromise(values)) return;
@@ -92,7 +101,8 @@ export function useFlag(key: string, fallback: boolean | string): boolean | stri
     report(key, 'there is no FlagsProvider above it');
     return fallback;
   }
-  const value = Object.hasOwn(values, key) ? values[key] : undefined;
+  // Browsers that React 18 supports lack `Object.hasOwn`, and bundlers do not add it.
+  const value = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
   if (typeof value === typeof fallback) return value as boolean | string;
   report(key, value === undefined ? 'the server did not pass this flag' : 'the flag has another type');
   return fallback;

@@ -56,8 +56,8 @@ export interface FlagsOptions<Client extends ClientFlagValues = ClientFlagValues
    */
   readonly onError?: (error: FlagsError) => void;
   /**
-   * The flags whose values a browser may get, with their fallbacks. `forClient()` of a request decides these and
-   * refuses all others, so nothing about a flag that is not in this list leaves the server.
+   * The flags whose values a browser may get, with their fallbacks. `forClient()` of a request decides these and no
+   * others, so nothing about a flag that is not in this list leaves the server.
    */
   readonly clientFlags?: Client;
 }
@@ -105,15 +105,10 @@ export interface FlagReader {
 /** Decides flags with the rules and the context of one request. */
 export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
   /**
-   * Decides the flags of `clientFlags`, or some of them, for the browser of this request. The result has only values:
-   * no rules, reasons or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that
-   * others share.
-   *
-   * @throws {@link ConfigurationError} for a key that is not in `clientFlags`.
+   * Decides the flags of `clientFlags` for the browser of this request. The result has only values: no rules, reasons
+   * or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that others share.
    */
-  forClient<Key extends keyof Client & string = keyof Client & string>(
-    keys?: readonly Key[]
-  ): Promise<Pick<ClientValues<Client>, Key>>;
+  forClient(): Promise<ClientValues<Client>>;
 }
 
 /** The feature flags of one environment. */
@@ -224,7 +219,7 @@ export const createFlags = <Client extends ClientFlagValues = Record<never, neve
   checkOptions(options);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   // A copy, so that nothing can add a flag to the list later.
-  const clientFlags = new Map<string, boolean | string>(Object.entries(options.clientFlags ?? {}));
+  const clientFlags = Object.entries<boolean | string>(options.clientFlags ?? {});
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
@@ -326,22 +321,16 @@ export const createFlags = <Client extends ClientFlagValues = Record<never, neve
     forRequest: async (context, callOptions) => {
       const reading = await read(callOptions);
       const reader = readerOf(() => reading, context);
-      const forClient = async (keys: Iterable<string> = clientFlags.keys()) => {
-        const values = Array.from(keys, async (key) => {
-          const fallback = clientFlags.get(key);
-          if (fallback === undefined) {
-            throw new ConfigurationError(
-              `"${key}" is not in \`clientFlags\` of \`createFlags\`, so its value stays on the server.`
-            );
-          }
+      const forClient = async () => {
+        const values = clientFlags.map(async ([key, fallback]) => {
           const { value } = await (typeof fallback === 'boolean'
             ? reader.decide(key, fallback)
             : reader.decide(key, fallback));
           return [key, value] as const;
         });
-        return Object.fromEntries(await Promise.all(values));
+        return Object.fromEntries(await Promise.all(values)) as ClientValues<Client>;
       };
-      return { ...reader, forClient: forClient as RequestFlags<Client>['forClient'] };
+      return { ...reader, forClient };
     },
   };
 };
