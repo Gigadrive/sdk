@@ -100,8 +100,11 @@ export interface DeliveredRules {
   /** Unix time in milliseconds at which the credential ends, or `null`. */
   readonly expiresAt: number | null;
   readonly snapshot: DecodedFlagSnapshot;
-  /** What running experiments want to know, or `null` when this credential cannot report anything. */
-  readonly reporting: FlagReporting | null;
+  /**
+   * What running experiments want to know, or `null` when this credential cannot report anything. `undefined` when the
+   * API could not find that out this time.
+   */
+  readonly reporting: FlagReporting | null | undefined;
   readonly etag: string | null;
 }
 
@@ -169,8 +172,9 @@ const readEnd = (value: unknown): number | null => {
 const readIds = (value: unknown): ReadonlySet<string> | null =>
   Array.isArray(value) && value.every(isId) ? new Set(value) : null;
 
-/** Reports are about decisions, and never a reason to go without rules. An older API does not send this part. */
-const readReporting = (value: unknown): FlagReporting | null => {
+/** Reports are about decisions, and never a reason to go without rules. */
+const readReporting = (value: unknown): FlagReporting | null | undefined => {
+  if (value === undefined) return undefined;
   if (!isRecord(value)) return null;
   const [allocations, metrics] = [readIds(value.allocations), readIds(value.metrics)];
   return allocations && metrics ? { allocations, metrics } : null;
@@ -260,7 +264,8 @@ export interface ReportFailure {
 
 /** What one request with reports led to. */
 export type ReportAnswer =
-  | { readonly kind: 'done' }
+  /** `isRepeatable` when it left something out that it can take a moment later. */
+  | { readonly kind: 'done'; readonly isRepeatable: boolean }
   | ({ readonly kind: 'renew' } & ReportFailure)
   /** The API says that it will never take this. */
   | ({ readonly kind: 'refused' } & ReportFailure)
@@ -288,7 +293,12 @@ export const sendReport = async (input: {
   const response = await fetch(`${input.baseUrl}${path}`, { method: 'POST', headers, body, signal });
   const { status } = response;
   const answered = parse(await response.text().catch(() => ''));
-  if (REPORT_ANSWERS[path](status, answered)) return { kind: 'done' };
+  if (REPORT_ANSWERS[path](status, answered)) {
+    return {
+      kind: 'done',
+      isRepeatable: [answered?.late, answered?.withdrawn, answered?.ignored].some((count) => isCount(count, 1)),
+    };
+  }
   if (response.ok) return { kind: 'failed', error: new FlagsError('invalid_response', status) };
   const code = answered?.code;
   if (code === 'reports_not_granted' && status === 403) return { kind: 'refused', error: new FlagsError(code, status) };

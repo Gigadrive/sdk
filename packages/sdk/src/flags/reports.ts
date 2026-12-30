@@ -17,6 +17,8 @@ const MAX_RETRY_AFTER_SECONDS = 300;
 const GIVE_UP_MS = 10 * 60_000;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
+/** The same for one that the API left out, for example because the refusal after a withdrawal still held. */
+const LEFT_OUT_MS = 60_000;
 const MAX_KNOWN = 10_000;
 /** A process can be kept awake for a retry that is this close, but not longer. That costs money. */
 const AWAKE_MS = 10_000;
@@ -52,8 +54,9 @@ export interface ExposureOptions {
 /** Something that an experiment can measure, for example an order. */
 export interface ConversionEvent extends ExposureOptions {
   /**
-   * Your own ID of what happened, for example of the order. It counts once, however often it is reported. Leave out names
-   * and email addresses.
+   * Your own ID of what happened, for example of the order. Leave out names and email addresses. If you can report it
+   * more than once, also pass `at` with the time when it happened. Otherwise the last report makes it look later than it
+   * was.
    */
   readonly id: string;
   /** Whom it counts for. By default the IDs of the context of the request. */
@@ -95,6 +98,10 @@ interface Sender {
 interface Queued {
   readonly report: FlagReport;
   readonly since: Moment;
+  /** What it is known by, see `knownKey`. */
+  readonly key: string | null;
+  /** How long the same exposure is not reported again. */
+  knownMs: number;
 }
 
 interface Pause {
@@ -133,10 +140,14 @@ const sentPart = (report: FlagReport): object => {
   return { kind, at, source, flag, unit, epoch, allocation, variation };
 };
 
-/** What makes two exposures the same. Null for a conversion, whose ID says it. */
+/**
+ * What makes two exposures the same. Null for a conversion, whose ID says it. One from a while ago is only the same as
+ * another one at that time: it can be too old to count, and must not keep back one that does.
+ */
 const knownKey = (report: FlagReport): string | null =>
   report.kind === 'exposure'
     ? JSON.stringify([
+        timeOfDay() - report.at > DELAY_MS ? report.at : null,
         report.environment,
         report.flag,
         report.epoch,
@@ -228,7 +239,7 @@ export class FlagReports {
       this.lost++;
       return;
     }
-    const queued = { report, since: moment() };
+    const queued = { report, since: moment(), key, knownMs: KNOWN_MS };
     if (key !== null) {
       // Setting it alone would leave it at the place of the one before.
       this.known.delete(key);
@@ -261,14 +272,17 @@ export class FlagReports {
       this.known.delete(oldest);
     }
     const known = this.known.get(key);
-    return known !== undefined && known.report.at <= at;
+    return known !== undefined && known.report.at <= at && (elapsedSince(known.since) ?? KNOWN_MS) < known.knownMs;
   }
 
   /** Takes events away that were not reported, so that they can be reported later. */
   private drop(isDropped: (queued: Queued) => boolean): number {
     const dropped = this.queue.filter(isDropped);
     this.queue = this.queue.filter((queued) => !dropped.includes(queued));
-    for (const { report } of dropped) this.known.delete(knownKey(report) ?? '');
+    for (const queued of dropped) {
+      // An earlier one can have taken its place.
+      if (queued.key !== null && this.known.get(queued.key) === queued) this.known.delete(queued.key);
+    }
     return dropped.length;
   }
 
@@ -363,6 +377,7 @@ export class FlagReports {
     const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false, isFreshNeeded: true });
     if (rules === null || error) return { error: error ?? new FlagsError('unavailable') };
     const { reporting, snapshot } = rules;
+    if (reporting === undefined) return { error: new FlagsError('unavailable') };
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
     const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
@@ -382,6 +397,8 @@ export class FlagReports {
       // Without an event there was no request that said how many are lost.
       if (events.length > 0) this.lost -= lost;
       this.queue = this.queue.filter((queued) => !batch.includes(queued));
+      // It does not say which events it left out.
+      if (answer.isRepeatable) for (const queued of batch) queued.knownMs = LEFT_OUT_MS;
       return null;
     }
     // The same events would be refused again.
