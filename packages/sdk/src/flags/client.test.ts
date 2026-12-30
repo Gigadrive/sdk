@@ -352,9 +352,16 @@ describe('credentials', () => {
     vi.resetModules();
     ({ createFlags } = await import('./index'));
     const api = createApi();
-    for (let index = 0; index < 60; index++) {
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    for (let index = 0; index < 49; index++) {
       expect(await withKey(api).checkout()).toMatchObject({ value: true, error: null });
     }
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: true });
+    // Nobody could tell the request about a revocation from here on.
+    await withKey(api).checkout();
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, reason: 'unavailable' });
+    expect(await checkout()).toMatchObject({ value: true, error: null });
   });
 
   it('watches each forgotten credential once, however often they take turns', async () => {
@@ -765,21 +772,36 @@ describe('when the API cannot be reached', () => {
     expect(api.taken()).toEqual(['rules']);
   });
 
-  it('honors Retry-After when the connection ends before the body does', async () => {
+  it.each([
+    ['breaks off', (controller: ReadableStreamDefaultController) => controller.error(new TypeError('terminated'))],
+    ['never ends', () => undefined],
+  ])('honors Retry-After when the body %s', async (name, start) => {
+    const refuse = () => new Response(new ReadableStream({ start }), { status: 503, headers: { 'retry-after': '20' } });
     const api = createApi();
-    api.onRules = () => {
-      const body = new ReadableStream({ start: (controller) => controller.error(new TypeError('terminated')) });
-      return new Response(body, { status: 503, headers: { 'retry-after': '20' } });
-    };
-    const { checkout } = withKey(api);
-    expect(await checkout()).toMatchObject({ error: 'unavailable' });
-    api.taken();
-    sleep(20 * SECOND);
-    await checkout();
-    expect(api.taken()).toEqual([]);
-    sleep(SECOND);
-    await checkout();
-    expect(api.taken()).toEqual(['rules']);
+    api.onRules = refuse;
+    api.onToken = refuse;
+    const functions = createFlags({
+      clientId: `body ${name}`,
+      clientSecret: 's',
+      fetch: api.fetch,
+      onError: () => undefined,
+    });
+    const clients = [withKey(api).checkout, () => functions.decide('new-checkout', false, ANN)];
+    for (const [index, checkout] of clients.entries()) {
+      const first = checkout();
+      await pass(SECOND);
+      expect(await first).toMatchObject({ error: 'unavailable' });
+      const request = [index === 0 ? 'rules' : 'token'];
+      expect(api.taken()).toEqual(request);
+      sleep(19 * SECOND);
+      await checkout();
+      expect(api.taken()).toEqual([]);
+      sleep(2 * SECOND);
+      const again = checkout();
+      await pass(SECOND);
+      await again;
+      expect(api.taken()).toEqual(request);
+    }
   });
 
   it('honors Retry-After of the token endpoint', async () => {

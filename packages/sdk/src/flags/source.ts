@@ -301,8 +301,8 @@ export class FlagSource {
     this.succeed(startedAt);
   }
 
-  /** Takes the rules away, also from requests that pinned them. */
-  private end(): void {
+  /** Takes the rules away, also from requests that pinned them and from an answer that is under way. */
+  end(): void {
     this.access.ended = true;
     this.access = { ended: false, expiresAt: null, source: this };
     this.rules = null;
@@ -400,10 +400,12 @@ export const flagSource = (
   if (kept.size > MAX_SOURCES) {
     const [oldest, least] = [...kept][0];
     kept.delete(oldest);
-    // Without them, a request that still holds the rules goes on with them until it is over.
     if (unused && typeof WeakRef !== 'undefined') {
       released.set(oldest, new WeakRef(least));
       unused.register(least, { released, id: oldest }, least);
+    } else {
+      // Nobody could tell a request that still holds the rules when the access ends.
+      least.end();
     }
   }
   return source;

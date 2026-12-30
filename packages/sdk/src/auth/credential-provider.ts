@@ -1,4 +1,5 @@
 import { AuthenticationError } from '../errors';
+import { refusalText } from '../refusal-text';
 import { retryAfterSeconds } from '../retry-after';
 
 const DEFAULT_SCOPE = 'offline_access openid profile email';
@@ -51,7 +52,7 @@ const parseTokenResponse = (payload: unknown): RawTokenResponse => {
 
 /** The error of a token endpoint, with its OAuth error code when the body has one. */
 const tokenEndpointError = async (action: string, response: Response): Promise<AuthenticationError> => {
-  const body = await response.text().catch(() => '');
+  const body = await refusalText(response);
   let code: string | undefined;
   try {
     const { error } = JSON.parse(body) as { error?: unknown };
