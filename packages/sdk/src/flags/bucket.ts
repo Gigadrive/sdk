@@ -33,7 +33,8 @@ const encodeBucketInput = (input: FlagBucketInput): Uint8Array<ArrayBuffer> => {
   return message;
 };
 
-const sha256 = async (message: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> => {
+/** @internal */
+export const sha256 = async (message: Uint8Array<ArrayBuffer>): Promise<ArrayBuffer> => {
   // Read by property: Node.js 18 has no global `crypto`, and browsers hide `subtle` on insecure origins.
   const web = (globalThis as { crypto?: { subtle?: typeof crypto.subtle } }).crypto?.subtle;
   if (web) return web.digest('SHA-256', message);

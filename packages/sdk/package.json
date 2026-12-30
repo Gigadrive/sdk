@@ -19,6 +19,19 @@
       "require": "./dist/database.js",
       "import": "./dist/database.mjs"
     },
+    "./flags": {
+      "types": "./dist/flags/index.d.ts",
+      "edge-light": {
+        "require": "./dist/flags/index.js",
+        "import": "./dist/flags/index.mjs"
+      },
+      "browser": {
+        "require": "./dist/flags/browser.js",
+        "import": "./dist/flags/browser.mjs"
+      },
+      "require": "./dist/flags/index.js",
+      "import": "./dist/flags/index.mjs"
+    },
     "./flags/evaluator": {
       "types": "./dist/flags/evaluator.d.ts",
       "require": "./dist/flags/evaluator.js",

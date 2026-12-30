@@ -188,6 +188,47 @@ export type {
   WorkflowStepRecord,
 } from './workflows';
 
+export { FlagsResource } from './flags';
+export type {
+  ArchiveFlagInput,
+  CreateFlagInput,
+  CreateFlagSegmentInput,
+  Flag,
+  FlagAccess,
+  FlagCondition,
+  FlagDefinition,
+  FlagEnvironment,
+  FlagEnvironmentOptions,
+  FlagEnvironmentRules,
+  FlagKey,
+  FlagKeyWithSecret,
+  FlagPage,
+  FlagPageQuery,
+  FlagPreview,
+  FlagPreviewDecision,
+  FlagPublication,
+  FlagRevision,
+  FlagRules,
+  FlagRulesBase,
+  FlagSchedule,
+  FlagScheduleStage,
+  FlagScopeOptions,
+  FlagSegment,
+  FlagSegmentCondition,
+  FlagSegmentSummary,
+  FlagServing,
+  FlagVariation,
+  ListFlagsQuery,
+  PreviewFlagInput,
+  PublishFlagDraftInput,
+  PublishFlagInput,
+  RollbackFlagInput,
+  SaveFlagDraftInput,
+  SaveFlagSegmentInput,
+  StartFlagScheduleInput,
+  UpdateFlagInput,
+} from './flags';
+
 export { StickySessionsResource } from './sticky-sessions';
 export type { CreateStickySessionUrlInput, CreateStickySessionUrlResult } from './sticky-sessions';
 

@@ -44,11 +44,20 @@ export class GigadriveError extends Error {
 export class AuthenticationError extends GigadriveError {
   /** HTTP status when the authentication request received an error response. */
   readonly status?: number;
+  /**
+   * OAuth error code of the token endpoint, for example `invalid_client` when it refused the credentials or
+   * `temporarily_unavailable` when it could not check them. Absent when something else answered.
+   */
+  readonly code?: string;
+  /** How many seconds to wait before the next attempt, when the server said so. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, details: { code?: string; retryAfterSeconds?: number } = {}) {
     super(message);
     this.name = 'AuthenticationError';
     this.status = status;
+    this.code = details.code;
+    this.retryAfterSeconds = details.retryAfterSeconds;
   }
 }
 

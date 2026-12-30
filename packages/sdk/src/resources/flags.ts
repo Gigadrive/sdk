@@ -1,0 +1,712 @@
+import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
+import type { HttpClient } from '../http-client';
+import { BaseResource } from './base-resource';
+import { resolveStorageApplicationId } from './storage-context';
+
+/** Selects the application whose flags a call is about. */
+export interface FlagScopeOptions {
+  /** Application UUID. Defaults to the client's application, `GIGADRIVE_APPLICATION_ID` in a deployment. */
+  applicationId?: string;
+}
+
+/** Selects one environment of the application. Rules, segments and keys belong to an environment. */
+export interface FlagEnvironmentOptions extends FlagScopeOptions {
+  /** Environment UUID, for example from {@link Flag.environments}. */
+  environmentId: string;
+}
+
+/** One page of a list. Pass `nextCursor` as `cursor` for the next page. It is `null` on the last one. */
+export interface FlagPage<T> {
+  items: T[];
+  nextCursor: string | null;
+}
+
+/** Selects a page of a list. */
+export interface FlagPageQuery {
+  /** Items per page, 1 to 100. Default 50. */
+  limit?: number;
+  /** The `nextCursor` of the previous page. */
+  cursor?: string;
+}
+
+/** One of the values that a flag can have. */
+export interface FlagVariation {
+  /** Used in rules. Lowercase letters, digits and hyphens. */
+  id: string;
+  name: string;
+  /** What your code gets: a boolean or a string, depending on the type of the flag. */
+  value: boolean | string;
+}
+
+/** What a flag is, for the whole application. */
+export interface FlagDefinition {
+  id: string;
+  /** The key that code asks for. */
+  key: string;
+  type: 'boolean' | 'string';
+  /** What the flag is decided for: one of your users or one of your organizations. */
+  unit: FlagUnitKind;
+  name: string;
+  description: string;
+  owner: string;
+  /** ISO 8601 date on which somebody should decide whether the flag is still needed. */
+  reviewOn: string | null;
+  variations: FlagVariation[];
+  /** Another one after every change of this definition. Name it as `expectedVersion`. */
+  version: string;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** An environment in which a flag has rules or a draft. */
+export interface FlagEnvironment {
+  id: string;
+  name: string;
+  slug: string;
+  /** `production`, `preview`, `custom` or `local`. */
+  type: string;
+  /** Changes when an erasure or a move to another organization makes earlier edits unusable. */
+  generation: string;
+  /** Newest revision of the flag here. 0 before the first publication. */
+  revision: number;
+  /** State in the newest rules. `null` before the first publication and once the flag is archived. */
+  state: 'on' | 'off' | null;
+  /** Version of the draft. 0 while there is none. */
+  draftVersion: number;
+  updatedAt: string;
+}
+
+/** A flag with the environments that have rules or a draft for it. */
+export interface Flag extends FlagDefinition {
+  environments: FlagEnvironment[];
+}
+
+/** Filters a list of flags. */
+export interface ListFlagsQuery extends FlagPageQuery {
+  /** Lists the archived flags instead of the active ones. */
+  archived?: boolean;
+}
+
+/** Fields that can still change after a flag was created. */
+interface FlagDetails {
+  /** What the flag changes. */
+  description?: string;
+  /** Who decides about it, for example a team. Name a role and not a person. */
+  owner?: string;
+  /** ISO 8601 date, or `null` for none. */
+  reviewOn?: string | null;
+  /** The values of the flag. A boolean flag without them gets `off` and `on`. */
+  variations?: FlagVariation[];
+}
+
+/** A new flag. Key, type and unit cannot be changed later. */
+export interface CreateFlagInput extends FlagDetails {
+  key: string;
+  type: 'boolean' | 'string';
+  unit: FlagUnitKind;
+  name: string;
+}
+
+/**
+ * Changes of a definition. Send all variations if you change them: the
+ * existing ones stay in their order with their IDs and values, and new ones go
+ * at the end.
+ */
+export interface UpdateFlagInput extends FlagDetails {
+  /** The `version` that the change is based on. */
+  expectedVersion: string;
+  name?: string;
+}
+
+/** Confirms what is given up by archiving a flag. */
+export interface ArchiveFlagInput {
+  /** The `version` that you loaded. */
+  expectedVersion: string;
+  /**
+   * What you loaded for each of {@link Flag.environments}, by environment ID.
+   * Leave out environments of the type `local`.
+   */
+  expectedEnvironments: Record<string, Pick<FlagEnvironment, 'generation' | 'revision' | 'draftVersion'>>;
+}
+
+/** A condition of a segment. */
+export type FlagSegmentCondition =
+  /** The ID is one of these. */
+  | { op: 'unit_in'; values: string[] }
+  | { op: 'equals'; attribute: string; value: FlagAttribute }
+  | { op: 'in'; attribute: string; values: FlagAttribute[] }
+  | { op: 'lt' | 'lte' | 'gt' | 'gte'; attribute: string; value: number };
+
+/** A condition of a rule or a rollout. It can name one version of a segment. */
+export type FlagCondition = FlagSegmentCondition | { op: 'segment'; id: string; version: number };
+
+/**
+ * The rules of a flag in one environment. They are checked in this order:
+ * `state`, `deny`, `allow`, `testGrants`, `rules`, `rollout`, default variation.
+ */
+export interface FlagRules {
+  /** While the flag is `off`, everybody gets the off variation, whatever the rules say. */
+  state: 'on' | 'off';
+  offVariation: string;
+  defaultVariation: string;
+  /** IDs that always get the off variation. */
+  deny: string[];
+  /** IDs that always get a variation. */
+  allow: { id: string; units: string[]; variation: string }[];
+  /**
+   * A variation for one ID for a short time. `expiresAt` is a Unix time in milliseconds. Rules that you load can
+   * have grants that ended meanwhile. Leave them out when you publish, or the call fails with the status `400`.
+   */
+  testGrants: { id: string; unitId: string; variation: string; expiresAt: number }[];
+  /** The first rule whose conditions all match decides. */
+  rules: { id: string; conditions: FlagCondition[]; variation: string }[];
+  /** Decides for everybody whom nothing above selected. */
+  rollout: {
+    id: string;
+    /** Another value draws new people. Keep it while you raise the percentage, so nobody loses the change. */
+    allocationId: string;
+    conditions: FlagCondition[];
+    /** Share of those who match the conditions, in hundredths of a percent. 2500 is 25 %. */
+    basisPoints: number;
+    /** How the drawn ones are shared out among variations. The weights add up to 10000. */
+    split: { variation: string; weight: number }[];
+  } | null;
+}
+
+/**
+ * Whether your code gets the published rules. In every state but `live` it gets
+ * its fallback: `unpublished` without any, `transferred` until the new
+ * organization of the application publishes, `unusable` when they are damaged.
+ */
+export type FlagServing = 'live' | 'unpublished' | 'transferred' | 'unusable';
+
+/** The published rules and the draft of a flag, with everything that a change has to name. */
+export interface FlagEnvironmentRules {
+  key: string;
+  type: 'boolean' | 'string';
+  unit: FlagUnitKind;
+  serving: FlagServing;
+  generation: string;
+  /** 0 before the first publication. */
+  revision: number;
+  rules: FlagRules | null;
+  draft: {
+    /** Raised by every save. Name it as `draftVersion`. */
+    version: number;
+    /** The revision that was live when the draft was started. */
+    baseRevision: number;
+    savedBy: string | null;
+    savedAt: string | null;
+    /** `null` when what was saved is damaged. */
+    rules: FlagRules | null;
+  } | null;
+}
+
+/** What a change was based on. The call fails with a `409` when it is no longer live. */
+export interface FlagRulesBase {
+  /** The `generation` that you loaded with the rules. */
+  generation: string;
+  /** The `revision` that you loaded. 0 before the first publication. */
+  expectedRevision: number;
+}
+
+/** What goes with a publication. */
+interface FlagPublicationDetails extends FlagRulesBase {
+  /** Why it changes, up to 500 characters. Do not name users here, because an erasure does not look here. */
+  comment?: string;
+  /** A new random value for each change. Repeating a call with the same key publishes only once. */
+  idempotencyKey?: string;
+}
+
+/** Rules to publish. They replace all rules of the flag in the environment. */
+export interface PublishFlagInput extends FlagPublicationDetails {
+  rules: FlagRules;
+}
+
+/** Rules to keep without publishing them. */
+export interface SaveFlagDraftInput extends FlagRulesBase {
+  /** The `version` of the draft that you loaded. 0 without one. */
+  draftVersion: number;
+  rules: FlagRules;
+}
+
+/** The draft to publish. */
+export interface PublishFlagDraftInput extends FlagPublicationDetails {
+  /** The `version` of the draft that you loaded. */
+  draftVersion: number;
+}
+
+/** The earlier rules to publish again. */
+export interface RollbackFlagInput extends FlagPublicationDetails {
+  /** The revision whose rules come back. */
+  toRevision: number;
+}
+
+/** What a publication did. */
+export interface FlagPublication {
+  /** New revision of the flag. */
+  revision: number;
+  epoch: number;
+  /** New revision of what your code reads: all flags of the environment together. */
+  snapshotRevision: number;
+  /** Whether this is the answer to an earlier call with the same `idempotencyKey`. */
+  replayed: boolean;
+}
+
+/** Rules to try out, and whom to decide for. */
+export interface PreviewFlagInput {
+  rules?: FlagRules;
+  /** What your code would pass. Nobody is looked up. */
+  context?: {
+    units?: Partial<Record<FlagUnitKind, string>>;
+    attributes?: Record<string, FlagAttribute>;
+  };
+}
+
+/** A decision of {@link FlagsResource.preview}. */
+export interface FlagPreviewDecision {
+  value: boolean | string;
+  /** What decided, for example `rule`, `rollout` or `default`. */
+  reason: string;
+  variation: string | null;
+  /** ID of the rule, allow entry, test grant or rollout. */
+  rule: string | null;
+  bucket: number | null;
+  variantBucket: number | null;
+}
+
+/** What rules would change. */
+export interface FlagPreview {
+  generation: string;
+  revision: number;
+  serving: FlagServing;
+  /** Parts of the rules that differ from what is live. */
+  changed: string[];
+  /** Bytes of all flags of the environment together. */
+  size: { before: number; after: number | null; limit: number };
+  /** `live` now, and `next` with the rules that you passed. */
+  decisions: { live: FlagPreviewDecision | null; next: FlagPreviewDecision | null };
+}
+
+/** One publication of a flag in an environment. */
+export interface FlagRevision {
+  revision: number;
+  /** For example `publish`, `rollback`, `advance` or `archive`. New ones may be added. */
+  action: string;
+  /** The revision that a rollback published again. */
+  restoredRevision: number | null;
+  publishedBy: string | null;
+  comment: string;
+  createdAt: string;
+}
+
+/** A step of a schedule. */
+export interface FlagScheduleStage {
+  /** Share of those whom the percentage of the flag is for, in hundredths of a percent. */
+  basisPoints: number;
+  /** How long the stage before has to be live. 0 for the first stage, which goes live at once. */
+  waitMinutes: number;
+  /** Whether somebody has to approve the stage once its time has come. `false` for the first stage. */
+  approval: boolean;
+}
+
+/** Raises the percentage of a flag step by step. */
+export interface FlagSchedule {
+  id: string;
+  /** Changes with every step. Name it when you pause, resume, approve or end the schedule. */
+  version: string;
+  status: 'running' | 'waiting' | 'paused' | 'completed' | 'ended';
+  /** Why it is paused or ended, for example `person` or `flag_changed`. New ones may be added. */
+  reason: string | null;
+  stages: FlagScheduleStage[];
+  /** Position in `stages` of the stage that is live, counted from 0. */
+  stage: number;
+  revision: number;
+  /** Revision of the flag before the schedule. Roll back to it to undo everything. */
+  baseRevision: number;
+  /** Whether the history still has the rules of `baseRevision`. */
+  canRollBack: boolean;
+  dueAt: string | null;
+  /** Whether the next stage should be live already. */
+  isLate: boolean;
+  /** While it is paused: whether the live rules still belong to it. `null` otherwise. */
+  canResume: boolean | null;
+  authorizedBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /** What happened to it, newest first. */
+  events: {
+    id: string;
+    /** For example `started`, `advanced` or `paused`. New ones may be added. */
+    kind: string;
+    stage: number;
+    revision: number;
+    reason: string | null;
+    actorId: string | null;
+    createdAt: string;
+  }[];
+}
+
+/** The plan of a new schedule. It cannot be changed later. */
+export interface StartFlagScheduleInput extends FlagPublicationDetails {
+  stages: FlagScheduleStage[];
+}
+
+/** A group that several flags of an environment use, without its conditions. */
+export interface FlagSegmentSummary {
+  id: string;
+  /** Flags keep the version that their rules name. */
+  version: number;
+  name: string;
+  unit: FlagUnitKind;
+  savedBy: string | null;
+  /** When this version was saved. */
+  createdAt: string;
+}
+
+/** A segment with its conditions. All of them have to match. */
+export interface FlagSegment extends FlagSegmentSummary {
+  conditions: FlagSegmentCondition[];
+}
+
+/** A new segment. Its unit cannot be changed later. */
+export interface CreateFlagSegmentInput {
+  /** The `generation` that you loaded with the segments or rules. */
+  generation: string;
+  name: string;
+  unit: FlagUnitKind;
+  conditions: FlagSegmentCondition[];
+}
+
+/** A new version of a segment. */
+export interface SaveFlagSegmentInput extends CreateFlagSegmentInput {
+  /** The newest version when you loaded the segment. */
+  expectedVersion: number;
+}
+
+/** Whether the Functions of an environment may read its flags. */
+export interface FlagAccess {
+  functions: boolean;
+  grantedBy: string | null;
+  grantedAt: string | null;
+}
+
+/** A key that reads the flags of one environment. */
+export interface FlagKey {
+  id: string;
+  name: string;
+  /** The last characters of the secret, to tell keys apart. */
+  hint: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  /** When a rotation replaced the key. It works until `expiresAt`. */
+  replacedAt: string | null;
+  /** To the hour. */
+  lastUsedAt: string | null;
+  createdBy: string | null;
+  createdAt: string;
+}
+
+/** A new key with its secret, which is never shown again. */
+export interface FlagKeyWithSecret extends FlagKey {
+  secret: string;
+}
+
+/**
+ * Feature flags over REST: define flags, publish rules, and manage segments,
+ * schedules and keys.
+ *
+ * This is for scripts and tools. To read flags in your application, use
+ * `createFlags()` from `@gigadrive/sdk/flags`.
+ *
+ * Changes to flags, rules, schedules and segments name what they are based on,
+ * such as `expectedRevision`. If somebody else changed it in the meantime, the
+ * call throws an `ApiError` with the status `409` and nothing changes. Changes
+ * to keys and to the access of Functions do not check a version. A key can be
+ * replaced only once, and another `rotateKey` fails with the status `409`.
+ */
+export class FlagsResource extends BaseResource {
+  constructor(
+    httpClient: HttpClient,
+    private readonly defaultApplicationId?: string
+  ) {
+    super(httpClient);
+  }
+
+  private application(options: FlagScopeOptions | undefined): string {
+    return `/applications/${encodeURIComponent(
+      resolveStorageApplicationId(this.defaultApplicationId, options?.applicationId)
+    )}`;
+  }
+
+  private definition(key: string, options: FlagScopeOptions | undefined): string {
+    return `${this.application(options)}/flags/${encodeURIComponent(key)}`;
+  }
+
+  private environment(options: FlagEnvironmentOptions): string {
+    return `${this.application(options)}/environments/${encodeURIComponent(options.environmentId)}`;
+  }
+
+  private rules(key: string, options: FlagEnvironmentOptions): string {
+    return `${this.environment(options)}/flags/${encodeURIComponent(key)}`;
+  }
+
+  /** Lists the flags of an application in the order of their keys. */
+  async list(query: ListFlagsQuery = {}, options?: FlagScopeOptions): Promise<FlagPage<Flag>> {
+    return this.httpClient.get(`${this.application(options)}/flags`, { query: { ...query } });
+  }
+
+  /** Fetches one flag with the environments that have rules or a draft for it. */
+  async get(key: string, options?: FlagScopeOptions): Promise<Flag> {
+    return this.httpClient.get(this.definition(key, options));
+  }
+
+  /** Defines a flag. Your code gets its fallback until you publish rules in the environment. */
+  async create(input: CreateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
+    return this.httpClient.post(`${this.application(options)}/flags`, input);
+  }
+
+  /** Changes what a flag is called, who owns it and which variations it offers. No environment changes what it decides. */
+  async update(key: string, input: UpdateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
+    return this.httpClient.patch(this.definition(key, options), input);
+  }
+
+  /**
+   * Retires a flag in every environment for good. Your code gets its fallback
+   * from then on, so remove the flag from the code first. Nobody can use the
+   * key again.
+   */
+  async archive(key: string, input: ArchiveFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
+    return this.httpClient.post(`${this.definition(key, options)}/archive`, input);
+  }
+
+  /**
+   * Removes one ID from the live rules, drafts, segments and history of every
+   * environment, for example when a person asks you to delete their data.
+   * Repeat the call if it fails.
+   */
+  async eraseTarget(
+    target: { unit: FlagUnitKind; unitId: string },
+    options?: FlagScopeOptions
+  ): Promise<{ flags: number; environmentIds: string[] }> {
+    return this.httpClient.post(`${this.application(options)}/flag-targets/erase`, target);
+  }
+
+  /** Fetches the published rules and the draft of a flag in one environment. */
+  async getRules(key: string, options: FlagEnvironmentOptions): Promise<FlagEnvironmentRules> {
+    return this.httpClient.get(this.rules(key, options));
+  }
+
+  /** Replaces the rules of a flag in one environment. Running code picks them up without a deployment. */
+  async publish(key: string, input: PublishFlagInput, options: FlagEnvironmentOptions): Promise<FlagPublication> {
+    return this.httpClient.post(`${this.rules(key, options)}/publish`, input);
+  }
+
+  /** Checks rules as {@link publish} would and keeps them without changing what your code gets. */
+  async saveDraft(
+    key: string,
+    input: SaveFlagDraftInput,
+    options: FlagEnvironmentOptions
+  ): Promise<{ version: number; baseRevision: number }> {
+    return this.httpClient.put(`${this.rules(key, options)}/draft`, input);
+  }
+
+  /** Makes the draft live and removes it. */
+  async publishDraft(
+    key: string,
+    input: PublishFlagDraftInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagPublication> {
+    return this.httpClient.post(`${this.rules(key, options)}/draft/publish`, input);
+  }
+
+  /** Removes the draft. The published rules stay. */
+  async discardDraft(
+    key: string,
+    draft: { generation: string; draftVersion: number },
+    options: FlagEnvironmentOptions
+  ): Promise<void> {
+    await this.httpClient.delete(`${this.rules(key, options)}/draft`, { query: { ...draft } });
+  }
+
+  /** Publishes the rules of an earlier revision again, as a new one. Only this flag changes. */
+  async rollback(key: string, input: RollbackFlagInput, options: FlagEnvironmentOptions): Promise<FlagPublication> {
+    return this.httpClient.post(`${this.rules(key, options)}/rollback`, input);
+  }
+
+  /** Compares rules with the live ones and decides for one context with both. Nothing changes. */
+  async preview(key: string, input: PreviewFlagInput, options: FlagEnvironmentOptions): Promise<FlagPreview> {
+    return this.httpClient.post(`${this.rules(key, options)}/preview`, input);
+  }
+
+  /** Lists what was published in one environment, newest first. */
+  async listRevisions(
+    key: string,
+    query: FlagPageQuery,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagPage<FlagRevision & { hasRules: boolean }>> {
+    return this.httpClient.get(`${this.rules(key, options)}/revisions`, { query: { ...query } });
+  }
+
+  /** Fetches one publication. Its rules are `null` for an archived flag and once the history no longer has them. */
+  async getRevision(
+    key: string,
+    revision: number,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagRevision & { rules: FlagRules | null }> {
+    return this.httpClient.get(`${this.rules(key, options)}/revisions/${String(revision)}`);
+  }
+
+  private async schedule(request: Promise<{ schedule: FlagSchedule | null }>): Promise<FlagSchedule | null> {
+    return (await request).schedule;
+  }
+
+  /** Fetches the newest schedule of a flag, also when it is over. `null` when there never was one. */
+  async getSchedule(key: string, options: FlagEnvironmentOptions): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.get(`${this.rules(key, options)}/schedule`));
+  }
+
+  /**
+   * Publishes the first stage now and the others later, each after its wait.
+   * The flag has to be on with a percentage, and everybody who is in stays in.
+   */
+  async startSchedule(
+    key: string,
+    input: StartFlagScheduleInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule`, input));
+  }
+
+  /** Keeps the live percentage until somebody resumes the schedule. */
+  async pauseSchedule(
+    key: string,
+    step: { version: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/pause`, step));
+  }
+
+  /** Goes on from the live rules. The whole wait of the next stage starts again. */
+  async resumeSchedule(
+    key: string,
+    step: FlagRulesBase & { version: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/resume`, step));
+  }
+
+  /** Publishes a stage that needs an approval, once its time has come. */
+  async approveSchedule(
+    key: string,
+    step: { version: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/approve`, step));
+  }
+
+  /** Ends the schedule and keeps the live percentage. */
+  async endSchedule(
+    key: string,
+    step: { version: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSchedule | null> {
+    return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/end`, step));
+  }
+
+  /** Lists the newest version of every segment, with the flags that use one. */
+  async listSegments(
+    query: FlagPageQuery,
+    options: FlagEnvironmentOptions
+  ): Promise<
+    FlagPage<FlagSegmentSummary & { usedBy: { key: string; version: number; source: 'live' | 'draft' }[] }> & {
+      generation: string;
+    }
+  > {
+    return this.httpClient.get(`${this.environment(options)}/flag-segments`, { query: { ...query } });
+  }
+
+  /** Fetches the newest version of a segment, or the one that you name. Damaged conditions are `null`. */
+  async getSegment(
+    segmentId: string,
+    query: { version?: number },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSegmentSummary & { generation: string; conditions: FlagSegmentCondition[] | null }> {
+    return this.httpClient.get(`${this.environment(options)}/flag-segments/${encodeURIComponent(segmentId)}`, {
+      query: { ...query },
+    });
+  }
+
+  /** Saves a group that several flags can name in a condition. */
+  async createSegment(input: CreateFlagSegmentInput, options: FlagEnvironmentOptions): Promise<FlagSegment> {
+    return this.httpClient.post(`${this.environment(options)}/flag-segments`, input);
+  }
+
+  /** Adds a version to a segment. Flags keep the one they use until you publish rules that name the new one. */
+  async saveSegmentVersion(
+    segmentId: string,
+    input: SaveFlagSegmentInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagSegment> {
+    return this.httpClient.post(
+      `${this.environment(options)}/flag-segments/${encodeURIComponent(segmentId)}/versions`,
+      input
+    );
+  }
+
+  /** Deletes every version of a segment. Fails while published rules or a draft use it. */
+  async deleteSegment(
+    segmentId: string,
+    segment: { generation: string; expectedVersion: number },
+    options: FlagEnvironmentOptions
+  ): Promise<void> {
+    await this.httpClient.delete(`${this.environment(options)}/flag-segments/${encodeURIComponent(segmentId)}`, {
+      query: { ...segment },
+    });
+  }
+
+  /** Tells whether the Functions of an environment may read its flags. */
+  async getAccess(options: FlagEnvironmentOptions): Promise<FlagAccess> {
+    return this.httpClient.get(`${this.environment(options)}/flag-access`);
+  }
+
+  /**
+   * Allows the Functions of an environment to read its flags, or stops it. They
+   * need no key and no new deployment. Only owners and admins can do this.
+   */
+  async setAccess(access: { functions: boolean }, options: FlagEnvironmentOptions): Promise<FlagAccess> {
+    return this.httpClient.put(`${this.environment(options)}/flag-access`, access);
+  }
+
+  /** Lists the keys that work, newest first, and then the newest of those that ended. Never the secrets. */
+  async listKeys(options: FlagEnvironmentOptions): Promise<{ items: FlagKey[] }> {
+    return this.httpClient.get(`${this.environment(options)}/flag-keys`);
+  }
+
+  /**
+   * Creates a key for a server that does not run on Gigadrive Network. Store
+   * its `secret` now, because it is never shown again. Only owners and admins
+   * can do this.
+   */
+  async createKey(
+    input: { name: string; expiresAt: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagKeyWithSecret> {
+    return this.httpClient.post(`${this.environment(options)}/flag-keys`, input);
+  }
+
+  /** Creates a key with the same name and ends the old one after `overlapHours`, 24 by default. */
+  async rotateKey(
+    keyId: string,
+    input: { expiresAt: string; overlapHours?: number },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagKeyWithSecret> {
+    return this.httpClient.post(`${this.environment(options)}/flag-keys/${encodeURIComponent(keyId)}/rotate`, input);
+  }
+
+  /** Ends a key at once. */
+  async revokeKey(keyId: string, options: FlagEnvironmentOptions): Promise<void> {
+    await this.httpClient.delete(`${this.environment(options)}/flag-keys/${encodeURIComponent(keyId)}`);
+  }
+}

@@ -40,6 +40,9 @@ jobs:
       - name: Verify the packed flag evaluator
         run: pnpm test:flag-evaluator-package
 
+      - name: Verify the packed flags client
+        run: pnpm test:flags-package
+
       - name: Tests
         run: pnpm test
 

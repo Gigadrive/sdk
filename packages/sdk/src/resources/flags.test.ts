@@ -1,0 +1,200 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ConfigurationError } from '../errors';
+import type { HttpClient } from '../http-client';
+import { paginate } from '../pagination';
+import { type FlagRules, FlagsResource } from './flags';
+
+const http = { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() };
+type Method = keyof typeof http;
+const flags = new FlagsResource(http as unknown as HttpClient, 'app 1');
+
+const FLAGS = '/applications/app%201/flags';
+const ENVIRONMENT = '/applications/app%201/environments/env%2F1';
+const RULES = `${ENVIRONMENT}/flags/new-checkout`;
+const where = { environmentId: 'env/1' };
+const base = { generation: 'g1', expectedRevision: 3 };
+const rules: FlagRules = {
+  state: 'on',
+  offVariation: 'off',
+  defaultVariation: 'off',
+  deny: [],
+  allow: [],
+  testGrants: [],
+  rules: [{ id: 'pro', conditions: [{ op: 'equals', attribute: 'plan', value: 'pro' }], variation: 'on' }],
+  rollout: null,
+};
+
+beforeEach(() => {
+  for (const mock of Object.values(http)) mock.mockReset().mockResolvedValue({ answer: true });
+});
+
+describe('FlagsResource', () => {
+  const create = { key: 'new-checkout', type: 'boolean', unit: 'user', name: 'New checkout' } as const;
+  const update = { expectedVersion: 'v1', name: 'Checkout' };
+  const archive = {
+    expectedVersion: 'v1',
+    expectedEnvironments: { 'env-1': { generation: 'g1', revision: 3, draftVersion: 0 } },
+  };
+  const draft = { ...base, draftVersion: 2 };
+  const segment = { generation: 'g1', name: 'Pilots', unit: 'user', conditions: [] } as const;
+  const newSegment = { ...segment, conditions: [...segment.conditions] };
+  const key = { name: 'Checkout server', expiresAt: '2027-03-31T12:00:00.000Z' };
+
+  it.each<[string, () => Promise<unknown>, Method, string, unknown?]>([
+    ['list', () => flags.list({ archived: true }), 'get', FLAGS, { query: { archived: true } }],
+    ['get', () => flags.get('new-checkout'), 'get', `${FLAGS}/new-checkout`],
+    ['create', () => flags.create(create), 'post', FLAGS, create],
+    ['update', () => flags.update('new-checkout', update), 'patch', `${FLAGS}/new-checkout`, update],
+    ['archive', () => flags.archive('new-checkout', archive), 'post', `${FLAGS}/new-checkout/archive`, archive],
+    [
+      'eraseTarget',
+      () => flags.eraseTarget({ unit: 'user', unitId: 'ann' }),
+      'post',
+      '/applications/app%201/flag-targets/erase',
+      { unit: 'user', unitId: 'ann' },
+    ],
+    ['getRules', () => flags.getRules('new-checkout', where), 'get', RULES],
+    [
+      'publish',
+      () => flags.publish('new-checkout', { ...base, rules, idempotencyKey: 'one' }, where),
+      'post',
+      `${RULES}/publish`,
+      { ...base, rules, idempotencyKey: 'one' },
+    ],
+    [
+      'saveDraft',
+      () => flags.saveDraft('new-checkout', { ...draft, rules }, where),
+      'put',
+      `${RULES}/draft`,
+      { ...draft, rules },
+    ],
+    ['publishDraft', () => flags.publishDraft('new-checkout', draft, where), 'post', `${RULES}/draft/publish`, draft],
+    [
+      'rollback',
+      () => flags.rollback('new-checkout', { ...base, toRevision: 1 }, where),
+      'post',
+      `${RULES}/rollback`,
+      { ...base, toRevision: 1 },
+    ],
+    [
+      'preview',
+      () => flags.preview('new-checkout', { rules, context: { units: { user: 'ann' } } }, where),
+      'post',
+      `${RULES}/preview`,
+      { rules, context: { units: { user: 'ann' } } },
+    ],
+    [
+      'listRevisions',
+      () => flags.listRevisions('new-checkout', { limit: 10, cursor: '4' }, where),
+      'get',
+      `${RULES}/revisions`,
+      { query: { limit: 10, cursor: '4' } },
+    ],
+    ['getRevision', () => flags.getRevision('new-checkout', 2, where), 'get', `${RULES}/revisions/2`],
+    ['listSegments', () => flags.listSegments({}, where), 'get', `${ENVIRONMENT}/flag-segments`, { query: {} }],
+    [
+      'getSegment',
+      () => flags.getSegment('s1', { version: 2 }, where),
+      'get',
+      `${ENVIRONMENT}/flag-segments/s1`,
+      { query: { version: 2 } },
+    ],
+    ['createSegment', () => flags.createSegment(newSegment, where), 'post', `${ENVIRONMENT}/flag-segments`, newSegment],
+    [
+      'saveSegmentVersion',
+      () => flags.saveSegmentVersion('s1', { ...newSegment, expectedVersion: 1 }, where),
+      'post',
+      `${ENVIRONMENT}/flag-segments/s1/versions`,
+      { ...newSegment, expectedVersion: 1 },
+    ],
+    ['getAccess', () => flags.getAccess(where), 'get', `${ENVIRONMENT}/flag-access`],
+    [
+      'setAccess',
+      () => flags.setAccess({ functions: true }, where),
+      'put',
+      `${ENVIRONMENT}/flag-access`,
+      { functions: true },
+    ],
+    ['listKeys', () => flags.listKeys(where), 'get', `${ENVIRONMENT}/flag-keys`],
+    ['createKey', () => flags.createKey(key, where), 'post', `${ENVIRONMENT}/flag-keys`, key],
+    [
+      'rotateKey',
+      () => flags.rotateKey('k1', { expiresAt: key.expiresAt, overlapHours: 0 }, where),
+      'post',
+      `${ENVIRONMENT}/flag-keys/k1/rotate`,
+      { expiresAt: key.expiresAt, overlapHours: 0 },
+    ],
+  ])('%s asks the matching endpoint and returns its answer', async (_name, call, method, path, sent) => {
+    await expect(call()).resolves.toEqual({ answer: true });
+    expect(http[method].mock.calls).toEqual([sent === undefined ? [path] : [path, sent]]);
+    const others = Object.entries(http).filter(([name]) => name !== method);
+    expect(others.flatMap(([, mock]) => mock.mock.calls)).toEqual([]);
+  });
+
+  it.each<[string, () => Promise<unknown>, string, unknown?]>([
+    [
+      'discardDraft',
+      () => flags.discardDraft('new-checkout', { generation: 'g1', draftVersion: 2 }, where),
+      `${RULES}/draft`,
+      { query: { generation: 'g1', draftVersion: 2 } },
+    ],
+    [
+      'deleteSegment',
+      () => flags.deleteSegment('s1', { generation: 'g1', expectedVersion: 2 }, where),
+      `${ENVIRONMENT}/flag-segments/s1`,
+      { query: { generation: 'g1', expectedVersion: 2 } },
+    ],
+    ['revokeKey', () => flags.revokeKey('k1', where), `${ENVIRONMENT}/flag-keys/k1`],
+  ])('%s answers nothing', async (_name, call, path, sent) => {
+    await expect(call()).resolves.toBeUndefined();
+    expect(http.delete.mock.calls).toEqual([sent === undefined ? [path] : [path, sent]]);
+  });
+
+  it('returns the schedule itself', async () => {
+    const schedule = { id: 's1', version: 'v1', status: 'running' };
+    const step = { version: 'v1' };
+    const stages = [
+      { basisPoints: 1000, waitMinutes: 0, approval: false },
+      { basisPoints: 10_000, waitMinutes: 60, approval: true },
+    ];
+    http.get.mockResolvedValue({ schedule: null });
+    http.post.mockResolvedValue({ schedule });
+    await expect(flags.getSchedule('new-checkout', where)).resolves.toBeNull();
+    await expect(flags.startSchedule('new-checkout', { ...base, stages }, where)).resolves.toEqual(schedule);
+    await flags.pauseSchedule('new-checkout', step, where);
+    await flags.resumeSchedule('new-checkout', { ...base, ...step }, where);
+    await flags.approveSchedule('new-checkout', step, where);
+    await flags.endSchedule('new-checkout', step, where);
+    expect(http.get.mock.calls).toEqual([[`${RULES}/schedule`]]);
+    expect(http.post.mock.calls).toEqual([
+      [`${RULES}/schedule`, { ...base, stages }],
+      [`${RULES}/schedule/pause`, step],
+      [`${RULES}/schedule/resume`, { ...base, ...step }],
+      [`${RULES}/schedule/approve`, step],
+      [`${RULES}/schedule/end`, step],
+    ]);
+  });
+
+  it('goes through all pages, also when the last one names no cursor with null', async () => {
+    http.get
+      .mockResolvedValueOnce({ items: [{ key: 'a' }], nextCursor: 'a' })
+      .mockResolvedValueOnce({ items: [{ key: 'b' }], nextCursor: null });
+    const keys: string[] = [];
+    for await (const { key } of paginate((cursor) => flags.list({ cursor }))) keys.push(key);
+    expect(keys).toEqual(['a', 'b']);
+    expect(http.get.mock.calls.map(([, options]) => options)).toEqual([
+      { query: { cursor: undefined } },
+      { query: { cursor: 'a' } },
+    ]);
+  });
+
+  it('takes the application of the call before that of the client, and needs one', async () => {
+    await flags.get('a', { applicationId: 'app 2' });
+    expect(http.get).toHaveBeenCalledWith('/applications/app%202/flags/a');
+    const none = new FlagsResource(http as unknown as HttpClient);
+    await expect(none.get('a')).rejects.toBeInstanceOf(ConfigurationError);
+    await expect(none.getRules('a', where)).rejects.toBeInstanceOf(ConfigurationError);
+    expect(http.get).toHaveBeenCalledTimes(1);
+  });
+});
