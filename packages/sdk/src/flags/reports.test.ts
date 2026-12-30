@@ -43,6 +43,24 @@ const snapshot = JSON.stringify({
         ],
       },
     },
+    {
+      key: 'for-pro',
+      id: 'flag-2',
+      state: 'on',
+      type: 'string',
+      unit: 'user',
+      variations: [
+        { id: 'control', value: 'old' },
+        { id: 'new', value: 'new' },
+      ],
+      offVariation: 'control',
+      defaultVariation: 'control',
+      deny: [],
+      allow: [],
+      testGrants: [],
+      rules: [{ id: 'pro', conditions: [{ op: 'equals', attribute: 'plan', value: 'pro' }], variation: 'new' }],
+      rollout: null,
+    },
   ],
 });
 
@@ -536,6 +554,15 @@ describe('reports', () => {
     expect(first.taken()).toEqual([]);
   });
 
+  it('fit what a request started with, also when its attributes change', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    const context = { units: { user: 'ann' }, attributes: { plan: 'free' } };
+    const request = await flags.forRequest(context);
+    context.attributes.plan = 'pro';
+    expect(await request.decide('for-pro', 'old')).toMatchObject({ value: 'old', reason: 'default' });
+  });
+
   it('are about whoever the request started with', async () => {
     const api = createApi();
     const { flags } = withKey(api);
@@ -546,6 +573,24 @@ describe('reports', () => {
     request.converted('order', { id: '1' });
     await flags.flush();
     expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }, { units: { user: 'ann' } }]);
+  });
+
+  it('do not throw when the key cannot be found any more', async () => {
+    let isGone = false;
+    const errors: string[] = [];
+    const flags = createFlags({
+      get key(): string {
+        if (isGone) throw new Error('The vault is closed');
+        return 'gdnet_flags_vault';
+      },
+      fetch: createApi().fetch,
+      onError: ({ code }) => errors.push(code),
+    });
+    isGone = true;
+    flags.converted('order', { id: '1', ...ANN });
+    flags.exposed({ receipt: receipt('ann') });
+    expect(await flags.decide('layout', 'old', ANN)).toMatchObject({ value: 'old', error: 'not_configured' });
+    expect(errors).toEqual(['not_configured']);
   });
 
   it('go to the environment that decided, also when each question about the key has another answer', async () => {

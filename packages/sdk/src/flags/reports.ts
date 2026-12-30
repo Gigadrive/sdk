@@ -129,8 +129,8 @@ const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): 
 /** An event as the API takes it. It knows the environment from the credential. */
 const sentPart = (report: FlagReport): object => {
   if (report.kind === 'conversion') return report;
-  const { environment: _environment, ...event } = report;
-  return event;
+  const { kind, at, source, flag, unit, epoch, allocation, variation } = report;
+  return { kind, at, source, flag, unit, epoch, allocation, variation };
 };
 
 /** What makes two exposures the same. Null for a conversion, whose ID says it. */

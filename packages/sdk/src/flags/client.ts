@@ -363,9 +363,14 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   };
 
   const findSource = () => {
-    const credential = findCredential(options);
-    const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
-    return credential && flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
+    try {
+      const credential = findCredential(options);
+      const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
+      return credential && flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
+    } catch {
+      // An option can be a getter that does not find the key any more. Then there is none.
+      return null;
+    }
   };
 
   const readFrom = async (

@@ -122,16 +122,20 @@ const attempt = (read: () => unknown): unknown => {
   }
 };
 
-/** A context of its own, with IDs that were read once. What cannot be read is left out, so only flags that need it notice. */
+/**
+ * A context of its own, whose fields were read once. So a caller can use the object again for somebody else. What
+ * cannot be read is left out, so only flags that need it notice.
+ */
 export const copyContext = (context: unknown): FlagContext => {
-  const [given, attributes] = (['units', 'attributes'] as const).map((field) =>
-    attempt(() => contextField(context, field))
-  );
-  const units = FLAG_UNIT_KINDS.filter((kind) => isRecord(given) && Object.hasOwn(given, kind)).map((kind) => [
-    kind,
-    attempt(() => (given as Record<string, unknown>)[kind]),
-  ]);
-  return { units: Object.fromEntries(units), attributes: attributes as FlagContext['attributes'] };
+  const copyOf = (field: keyof FlagContext, names: (given: Record<string, unknown>) => readonly string[]): unknown =>
+    attempt(() => {
+      const given = contextField(context, field);
+      return Object.fromEntries(names(given).map((name) => [name, attempt(() => given[name])]));
+    });
+  return {
+    units: copyOf('units', (given) => FLAG_UNIT_KINDS.filter((kind) => Object.hasOwn(given, kind))),
+    attributes: copyOf('attributes', (given) => Object.getOwnPropertyNames(given)),
+  } as FlagContext;
 };
 
 /** The ID that a flag is decided for. Null when it needs none or gets none that is valid. */
