@@ -11,6 +11,15 @@ import {
 } from './evaluate';
 import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
+  isReportId,
+  type ConversionEvent,
+  type ExposureOptions,
+  type FlagReceipt,
+  type FlagReport,
+  type FlagReportSource,
+  type ReportHandlers,
+} from './reports';
+import {
   canonicalUrl,
   flagSource,
   REQUEST_MS,
@@ -20,6 +29,7 @@ import {
   type FlagReading,
   type WaitUntil,
 } from './source';
+import type { DecodedFlagSnapshot } from './wire';
 
 const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
@@ -86,6 +96,11 @@ export interface FlagResult<T> extends Omit<FlagDecision<FlagValue>, 'value' | '
   readonly freshness: FlagFreshness;
   /** Why the latest attempt to read the rules failed, or `null` when it did not. */
   readonly error: FlagsErrorCode | null;
+  /**
+   * What `exposed()` reports. It is there when a percentage picked the variation and the rules are live, which is when
+   * an experiment can count it. Everything else is `null`, for example a value from a rule or a test grant.
+   */
+  readonly receipt: FlagReceipt | null;
 }
 
 /** Decides flags. No method rejects: whatever goes wrong, you get a value. */
@@ -126,8 +141,25 @@ export interface FlagReader {
   ): Promise<FlagResult<ServedValue<Value>>>;
 }
 
+/**
+ * Tells experiments what happened. It is for a server only, returns at once and never throws. Events wait in memory
+ * for up to two seconds and are sent together. Without a running experiment about them, or when the credential cannot
+ * report, they are dropped. Report only about people who agreed to it.
+ */
+export interface FlagReporter {
+  /**
+   * Reports that somebody saw or used the variation of a decision, also when it is the control. Call it where that
+   * happens, not where you decide: an experiment compares only those who were exposed.
+   *
+   * @param decision - From `decide()`. Nothing is reported when its `receipt` is `null`.
+   */
+  exposed(decision: Pick<FlagResult<unknown>, 'receipt'>, options?: ExposureOptions): void;
+  /** Reports that something happened that experiments measure under the name `metric`. */
+  converted(metric: string, event: ConversionEvent): void;
+}
+
 /** Decides flags with the rules and the context of one request. */
-export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
+export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader, FlagReporter {
   /**
    * Decides the flags of `clientFlags` for the browser of this request. The result has only values: no rules, reasons
    * or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that others share.
@@ -136,7 +168,7 @@ export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagVal
 }
 
 /** The feature flags of one environment. */
-export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
+export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader, FlagReporter {
   /**
    * Pins the current rules, so that all decisions of a request agree even when somebody publishes meanwhile.
    * Pinned rules still end with the credential and after 24 hours without a confirmation.
@@ -144,6 +176,18 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
    * @param context - Used by every decision that does not pass its own.
    */
   forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<RequestFlags<Client>>;
+  /**
+   * Deletes what was reported about a user or an organization in this environment, and keeps experiments from counting
+   * anything that happened before. Wait for it when somebody withdraws their consent, and stop reporting about them.
+   *
+   * @throws {@link FlagsError} when the API did not confirm it. Try again then.
+   */
+  withdraw(units: NonNullable<FlagContext['units']>): Promise<void>;
+  /**
+   * Sends what was reported and waits for the answer, at most a few seconds. It never rejects. Call it before a process
+   * ends that has no `waitUntil`, for example in a script.
+   */
+  flush(): Promise<void>;
 }
 
 /** `fetch` drops spaces and line breaks at the end of a header, so with and without them it is the same key. */
@@ -206,14 +250,28 @@ const readClientFlags = (clientFlags: FlagsOptions['clientFlags'] = {}): Readonl
     );
   });
 
+/** Who has to be exposed for an experiment to count a decision, and to what. */
+const receiptOf = (
+  { flags, epoch }: DecodedFlagSnapshot,
+  key: string,
+  { reason, variation }: FlagDecision<FlagValue>,
+  { units }: FlagContext
+): FlagReceipt | null => {
+  if (reason !== 'rollout' || variation === null) return null;
+  const flag = flags.find((entry) => entry.key === key);
+  const id = flag && flag.state !== 'archived' ? units?.[flag.unit] : undefined;
+  if (!flag || flag.state !== 'on' || !flag.rollout || id === undefined) return null;
+  return { flag: key, unit: { kind: flag.unit, id }, epoch, allocation: flag.rollout.allocationId, variation };
+};
+
 /** Logs a problem once, and again after it was over. */
-const createLogger = () => {
+const createLogger = (consequence: string) => {
   let logged: FlagsErrorCode | null = null;
   return {
     report: (error: FlagsError) => {
       if (error.code === logged) return;
       logged = error.code;
-      console.warn(`[@gigadrive/sdk] ${error.message}. Decisions use the last known rules, or your fallbacks.`);
+      console.warn(`[@gigadrive/sdk] ${error.message}. ${consequence}`);
     },
     reset: () => {
       logged = null;
@@ -259,20 +317,25 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
-  const logger = createLogger();
+  const logger = createLogger('Decisions use the last known rules, or your fallbacks.');
+  const reportLogger = createLogger('Decisions are not affected.');
   let reported: FlagsError | null = null;
+
+  const tell = (error: FlagsError, { report: log }: typeof logger): void => {
+    const { onError } = options;
+    if (!onError) return log(error);
+    // Neither a handler that throws nor one that rejects may disturb a decision.
+    void Promise.resolve(error)
+      .then(onError)
+      .catch(() => undefined);
+  };
 
   /** Tells about each failure once, however many decisions it touched. */
   const report = (error: FlagsError | null): void => {
     if (error === reported) return;
     reported = error;
     if (error === null) return logger.reset();
-    if (!options.onError) return logger.report(error);
-    const { onError } = options;
-    // Neither a handler that throws nor one that rejects may disturb a decision.
-    void Promise.resolve(error)
-      .then(onError)
-      .catch(() => undefined);
+    tell(error, logger);
   };
 
   const background = (work: Promise<unknown>): boolean => {
@@ -289,14 +352,18 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     }
   };
 
-  const read = async ({ signal }: FlagCallOptions = {}): Promise<FlagReading> => {
+  const findSource = () => {
     const credential = findCredential(options);
     const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
-    if (!credential) {
+    return credential && flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
+  };
+
+  const read = async ({ signal }: FlagCallOptions = {}): Promise<FlagReading> => {
+    const source = findSource();
+    if (!source) {
       report(missing);
       return { rules: null, error: missing };
     }
-    const source = flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
     const reading = await source.read({
       timeoutMs,
       signal,
@@ -335,13 +402,16 @@ export function createFlags(options: FlagsOptions = {}): Flags {
           revision: null,
           freshness: 'none',
           error: problem?.code ?? null,
+          receipt: null,
         };
       }
+      const freshness = after.age < STALE_MS && problem === null ? 'live' : 'stale';
       return {
         ...decision,
         revision: rules.revision,
-        freshness: after.age < STALE_MS && problem === null ? 'live' : 'stale',
+        freshness,
         error: problem?.code ?? null,
+        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, context) : null,
       };
     };
     return {
@@ -354,8 +424,56 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     };
   };
 
+  const handlers: ReportHandlers = {
+    background,
+    onResult: (error) => (error ? tell(error, reportLogger) : reportLogger.reset()),
+  };
+
+  const reporterOf = (defaultUnits: FlagContext['units'] = {}): FlagReporter => {
+    const add = (options: ExposureOptions, reportAt: (at: number, source: FlagReportSource) => FlagReport | null) => {
+      const from = findSource();
+      if (!from) return report(missing);
+      const at = Math.floor(options.at?.getTime() ?? from.now());
+      const event = Number.isSafeInteger(at) ? reportAt(at, options.source ?? 'server') : null;
+      if (event) from.reports.add(event, handlers);
+      else tell(new FlagsError('invalid_report'), reportLogger);
+    };
+    return {
+      exposed: ({ receipt }, options = {}) => {
+        if (receipt === null) return;
+        add(options, (at, source) => {
+          const { flag, unit, epoch, allocation, variation } = receipt;
+          const isValid = [flag, unit.id, allocation, variation].every(isReportId);
+          return isValid ? { kind: 'exposure', at, source, flag, unit, epoch, allocation, variation } : null;
+        });
+      },
+      converted: (metric, { id, units: { user, organization } = defaultUnits, ...options }) => {
+        add(options, (at, source) => {
+          const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+          const ids = Object.values(units);
+          const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
+          return isValid ? { kind: 'conversion', at, source, id, metric, units } : null;
+        });
+      },
+    };
+  };
+
   return {
     ...readerOf(read),
+    ...reporterOf(),
+    withdraw: async ({ user, organization }) => {
+      const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+      const ids = Object.values(units);
+      if (ids.length === 0 || !ids.every(isReportId)) throw new FlagsError('invalid_report');
+      const from = findSource();
+      if (!from) throw missing;
+      from.reports.forget(units);
+      const answer = await from.post('/flags/withdrawals', JSON.stringify({ units }));
+      if (answer.kind !== 'done') throw answer.error;
+    },
+    flush: async () => {
+      await findSource()?.reports.flush(handlers);
+    },
     forRequest: async (context, callOptions) => {
       const reading = await read(callOptions);
       const reader = readerOf(() => reading, context);
@@ -366,7 +484,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         });
         return Object.fromEntries(await Promise.all(values));
       };
-      return { ...reader, forClient };
+      return { ...reader, ...reporterOf(context?.units), forClient };
     },
   };
 }

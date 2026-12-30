@@ -1,6 +1,15 @@
 import { OAuth2ClientCredentialProvider, type TokenResult } from '../auth/credential-provider';
 import { elapsedSince, moment, timeOfDay, type Moment } from './clock';
-import { FlagsError, requestRules, tokenFailure, type DeliveredRules, type DeliveryAnswer } from './delivery';
+import {
+  FlagsError,
+  requestRules,
+  sendReport,
+  tokenFailure,
+  type DeliveredRules,
+  type DeliveryAnswer,
+  type ReportAnswer,
+} from './delivery';
+import { FlagReports, type FlagReporting } from './reports';
 import type { FlagWireVersion } from './wire';
 
 /** Rules that were confirmed this recently are used without a request. */
@@ -90,6 +99,8 @@ const waitFor = (work: Promise<void>, timeoutMs: number, signal?: AbortSignal): 
 
 /** The rules that one credential can read, and the requests for them. Everybody with the credential shares it. */
 export class FlagSource {
+  /** What waits to be reported with the credential. */
+  readonly reports = new FlagReports(this);
   private rules: HeldRules | null = null;
   /** Which rules were the newest. It stays when the access ends, so that older ones are never accepted. */
   private newest:
@@ -131,6 +142,44 @@ export class FlagSource {
   /** The time of day, by the API where the clock of this process is wrong. */
   now(): number {
     return timeOfDay() + this.skew;
+  }
+
+  /** What the API takes reports about, or `undefined` when nobody asked it lately. */
+  get freshReporting(): FlagReporting | null | undefined {
+    const usable = this.rules && usableNow(this.rules);
+    return usable && usable.age < FRESH_MS ? this.rules?.reporting : undefined;
+  }
+
+  /** Sends reports. It never rejects, and says nothing about the access to the rules. */
+  async post(path: string, body: string): Promise<ReportAnswer> {
+    const { baseUrl, fetch } = this;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const send = async (): Promise<ReportAnswer> => {
+      const token = await this.bearer(signal);
+      if (typeof token === 'string') return sendReport({ fetch, url: `${baseUrl}${path}`, token, body, signal });
+      return 'error' in token
+        ? { ...token, kind: 'failed' }
+        : { kind: 'failed', error: new FlagsError('invalid_response') };
+    };
+    const work = async () => {
+      const answer = await send();
+      if (answer.kind !== 'renew' || this.tokens === null) return answer;
+      this.token = null;
+      return send();
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLate = new Promise<ReportAnswer>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ kind: 'failed', error: new FlagsError('timeout') });
+        controller.abort();
+      }, REQUEST_MS);
+    });
+    // Not every `fetch` that somebody passes in stops with the signal.
+    return Promise.race([
+      work().catch((): ReportAnswer => ({ kind: 'failed', error: new FlagsError('network_error') })),
+      tooLate,
+    ]).finally(() => clearTimeout(timer));
   }
 
   /** The current rules. It asks the API when they are due, and never rejects. */
