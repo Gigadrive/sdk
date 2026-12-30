@@ -455,16 +455,19 @@ export interface FlagExperimentResult extends FlagExperimentStart {
     isClear: boolean;
   }[];
   /**
-   * Why you cannot rely on the comparisons, for example `not_over`, `ended_early`, `split`, `no_control` or `too_few`.
-   * New ones may be added, so rely on the comparisons only when it is empty.
+   * Why you cannot rely on the comparisons, for example `not_over`, `ended_early`, `split`, `incomplete`,
+   * `no_control` or `too_few`. New ones may be added, so rely on the comparisons only when it is empty.
    */
   obstacles: string[];
   /** How likely chance divides the units at least as unevenly. */
   splitProbability: number | null;
-  /** Units that had the outcome only before they used their variation or too late after it. */
-  outside: number;
+  /**
+   * Units that had the outcome only before they used their variation or too late after it. `null` until the experiment is
+   * over, like the next two.
+   */
+  outside: number | null;
   /** Units that had the outcome, but of which nobody reported that they used their variation. */
-  unexposed: number;
+  unexposed: number | null;
   latestReportAt: string | null;
 }
 
