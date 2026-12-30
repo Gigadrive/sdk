@@ -416,9 +416,9 @@ const { value, reason, freshness, error } = await flags.decide('new-checkout', f
 // true, 'rollout', 'live', null
 ```
 
-- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. A decision waits for the API for at most two seconds (`timeoutMs`). An answer that comes later still counts for the next decision.
+- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds (`timeoutMs`). An answer that comes later still counts for the next decision.
 - **Freshness.** `freshness` is `live` when the API confirmed the rules within the last minute, `stale` when they are older or the latest attempt to confirm them failed, and `none` when there are none. If the API cannot be reached, decisions use the last known rules for up to 24 hours, and your fallbacks after that. When the API refuses the credential, the rules are dropped at once.
-- **Problems.** `onError` is called for every failed attempt to read the rules. Without it, each problem is logged once.
+- **Problems.** `onError` is called when an attempt to read the rules fails. Without it, each problem is logged once.
 - **One request, one answer.** `await flags.forRequest(context)` returns a reader that keeps its rules, so that all decisions of a request agree even when somebody publishes meanwhile.
 - **After the response.** With `waitUntil`, a decision can use rules that are slightly too old and refresh them after the response. It is found by itself on Gigadrive and Vercel. In Next.js you can pass `after` from `next/server`.
 
@@ -430,7 +430,7 @@ A bundle for the browser contains only an error message, because the rules can n
 
 ### Manage flags
 
-`client.flags` creates flags, publishes rules and manages segments, schedules and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. Flag keys and the access of Functions need `network:flag_access:write` and the access token of an owner or admin. A change names what it is based on, and fails with the status 409 when somebody else changed it meanwhile:
+`client.flags` creates flags, publishes rules and manages segments, schedules and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. To change flag keys or the access of Functions, use the access token of an owner or admin with `network:flag_access:write`. A change names what it is based on, and fails with the status 409 when somebody else changed it meanwhile:
 
 ```ts
 const where = { environmentId };

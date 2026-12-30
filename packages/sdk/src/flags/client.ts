@@ -49,7 +49,7 @@ export interface FlagsOptions {
    */
   readonly waitUntil?: WaitUntil;
   /**
-   * Called when the rules could not be read or confirmed, once for each failed attempt. Decisions go on with the
+   * Called when the rules could not be read or confirmed, once for each problem of an attempt. Decisions go on with the
    * rules from before, or with your fallbacks. By default each problem is logged once until it is over.
    */
   readonly onError?: (error: FlagsError) => void;
@@ -166,8 +166,8 @@ const createLogger = () => {
  * can name your users.
  *
  * Inside a Gigadrive Function it needs no options. Create it once, for example at the top of a module. It makes no
- * request before the first decision. The rules are kept in memory and shared by all callers in the process. They
- * are refreshed when they are 15 seconds old. If the API cannot be reached, decisions go on with the last known
+ * request before the first decision. The rules are kept in memory and shared by all callers in the process that
+ * loaded the same copy of this package. They are refreshed when they are 15 seconds old. If the API cannot be reached, decisions go on with the last known
  * rules for up to 24 hours, and with your fallbacks after that.
  *
  * @throws {@link ConfigurationError} for options that cannot work. A missing credential does not throw, because
@@ -248,7 +248,10 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
     ): Promise<FlagResult<boolean | string>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
-      if (!usable) {
+      const decision =
+        usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
+      // The access can end while a percentage is calculated.
+      if (!decision || !usableNow(rules)) {
         return {
           value: fallback,
           reason: 'unavailable',
@@ -258,10 +261,9 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
           variantBucket: null,
           revision: null,
           freshness: 'none',
-          error: error?.code ?? null,
+          error: (error ?? rules?.access.source.error)?.code ?? null,
         };
       }
-      const decision = await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now });
       return {
         ...decision,
         revision: rules.revision,
@@ -280,8 +282,9 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   return {
     ...readerOf(read),
     forRequest: async (context, callOptions) => {
-      const reading = await read(callOptions);
-      return readerOf(() => reading, context);
+      const { rules, error } = await read(callOptions);
+      // The rules stay the same, but not what is known about them.
+      return readerOf(() => ({ rules, error: rules ? rules.access.source.error : error }), context);
     },
   };
 };

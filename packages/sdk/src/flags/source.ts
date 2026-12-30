@@ -31,8 +31,7 @@ interface Moment {
 const moment = (): Moment => ({ wall: Date.now(), steady: performance.now() });
 
 /** Milliseconds since then, or `null` when the clock was set back and nobody can tell. */
-const elapsedSince = (start: Moment): number | null => {
-  const now = moment();
+const elapsedSince = (start: Moment, now = moment()): number | null => {
   const steady = now.steady - start.steady;
   const wall = now.wall - start.wall;
   return wall < steady - CLOCK_TOLERANCE_MS ? null : Math.max(wall, steady);
@@ -51,14 +50,21 @@ export interface HeldRules extends DeliveredRules {
   readonly access: Access;
   /** Start of the last request that confirmed them. */
   confirmedAt: Moment;
-  /** The highest age seen since then. Rules that were too old stay so when the clock is set back. */
+  /** The highest age seen since then, and when. It only grows, also when the clock is set back. */
   age: number;
+  seenAt: Moment;
 }
+
+const confirmed = (at: Moment) => ({ confirmedAt: at, age: 0, seenAt: at });
 
 /** How old rules are and what time it is, or `null` when they must not be used. */
 export const usableNow = (rules: HeldRules): { readonly age: number; readonly now: number } | null => {
-  const age = Math.max(rules.age, elapsedSince(rules.confirmedAt) ?? Infinity);
-  rules.age = age;
+  const seenAt = moment();
+  const age = Math.max(
+    rules.age + seenAt.steady - rules.seenAt.steady,
+    elapsedSince(rules.confirmedAt, seenAt) ?? Infinity
+  );
+  Object.assign(rules, { age, seenAt });
   if (rules.access.ended || age >= USABLE_MS) return null;
   // Counted from the confirmation, so setting the clock back does not extend anything.
   const now = rules.confirmedAt.wall + age;
@@ -86,6 +92,8 @@ interface Flight {
   readonly giveUp: () => void;
   /** What everybody gets who stopped waiting for it. One object, so that it is reported once. */
   readonly timeout: FlagsError;
+  /** Somebody stopped waiting for it. */
+  late: boolean;
 }
 
 /** Waits for a promise that never rejects, but no longer than the caller wants to. */
@@ -130,9 +138,9 @@ export class FlagSource {
           );
   }
 
-  /** What went wrong in the last request, or `null` when nothing did. */
+  /** What went wrong in the latest request, or `null` when nothing did. */
   get error(): FlagsError | null {
-    return this.failure;
+    return this.flight?.late ? this.flight.timeout : this.failure;
   }
 
   /** The current rules. It asks the API when they are due, and never rejects. */
@@ -153,12 +161,12 @@ export class FlagSource {
     // Counted from the start of the request, so an API that hangs does not hold up one decision after the other.
     const left = options.timeoutMs - (elapsedSince(flight.startedAt) ?? 0);
     if (left > 0) await waitFor(flight.done, left, options.signal);
-    const late = this.flight === flight && !options.signal?.aborted;
-    return this.reading(late ? flight.timeout : this.failure);
+    if (!options.signal?.aborted) flight.late = true;
+    return this.reading();
   }
 
-  private reading(error = this.failure): FlagReading {
-    return { rules: this.rules && usableNow(this.rules) ? this.rules : null, error };
+  private reading(): FlagReading {
+    return { rules: this.rules && usableNow(this.rules) ? this.rules : null, error: this.error };
   }
 
   /** The request that is under way. One that took too long is given up, for example because the process was paused. */
@@ -182,9 +190,10 @@ export class FlagSource {
     const controller = new AbortController();
     const timeout = new FlagsError('timeout');
     const tooLate: DeliveryAnswer = { kind: 'failed', error: timeout };
+    const confirmedBefore = this.rules?.confirmedAt;
+    let over = false;
     let settle: (answer: DeliveryAnswer) => void = () => undefined;
     const done = new Promise<void>((resolve) => {
-      let over = false;
       settle = (answer) => {
         if (over) return;
         over = true;
@@ -196,15 +205,20 @@ export class FlagSource {
       };
       const timer = setTimeout(() => settle(tooLate), REQUEST_MS);
     });
-    const flight: Flight = { startedAt, done, timeout, giveUp: () => settle(tooLate) };
+    const flight: Flight = { startedAt, done, timeout, late: false, giveUp: () => settle(tooLate) };
     this.flight = flight;
     void this.request(controller.signal)
       .catch((): DeliveryAnswer => ({ kind: 'failed', error: new FlagsError('network_error') }))
       .then((answer) => {
-        // The timer stands still with the process, so an answer can be hours old without being late for it. The end
-        // of the access counts in any case.
+        if (answer.kind === 'denied') {
+          // The end of the access counts however late it comes, unless a newer request confirmed the access.
+          if (!over) settle(answer);
+          else if (this.rules?.confirmedAt === confirmedBefore) this.apply(answer, startedAt);
+          return;
+        }
+        // The timer stands still with the process, so an answer can be hours old without being late for it.
         const elapsed = elapsedSince(startedAt);
-        settle(answer.kind === 'denied' || (elapsed !== null && elapsed < REQUEST_MS) ? answer : tooLate);
+        settle(elapsed !== null && elapsed < REQUEST_MS ? answer : tooLate);
       });
     return flight;
   }
@@ -241,7 +255,7 @@ export class FlagSource {
       case 'rules':
         return this.accept(answer.rules, startedAt);
       case 'unchanged':
-        if (this.rules) Object.assign(this.rules, { confirmedAt: startedAt, age: 0 });
+        if (this.rules) Object.assign(this.rules, confirmed(startedAt));
         return this.succeed(startedAt);
       case 'denied':
         this.end();
@@ -276,7 +290,7 @@ export class FlagSource {
     }
     this.newest = rules;
     this.access.expiresAt = rules.expiresAt;
-    this.rules = { ...rules, access: this.access, confirmedAt: startedAt, age: 0 };
+    this.rules = { ...rules, access: this.access, ...confirmed(startedAt) };
     this.succeed(startedAt);
   }
 

@@ -141,6 +141,13 @@ const parse = (json: string): Record<string, unknown> | null => {
 const isId = (value: unknown): value is string => typeof value === 'string' && value !== '';
 const isCount = (value: unknown, min: number): value is number => Number.isSafeInteger(value) && Number(value) >= min;
 
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+/** Milliseconds, `null` for no end, or `NaN` for anything that the API does not send. */
+const readEnd = (value: unknown): number | null => {
+  if (value === null) return null;
+  return typeof value === 'string' && DATE_TIME.test(value) ? Date.parse(value) : Number.NaN;
+};
+
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
 const readRules = async (json: string, etag: string | null): Promise<DeliveredRules | null> => {
   const body = parse(json);
@@ -148,8 +155,8 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
   const { organizationId, environmentId, epoch, revision, digest, snapshot: text } = body;
   if (!isId(organizationId) || !isId(environmentId) || !isCount(epoch, 1) || !isCount(revision, 0)) return null;
   if (typeof digest !== 'string' || typeof text !== 'string') return null;
-  const expiresAt = typeof body.expiresAt === 'string' ? Date.parse(body.expiresAt) : body.expiresAt;
-  if (expiresAt !== null && !Number.isFinite(expiresAt)) return null;
+  const expiresAt = readEnd(body.expiresAt);
+  if (Number.isNaN(expiresAt)) return null;
 
   const hash = new Uint8Array(await sha256(new TextEncoder().encode(text)));
   if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== digest) return null;
@@ -166,7 +173,7 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
     epoch,
     revision,
     digest,
-    expiresAt: expiresAt === null ? null : Number(expiresAt),
+    expiresAt,
     snapshot,
     // The tag of other rules would confirm the wrong ones later. Without a tag, the next request reads them anew.
     etag: etag?.startsWith(`"${digest}.`) ? etag : null,

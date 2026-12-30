@@ -7,6 +7,13 @@ const SECOND = 1_000;
 const HOUR = 3_600 * SECOND;
 const START = Date.parse('2027-01-04T08:00:00Z');
 const ANN = { units: { user: 'ann' } };
+const HALF = {
+  id: 'rollout-1',
+  allocationId: 'allocation-1',
+  conditions: [],
+  basisPoints: 5_000,
+  split: [{ variation: 'on', weight: 10_000 }],
+};
 const ORGANIZATION = 'org-1';
 const ENVIRONMENT = 'env-1';
 
@@ -54,13 +61,14 @@ const envelope = (rules: Rules = {}) => {
       { id: 'off', value: 'light' },
     ],
   };
+  const beta = { ...flag, key: 'beta', id: 'flag-3', allow: [], rollout: HALF };
   const snapshot = JSON.stringify({
     version: 1,
     scope: environmentId,
     epoch,
     revision: Math.max(revision, 1),
     segments: [],
-    flags: revision === 0 ? [] : [flag, theme],
+    flags: revision === 0 ? [] : [flag, theme, beta],
   });
   return {
     version: 1,
@@ -140,6 +148,24 @@ afterEach(() => {
 });
 
 describe('deciding', () => {
+  it('returns the fallback when the access ends during the decision', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(15 * SECOND);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...input) => {
+      await checkout();
+      return digest(...input);
+    });
+    expect(await pinned.decide('beta', false)).toMatchObject({
+      value: false,
+      reason: 'unavailable',
+      error: 'revoked_key',
+    });
+  });
+
   it('returns typed values and says what decided', async () => {
     const api = createApi();
     const { flags, checkout, errors } = withKey(api);
@@ -397,6 +423,20 @@ describe('freshness', () => {
     expect(api.taken()).toEqual(['check']);
   });
 
+  it('counts on from the highest age when the clock is set back', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    api.onRules = () => problem(503);
+    sleep(23 * HOUR);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
+    sleep(-2 * HOUR);
+    await pass(HOUR - SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
+    await pass(SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
   it('uses rules of an unknown age only after the API confirmed them', async () => {
     const api = createApi();
     const { checkout } = withKey(api);
@@ -497,18 +537,18 @@ describe('when the API cannot be reached', () => {
     expect([hasty.errors, patient.errors]).toEqual([['timeout'], []]);
   });
 
-  it('does not wait again for a request that takes too long', async () => {
+  it.each([20, 60])('waits once for a request that takes too long, with rules of %i seconds', async (age) => {
     const api = createApi();
     const { checkout, errors } = withKey(api);
     await checkout();
     api.onRules = never;
-    sleep(60 * SECOND);
+    sleep(age * SECOND);
     const first = checkout();
     await pass(2_000);
     expect(await first).toMatchObject({ value: true, freshness: 'stale', error: 'timeout' });
     api.taken();
     // No timer moves here, so these cannot wait.
-    expect(await checkout()).toMatchObject({ value: true, error: 'timeout' });
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale', error: 'timeout' });
     await pass(3_000);
     expect(await checkout()).toMatchObject({ value: true, error: 'timeout' });
     expect(api.taken()).toEqual([]);
@@ -846,6 +886,8 @@ describe('answers that do not fit', () => {
     ['another environment', changed(() => envelope({ revision: 2, environmentId: 'env-2' }))],
     ['another version', changed((body) => ({ ...body, version: 2 }))],
     ['a bad end', changed((body) => ({ ...body, expiresAt: 'soon' }))],
+    ['an end without a time', changed((body) => ({ ...body, expiresAt: '2099' }))],
+    ['a number as the end', changed((body) => ({ ...body, expiresAt: START + HOUR }))],
     ['no end', changed(({ expiresAt: _, ...body }) => body)],
     ['a key without an end', changed((body) => ({ ...body, expiresAt: null }))],
     ['no organization', changed(({ organizationId: _, ...body }) => body)],
@@ -928,6 +970,33 @@ describe('answers that do not fit', () => {
     expect(await pinned.decide('new-checkout', false)).toMatchObject({ reason: 'unavailable' });
   });
 
+  it('notices a revocation that comes after the request was given up', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    const late: ((response: Response) => void)[] = [];
+    api.onRules = () => new Promise<Response>((resolve) => void late.push(resolve));
+    sleep(60 * SECOND);
+    void checkout();
+    await pass(5_000);
+    expect(await pinned.boolean('new-checkout', false)).toBe(true);
+    late[0](problem(401, 'revoked_key'));
+    await pass(0);
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, error: 'revoked_key' });
+    expect(await checkout()).toMatchObject({ value: false, error: 'revoked_key' });
+
+    // A newer request knows better.
+    await pass(2_000);
+    void checkout();
+    await pass(5_000);
+    api.onRules = undefined;
+    await pass(4_000);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+    late[1](problem(401, 'revoked_key'));
+    await pass(0);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+  });
+
   it('ignores a late 304 after a revocation', async () => {
     const api = createApi();
     const { checkout } = withKey(api);
@@ -961,6 +1030,18 @@ describe('forRequest', () => {
     expect(await request.boolean('new-checkout', true, { units: { user: 'bob' } })).toBe(false);
     sleep(24 * HOUR);
     expect(await request.decide('new-checkout', false)).toMatchObject({ reason: 'unavailable' });
+  });
+
+  it('knows when a later refresh failed', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const request = await flags.forRequest(ANN);
+    expect(await request.decide('new-checkout', false)).toMatchObject({ freshness: 'live', error: null });
+    api.onRules = () => problem(503);
+    sleep(20 * SECOND);
+    await checkout();
+    const failed = { value: true, freshness: 'stale', error: 'unavailable' };
+    expect(await request.decide('new-checkout', false)).toMatchObject(failed);
   });
 
   it('stays with the fallbacks when there were no rules', async () => {
