@@ -41,6 +41,15 @@ describe('MicroVmsResource', () => {
     expect(req.headers.Authorization).toBe('Bearer test-token');
   });
 
+  it('sends the requested eight vCPUs and 16 GiB without downsizing', async () => {
+    const { fetch, client } = setup();
+    fetch.mockResolvedValueOnce(json(vmInfo({ vcpus: 8, memoryMb: 16_384 }), 201));
+
+    await client.microvms.create({ vcpus: 8, memoryMb: 16_384 });
+
+    expect(request(fetch).json).toEqual({ vcpus: 8, memoryMb: 16_384 });
+  });
+
   it('sends wait=false when asked not to wait', async () => {
     const { fetch, client } = setup();
     fetch.mockResolvedValueOnce(json(vmInfo({ status: 'starting' }), 202));
