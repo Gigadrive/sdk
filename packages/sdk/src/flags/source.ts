@@ -153,17 +153,23 @@ export class FlagSource {
     return usable && usable.age < FRESH_MS ? this.rules?.reporting : undefined;
   }
 
-  /** Sends reports. It never rejects, and says nothing about the access to the rules. */
-  async post(path: ReportPath, body: string): Promise<ReportAnswer> {
+  /**
+   * Sends reports. It never rejects, and says nothing about the access to the rules. `bodyOf` is asked right before each
+   * request, because what is reported can change while a token is renewed. It returns null when nothing is left.
+   */
+  async post(path: ReportPath, bodyOf: () => string | null): Promise<ReportAnswer> {
     const { baseUrl, fetch } = this;
     const controller = new AbortController();
     const { signal } = controller;
     const send = async (): Promise<ReportAnswer> => {
       const token = await this.bearer(signal);
-      if (typeof token === 'string') return sendReport({ fetch, baseUrl, path, token, body, signal });
-      return 'error' in token
-        ? { ...token, kind: 'failed' }
-        : { kind: 'failed', error: new FlagsError('invalid_response') };
+      if (typeof token !== 'string') {
+        return 'error' in token
+          ? { ...token, kind: 'failed' }
+          : { kind: 'failed', error: new FlagsError('invalid_response') };
+      }
+      const body = bodyOf();
+      return body === null ? { kind: 'done' } : sendReport({ fetch, baseUrl, path, token, body, signal });
     };
     const work = async () => {
       const answer = await send();

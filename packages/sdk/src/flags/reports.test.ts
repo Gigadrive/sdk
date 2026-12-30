@@ -109,6 +109,7 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const problem = (status: number, code?: string, headers: Record<string, string> = {}) =>
   Response.json({ error: 'No', code }, { status, headers });
 const receipt = (id: string): FlagReceipt => ({
+  environment: 'env-1',
   flag: 'layout',
   unit: { kind: 'user', id },
   epoch: 3,
@@ -196,12 +197,14 @@ describe('reports', () => {
     await pass(1_999);
     expect(api.batches).toEqual([]);
     await pass(1);
+    const { environment: _environment, ...reported } = receipt('ann');
+    const variation = decision.variation;
     expect(api.batches).toEqual([
       {
         sentAt: expect.any(Number),
         dropped: 0,
         events: [
-          { kind: 'exposure', source: 'server', at: expect.any(Number), ...decision.receipt },
+          { kind: 'exposure', source: 'server', at: expect.any(Number), ...reported, variation },
           {
             kind: 'conversion',
             source: 'server',
@@ -582,6 +585,48 @@ describe('reports', () => {
     await flags.flush();
     expect(first.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
     expect(second.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
+  });
+
+  it('do not go to another environment than the one that decided', async () => {
+    const api = createApi();
+    const { flags, errors } = withKey(api);
+    flags.exposed({ receipt: { ...receipt('ann'), environment: 'env-2' } });
+    flags.exposed({ receipt: receipt('bob') });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
+    expect(errors).toEqual([]);
+  });
+
+  it('leave out whoever withdraws while a new token is requested', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-3');
+    vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-1');
+    const api = createApi();
+    vi.stubGlobal('fetch', api.fetch);
+    const flags = createFlags({ onError: () => undefined });
+    const withdrawing: Promise<void>[] = [];
+    api.onPost = () => {
+      api.onPost = undefined;
+      withdrawing.push(flags.withdraw(ANN.units));
+      return problem(401, 'expired_token');
+    };
+    for (const id of ['ann', 'bob']) flags.converted('order', { id: `order-${id}`, units: { user: id } });
+    await flags.flush();
+    await Promise.all(withdrawing);
+    expect(api.batches.map(({ events }) => events.map(({ id }) => id))).toEqual([
+      ['order-ann', 'order-bob'],
+      ['order-bob'],
+    ]);
+  });
+
+  it('are not sent again by a flush when the request under way fails', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = () => problem(503);
+    for (let index = 0; index < 100; index++) flags.converted('order', { id: String(index), ...ANN });
+    await flags.flush();
+    expect(api.batches).toHaveLength(1);
   });
 
   it('count for each flag, also when two have a percentage with the same ID', async () => {

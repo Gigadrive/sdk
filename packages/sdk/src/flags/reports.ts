@@ -26,6 +26,8 @@ const AWAKE_MS = 10_000;
  * stored as JSON and reported later. It names the user or organization, so do not give it to anybody else.
  */
 export interface FlagReceipt {
+  /** ID of the environment whose rules decided. Nobody else gets the report. */
+  readonly environment: string;
   readonly flag: string;
   readonly unit: { readonly kind: FlagUnitKind; readonly id: string };
   readonly epoch: number;
@@ -87,7 +89,7 @@ interface Sender {
   read(options: ReadOptions): Promise<FlagReading>;
   /** What the rules say about reports, or `undefined` while they are not known or due for a refresh. */
   readonly freshReporting: FlagReporting | null | undefined;
-  post(path: ReportPath, body: string): Promise<ReportAnswer>;
+  post(path: ReportPath, bodyOf: () => string | null): Promise<ReportAnswer>;
 }
 
 interface Queued {
@@ -124,6 +126,13 @@ const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): 
     ? units[report.unit.kind] === report.unit.id
     : FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
 
+/** An event as the API takes it. It knows the environment from the credential. */
+const sentPart = (report: FlagReport): object => {
+  if (report.kind === 'conversion') return report;
+  const { environment: _environment, ...event } = report;
+  return event;
+};
+
 /** What makes two exposures the same. Null for a conversion, whose ID says it. */
 const knownKey = (report: FlagReport): string | null =>
   report.kind === 'exposure'
@@ -153,16 +162,23 @@ export const reportOrigin = ({
   return isValid ? { at: time, source } : null;
 };
 
-/** A copy with nothing but what the API takes, or null. A receipt can come from anywhere, and hold more than it needs. */
-export const readReceipt = ({ flag, unit, epoch, allocation, variation }: FlagReceipt): FlagReceipt | null => {
+/** A copy with nothing but what is needed, or null. A receipt can come from anywhere, and hold more than it needs. */
+export const readReceipt = ({
+  environment,
+  flag,
+  unit,
+  epoch,
+  allocation,
+  variation,
+}: FlagReceipt): FlagReceipt | null => {
   // It can have been stored as JSON and be damaged since.
   const { kind, id } = isRecord(unit) ? unit : { kind: 'user' as const, id: '' };
   const isValid =
     isFlagKey(flag) &&
     isOneOf(FLAG_UNIT_KINDS, kind) &&
     isCount(epoch, 1, 2_147_483_647) &&
-    [id, allocation, variation].every(isReportId);
-  return isValid ? { flag, unit: { kind, id }, epoch, allocation, variation } : null;
+    [environment, id, allocation, variation].every(isReportId);
+  return isValid ? { environment, flag, unit: { kind, id }, epoch, allocation, variation } : null;
 };
 
 /**
@@ -177,7 +193,8 @@ export class FlagReports {
   private next: Scheduled | null = null;
   /** Until when the API wants no request. */
   private pause: Pause | null = null;
-  private sending: Promise<void> | null = null;
+  /** The request that is under way, and whether everything arrived. */
+  private sending: Promise<boolean> | null = null;
   private failures = 0;
 
   constructor(private readonly sender: Sender) {}
@@ -206,7 +223,7 @@ export class FlagReports {
   /** Sends what waits now. It tries once, and not while the API wants no request. */
   async flush(handlers: ReportHandlers): Promise<void> {
     // A request that is under way can have started before the last event came.
-    await this.sending;
+    if (this.sending && !(await this.sending)) return;
     if (this.pause === null || remaining(this.pause) <= 0) await this.send(handlers);
   }
 
@@ -267,13 +284,14 @@ export class FlagReports {
     return next;
   }
 
-  private send(handlers: ReportHandlers): Promise<void> {
+  private send(handlers: ReportHandlers): Promise<boolean> {
     // What came during a request is not in it, so the planned one stays until that is over.
     if (this.sending) return this.sending;
     const next = this.unschedule();
     this.sending = this.sendAll(handlers.onResult).then((retryMs) => {
       this.sending = null;
       this.goOn(retryMs, handlers);
+      return retryMs === null;
     });
     if (next) void this.sending.then(next.over);
     return this.sending;
@@ -322,15 +340,20 @@ export class FlagReports {
     // A process that only reports has no rules yet, and an experiment can have started since the last decision.
     const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false, isFreshNeeded: true });
     if (rules === null || error) return { error: error ?? new FlagsError('unavailable') };
-    const { reporting } = rules;
-    this.drop(({ report }) => reporting === null || !isListed(report, reporting));
+    const { reporting, snapshot } = rules;
+    // A receipt can come from another environment, and whom that decided for is not the business of this one.
+    const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
+    this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
     const batch = this.queue.slice(0, MAX_BATCH);
     if (batch.length === 0) return null;
     const { lost } = this;
-    const events = batch.map(({ report }) => report);
-    // The API takes whole milliseconds only.
-    const sentAt = Math.floor(timeOfDay());
-    const answer = await sender.post('/flags/events', JSON.stringify({ sentAt, dropped: lost, events }));
+    const answer = await sender.post('/flags/events', () => {
+      // Somebody can withdraw their consent until then.
+      const events = batch.filter((queued) => this.queue.includes(queued)).map(({ report }) => sentPart(report));
+      // The API takes whole milliseconds only.
+      const sentAt = Math.floor(timeOfDay());
+      return events.length > 0 ? JSON.stringify({ sentAt, dropped: lost, events }) : null;
+    });
     if (answer.kind === 'failed') return answer;
     if (answer.kind === 'done') {
       this.lost -= lost;

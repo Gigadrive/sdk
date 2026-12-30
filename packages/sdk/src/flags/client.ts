@@ -261,7 +261,7 @@ const origins = new WeakMap<FlagReceipt, NonNullable<ReturnType<typeof flagSourc
 
 /** Who has to be exposed for an experiment to count a decision, and to what. */
 const receiptOf = (
-  { flags, epoch }: DecodedFlagSnapshot,
+  { flags, scope, epoch }: DecodedFlagSnapshot,
   key: string,
   { reason, variation }: FlagDecision<FlagValue>,
   unitId: string | null
@@ -269,7 +269,8 @@ const receiptOf = (
   if (reason !== 'rollout' || variation === null || unitId === null) return null;
   const flag = flags.find((entry) => entry.key === key);
   if (flag?.state !== 'on' || !flag.rollout) return null;
-  return { flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation: flag.rollout.allocationId, variation };
+  const { allocationId: allocation } = flag.rollout;
+  return { environment: scope, flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation, variation };
 };
 
 /** Logs a problem once, and again after it was over. */
@@ -499,7 +500,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const from = findSource();
       if (!from) throw missing;
       for (const reports of reportsOf(from)) reports.forget(units);
-      const answer = await from.post('/flags/withdrawals', JSON.stringify({ units }));
+      const answer = await from.post('/flags/withdrawals', () => JSON.stringify({ units }));
       if (answer.kind !== 'done') throw answer.error;
     },
     flush: async () => {
