@@ -20,10 +20,10 @@ export const installPackedSdk = async (work) => {
 };
 
 /** Type-checks a file of `work` with both ways in which customers resolve packages. */
-export const checkTypes = async (work, file, lib) => {
+export const checkTypes = async (work, file, lib, ...options) => {
   const check = async (module, moduleResolution) => {
     const flags = ['--noEmit', '--strict', '--target', 'es2022', '--lib', lib, '--module', module];
-    const args = [...flags, '--moduleResolution', moduleResolution, file];
+    const args = [...flags, '--moduleResolution', moduleResolution, ...options, file];
     await run(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'), ...args], { cwd: work });
     console.log(`${file} with ${moduleResolution}: passed`);
   };

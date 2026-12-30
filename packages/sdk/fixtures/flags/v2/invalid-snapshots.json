@@ -1,0 +1,226 @@
+{
+  "version": 2,
+  "cases": [
+    {
+      "name": "version 3",
+      "edits": [
+        {
+          "path": ["version"],
+          "value": 3
+        }
+      ],
+      "code": "unsupported_version",
+      "path": "version"
+    },
+    {
+      "name": "version 1 with a number flag",
+      "edits": [
+        {
+          "path": ["version"],
+          "value": 1
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[2].type"
+    },
+    {
+      "name": "another type",
+      "edits": [
+        {
+          "path": ["flags", 2, "type"],
+          "value": "integer"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[2].type"
+    },
+    {
+      "name": "a string in a number flag",
+      "edits": [
+        {
+          "path": ["flags", 2, "variations", 0, "value"],
+          "value": "10"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[2].variations[0].value"
+    },
+    {
+      "name": "null in a number flag",
+      "edits": [
+        {
+          "path": ["flags", 2, "variations", 0, "value"],
+          "value": null
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[2].variations[0].value"
+    },
+    {
+      "name": "a number in a string flag",
+      "edits": [
+        {
+          "path": ["flags", 1, "variations", 0, "value"],
+          "value": 1
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].variations[0].value"
+    },
+    {
+      "name": "an object in a string flag",
+      "edits": [
+        {
+          "path": ["flags", 1, "variations", 0, "value"],
+          "value": {}
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[1].variations[0].value"
+    },
+    {
+      "name": "a list as a JSON value",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": []
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "null as a JSON value",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": null
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a string as a JSON value",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": "{}"
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a number as a JSON value",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": 1
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a field without a name",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "a": [
+              {
+                "": 1
+              }
+            ]
+          }
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a field called constructor",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "constructor": 1
+          }
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a nested field called prototype",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "a": [
+              {
+                "prototype": {}
+              }
+            ]
+          }
+        }
+      ],
+      "code": "malformed",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "a field name that is too long",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": 1
+          }
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "nine levels",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "in": {
+              "in": {
+                "in": {
+                  "in": {
+                    "in": {
+                      "in": {
+                        "in": {
+                          "in": {}
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[3].variations[0].value"
+    },
+    {
+      "name": "nine levels with lists",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "a": [[[[[[[[]]]]]]]]
+          }
+        }
+      ],
+      "code": "limit_exceeded",
+      "path": "flags[3].variations[0].value"
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+import { ConfigurationError } from '../errors';
+import { jsonCopy, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
 import { BaseResource } from './base-resource';
@@ -34,16 +36,22 @@ export interface FlagVariation {
   /** Used in rules. Lowercase letters, digits and hyphens. */
   id: string;
   name: string;
-  /** What your code gets: a boolean or a string, depending on the type of the flag. */
-  value: boolean | string;
+  /**
+   * What your code gets, depending on the type of the flag. The value of a JSON flag is an object, and a field that
+   * several variations have needs the same type in all of them. Never put a secret here.
+   */
+  value: FlagValue;
 }
+
+/** What the values of a flag are. */
+export type FlagType = 'boolean' | 'string' | 'number' | 'json';
 
 /** What a flag is, for the whole application. */
 export interface FlagDefinition {
   id: string;
   /** The key that code asks for. */
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   /** What the flag is decided for: one of your users or one of your organizations. */
   unit: FlagUnitKind;
   name: string;
@@ -103,7 +111,7 @@ interface FlagDetails {
 /** A new flag. Key, type and unit cannot be changed later. */
 export interface CreateFlagInput extends FlagDetails {
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   unit: FlagUnitKind;
   name: string;
 }
@@ -184,7 +192,7 @@ export type FlagServing = 'live' | 'unpublished' | 'transferred' | 'unusable';
 /** The published rules and the draft of a flag, with everything that a change has to name. */
 export interface FlagEnvironmentRules {
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   unit: FlagUnitKind;
   serving: FlagServing;
   generation: string;
@@ -266,7 +274,7 @@ export interface PreviewFlagInput {
 
 /** A decision of {@link FlagsResource.preview}. */
 export interface FlagPreviewDecision {
-  value: boolean | string;
+  value: FlagValue;
   /** What decided, for example `rule`, `rollout` or `default`. */
   reason: string;
   variation: string | null;
@@ -414,6 +422,28 @@ export interface FlagKeyWithSecret extends FlagKey {
 }
 
 /**
+ * A copy of the input, because the request starts later, and the caller can change it until then. `JSON.stringify` would
+ * turn some mistakes, such as `NaN`, into a value that the API has to believe, so they end here.
+ */
+const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): Input => {
+  // Copied before anything is looked at, because a getter could answer differently the next time.
+  const copy = { ...input };
+  if (copy.variations) {
+    copy.variations = copy.variations.map((original) => {
+      const variation = { ...original };
+      try {
+        return { ...variation, value: jsonCopy(variation.value) as FlagValue };
+      } catch {
+        throw new ConfigurationError(
+          `The value of the variation "${variation.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+        );
+      }
+    });
+  }
+  return copy;
+};
+
+/**
  * Feature flags over REST: define flags, publish rules, and manage segments,
  * schedules and keys.
  *
@@ -464,12 +494,12 @@ export class FlagsResource extends BaseResource {
 
   /** Defines a flag. Your code gets its fallback until you publish rules in the environment. */
   async create(input: CreateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
-    return this.httpClient.post(`${this.application(options)}/flags`, input);
+    return this.httpClient.post(`${this.application(options)}/flags`, checked(input));
   }
 
   /** Changes what a flag is called, who owns it and which variations it offers. No environment changes what it decides. */
   async update(key: string, input: UpdateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
-    return this.httpClient.patch(this.definition(key, options), input);
+    return this.httpClient.patch(this.definition(key, options), checked(input));
   }
 
   /**

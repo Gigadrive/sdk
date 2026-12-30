@@ -68,7 +68,7 @@ const startApi = async () => {
       if (authorization !== basic) return answer(401, { error: 'invalid_client', error_description: 'No' });
       return answer(200, { access_token: 'token-1', token_type: 'Bearer', expires_in: 300 });
     }
-    if (call !== 'GET /flags/snapshot?version=1') return answer(404, { error: 'Not found' });
+    if (call !== 'GET /flags/snapshot?version=2') return answer(404, { error: 'Not found' });
     if (authorization !== 'Bearer token-1' && authorization !== `Bearer ${KEY}`) {
       return answer(401, { error: 'No', code: 'invalid_key' });
     }
@@ -94,6 +94,34 @@ const check = async (createFlags, options) => {
 };`;
 const EXPECTED = '[true,"allowed",3,"live",false,"plain",[]]';
 
+/** Decides all shared cases of version 2 with the client of OpenFeature. */
+const openFeatureSuite = `
+const { createHash } = createRequire(import.meta.url)('node:crypto');
+const edited = (snapshot, edits) => {
+  const value = structuredClone(snapshot);
+  for (const { path, value: next } of edits) path.slice(0, -1).reduce((node, key) => node[key], value)[path.at(-1)] = next;
+  return JSON.stringify(value);
+};
+const methods = { boolean: 'getBooleanDetails', string: 'getStringDetails', number: 'getNumberDetails', object: 'getObjectDetails' };
+const codes = { unknown_flag: 'FLAG_NOT_FOUND', archived_flag: 'FLAG_NOT_FOUND', type_mismatch: 'TYPE_MISMATCH' };
+for (const [index, { name, edits, key, fallback, context, expected }] of decisions.cases.entries()) {
+  const snapshot = edited(decisions.snapshot, edits);
+  const digest = createHash('sha256').update(snapshot).digest('hex');
+  const scope = { organizationId: 'org-1', environmentId: 'scope-test', epoch: 1, revision: 7 };
+  const body = { version: 2, ...scope, digest, expiresAt: '2099-01-01T00:00:00.000Z', snapshot };
+  const flags = createFlags({ key: 'key-' + index, fetch: async () => Response.json(body) });
+  await OpenFeature.setProviderAndWait(createOpenFeatureProvider(flags));
+  const input = { ...context.attributes, targetingKey: context.units?.user };
+  const actual = await OpenFeature.getClient()[methods[typeof fallback]](key, fallback, input);
+  assert.deepEqual(
+    [actual.value, actual.variant ?? null, actual.errorCode, actual.flagMetadata.reason],
+    [expected.value, expected.variation, codes[expected.reason], expected.reason],
+    name
+  );
+}
+await OpenFeature.close();
+console.log('passed');`;
+
 /** What a server and a browser do with `@gigadrive/sdk/flags/react`. */
 const reactSuite = `
 const page = (values) => React.createElement(FlagsProvider, { values }, React.createElement(Page));
@@ -105,6 +133,30 @@ const REACT_EXPECTED = '<p>true dark</p><p>false light</p>';
 
 const files = {
   'without-react.cjs': `require('@gigadrive/sdk/flags/react');`,
+  'without-openfeature.cjs': `require('@gigadrive/sdk/flags/openfeature');`,
+  'openfeature.mjs': `import { OpenFeature } from '@openfeature/server-sdk';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { createFlags } from '@gigadrive/sdk/flags';
+import { createOpenFeatureProvider } from '@gigadrive/sdk/flags/openfeature';
+import decisions from '@gigadrive/sdk/fixtures/flags/v2/decisions.json' with { type: 'json' };
+${openFeatureSuite}`,
+  'openfeature.cjs': `const { OpenFeature } = require('@openfeature/server-sdk');
+const assert = require('node:assert/strict');
+const { createFlags } = require('@gigadrive/sdk/flags');
+const { createOpenFeatureProvider } = require('@gigadrive/sdk/flags/openfeature');
+const decisions = require('@gigadrive/sdk/fixtures/flags/v2/decisions.json');
+const createRequire = () => require;
+(async () => {
+${openFeatureSuite.replaceAll('import.meta.url', '')}
+})();`,
+  'openfeature-types.ts': `import { OpenFeature } from '@openfeature/server-sdk';
+import { createFlags } from '@gigadrive/sdk/flags';
+import { createOpenFeatureProvider } from '@gigadrive/sdk/flags/openfeature';
+export const provider = createOpenFeatureProvider(createFlags(), {
+  units: ({ targetingKey, team }) => ({ user: targetingKey, organization: team }),
+});
+export const start = () => OpenFeature.setProviderAndWait(provider);`,
   'react.cjs': `const React = require('react');
 const { renderToString } = require('react-dom/server');
 const { FlagsProvider } = require('@gigadrive/sdk/flags/react');
@@ -120,7 +172,7 @@ ${reactSuite}`,
   'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
 globalThis.useFlag = useFlag;`,
   'react-types.ts': `import { createFlags, type Flags, type FlagsOptions, type RequestFlags } from '@gigadrive/sdk/flags';
-import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
+import { FlagsProvider, useFlag, type ClientFlagValues } from '@gigadrive/sdk/flags/react';
 import { createElement, type ReactElement } from 'react';
 const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
 export const render = async () => {
@@ -129,9 +181,72 @@ export const render = async () => {
   // @ts-expect-error This flag stays on the server.
   void values['internal-pricing'];
   const { theme } = values;
+  const config = { size: 5, search: { limit: 1, tags: [''], note: null } } as const;
+  const more = await (await createFlags({ clientFlags: config }).forRequest()).forClient();
+  const known: [number, number, readonly string[]] = [more.size, more.search.limit, more.search.tags];
+  // @ts-expect-error Anything can be where the fallback has null.
+  void more.search.note.length;
+  void known;
+  const [tag]: readonly string[] = (await request.json('search', { tags: ['a', 'b'] })).tags;
+  const loose: { tags: string[]; limits: Record<string, number> } = { tags: [], limits: { free: 1 } };
+  const served = await request.json('search', loose);
+  // @ts-expect-error The fallback can be empty, and then nothing checks the entries.
+  void served.tags[0]?.trim();
+  // @ts-expect-error Only the fields that the fallback has are checked.
+  void served.limits.pro?.toFixed();
+  const vague: { payload: unknown; limits: { base: number; [id: number]: number } } = { payload: null, limits: { base: 1 } };
+  const answer = await request.json('search', vague);
+  const base: number = answer.limits.base;
+  // @ts-expect-error The payload can be anything, also null.
+  void answer.payload.id;
+  // @ts-expect-error The fallback does not show this entry.
+  void answer.limits[42]?.toFixed();
+  void base;
+  const open: { meta: object; label: string | undefined } = { meta: [], label: undefined };
+  const free = await request.json('search', open);
+  // @ts-expect-error The example can be an empty list, so this can be a list.
+  void free.meta.field;
+  // @ts-expect-error Nothing checks a field without an example, and it can be missing.
+  const label: string | number | boolean | null | object = free.label;
+  void label;
+  const mixed = await request.json('search', { same: [{ a: 'x', b: 1 }, { a: 'y', b: 2 }], items: [{ label: '' }, { limit: 0 }] });
+  const same: readonly { readonly a: string; readonly b: number }[] = mixed.same;
+  const [item] = mixed.items;
+  // @ts-expect-error An entry that fits the second example can have a label of any type.
+  if ('label' in item) item.label.trim();
+  const nested = await request.json('search', { rows: [[{ label: '' }], [{ limit: 0 }]] });
+  const [[cell]] = nested.rows;
+  // @ts-expect-error The same for the lists of a list.
+  if ('label' in cell) cell.label.trim();
+  const lists = {} as { search: { label: string }; theme: string } | { search: { limit: number } };
+  const listed = await (await createFlags({ clientFlags: lists }).forRequest()).forClient();
+  // @ts-expect-error The value was checked for one of the two examples.
+  if ('label' in listed.search) listed.search.label.trim();
+  // @ts-expect-error Only one of the two lists has this flag.
+  listed.theme.trim();
+  const listedTheme: string | undefined = listed.theme;
+  void listedTheme;
+  const some = { pageSize: 5 } as Record<string, string> | { pageSize: number };
+  const { pageSize } = await (await createFlags({ clientFlags: some }).forRequest()).forClient();
+  // @ts-expect-error The list that names the flag says that it is a number.
+  pageSize?.trim();
+  const wide: { payload: {} } = { payload: 'light' };
+  const { payload } = await request.json('search', wide);
+  // @ts-expect-error This type also takes a text.
+  void ('color' in payload);
+  void same;
+  // A component of the app that takes the values of any flags.
+  const unsure: { limit: unknown; rows: { label?: string }[] } = { limit: 10, rows: [] };
+  FlagsProvider({ values: await (await createFlags({ clientFlags: { search: unsure } }).forRequest()).forClient() });
+  const Shell = (props: { values: ClientFlagValues }) => FlagsProvider({ values: props.values });
+  void Shell({ values });
+  void tag;
   const either: { theme: boolean | string } = { theme: 'light' };
   // @ts-expect-error It can also be a boolean.
   void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();
+  const looseTheme: { theme: string | object } = { theme: 'light' };
+  // @ts-expect-error It can also be a string.
+  void ('color' in (await (await createFlags({ clientFlags: looseTheme }).forRequest()).forClient()).theme);
   const anyFlags: Flags = flags;
   const anyRequest: RequestFlags = await anyFlags.forRequest();
   const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;
@@ -155,6 +270,8 @@ export function Page(): string {
   const isNew: boolean = useFlag('new-checkout', false);
   // @ts-expect-error A string flag needs a string as its fallback.
   const theme: string = useFlag('theme', isNew);
+  const { limit }: { readonly limit: number } = useFlag('search', { limit: useFlag('page-size', 5) });
+  void limit;
   return theme;
 }`,
   'consumer.cjs': `${suite}
@@ -270,6 +387,11 @@ try {
   // The rest of the SDK needs no React, and says so when somebody uses this part without it.
   const withoutReact = run(process.execPath, ['without-react.cjs'], { cwd: work, env: system });
   await assert.rejects(withoutReact, /Cannot find module 'react'[^]*sdk\/dist\/flags\/react\.js/);
+  const withoutOpenFeature = run(process.execPath, ['without-openfeature.cjs'], { cwd: work, env: system });
+  await assert.rejects(
+    withoutOpenFeature,
+    /Cannot find module '@openfeature\/server-sdk'[^]*sdk\/dist\/flags\/openfeature\.js/
+  );
 
   /** A cold start. The process also has to end by itself, which a timer in the background would prevent. */
   const node = async (file, credential) => {
@@ -281,8 +403,8 @@ try {
   // One after the other, to see the requests of each.
   for (const file of ['consumer.mjs', 'consumer.cjs']) {
     for (const [credential, calls] of [
-      ['Function', ['POST /oauth2/token', 'GET /flags/snapshot?version=1']],
-      ['key', ['GET /flags/snapshot?version=1']],
+      ['Function', ['POST /oauth2/token', 'GET /flags/snapshot?version=2']],
+      ['key', ['GET /flags/snapshot?version=2']],
     ]) {
       api.calls.length = 0;
       await node(file, credential);
@@ -383,6 +505,18 @@ try {
     await checkTypes(work, 'react-types.ts', 'es2022,dom');
     console.log('React: passed');
   };
+  const openFeature = async () => {
+    await mkdir(path.join(work, 'node_modules/@openfeature'));
+    const target = await realpath(path.join(root, 'packages/sdk/node_modules/@openfeature/server-sdk'));
+    await symlink(target, path.join(work, 'node_modules/@openfeature/server-sdk'));
+    for (const file of ['openfeature.mjs', 'openfeature.cjs']) {
+      const { stdout, stderr } = await run(process.execPath, [file], { cwd: work, env: system });
+      assert.deepEqual([stdout.trim(), stderr], ['passed', '']);
+    }
+    // The types of OpenFeature need those of Node.js, which are not installed here.
+    await checkTypes(work, 'openfeature-types.ts', 'es2022,dom', '--skipLibCheck');
+    console.log('OpenFeature: passed');
+  };
   const next = async () => {
     const app = path.join(work, 'next');
     await writeAll(app, nextApp);
@@ -422,7 +556,7 @@ try {
       server.kill();
     }
   };
-  await all([edge(), browser(), next(), react(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
+  await all([edge(), browser(), next(), react(), openFeature(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
 } catch (error) {
   // tsc and Next.js report on stdout.
   if (error?.stdout) console.error(error.stdout);

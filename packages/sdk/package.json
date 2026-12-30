@@ -37,12 +37,18 @@
       "require": "./dist/flags/evaluator.js",
       "import": "./dist/flags/evaluator.mjs"
     },
+    "./flags/openfeature": {
+      "types": "./dist/flags/openfeature.d.ts",
+      "require": "./dist/flags/openfeature.js",
+      "import": "./dist/flags/openfeature.mjs"
+    },
     "./flags/react": {
       "types": "./dist/flags/react.d.ts",
       "require": "./dist/flags/react.js",
       "import": "./dist/flags/react.mjs"
     },
     "./fixtures/flags/v1/*.json": "./fixtures/flags/v1/*.json",
+    "./fixtures/flags/v2/*.json": "./fixtures/flags/v2/*.json",
     "./workflows": {
       "types": "./dist/workflows.d.ts",
       "require": "./dist/workflows.js",
@@ -67,6 +73,8 @@
   },
   "devDependencies": {
     "@libsql/client": "^0.18.0",
+    "@openfeature/core": "^1.12.0",
+    "@openfeature/server-sdk": "^1.23.0",
     "@types/react": "^18.3.24",
     "@types/react-dom": "^18.3.7",
     "esbuild": "^0.28.0",
@@ -76,10 +84,14 @@
   },
   "peerDependencies": {
     "@libsql/client": ">=0.14.0 <1.0.0",
+    "@openfeature/server-sdk": "^1.23.0",
     "react": "^18.0.0 || ^19.0.0"
   },
   "peerDependenciesMeta": {
     "@libsql/client": {
+      "optional": true
+    },
+    "@openfeature/server-sdk": {
       "optional": true
     },
     "react": {

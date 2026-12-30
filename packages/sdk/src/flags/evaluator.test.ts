@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import buckets from '../../fixtures/flags/v1/buckets.json';
 import decisions from '../../fixtures/flags/v1/decisions.json';
 import invalid from '../../fixtures/flags/v1/invalid-snapshots.json';
+import decisions2 from '../../fixtures/flags/v2/decisions.json';
+import invalid2 from '../../fixtures/flags/v2/invalid-snapshots.json';
 import {
   decodeFlagSnapshot,
   evaluateFlag,
@@ -21,8 +23,8 @@ interface Edit {
   remove?: boolean;
 }
 
-const edited = (edits: Edit[] = []): Json => {
-  const snapshot = structuredClone(decisions.snapshot) as Json;
+const edited = (edits: Edit[] = [], original: unknown = decisions.snapshot): Json => {
+  const snapshot = structuredClone(original) as Json;
   for (const { path, value, remove } of edits) {
     const parent = path.slice(0, -1).reduce((node, key) => node[key], snapshot);
     const key = path[path.length - 1];
@@ -80,6 +82,11 @@ describe('flagBucket', () => {
 describe('evaluateFlag', () => {
   it.each(decisions.cases)('decides: $name', async ({ edits, key, fallback, context, now, expected }) => {
     const snapshot = decode(edited(edits));
+    expect(await evaluate({ snapshot, key, fallback, context, now })).toEqual(expected);
+  });
+
+  it.each(decisions2.cases)('decides in version 2: $name', async ({ edits, key, fallback, context, now, expected }) => {
+    const snapshot = decode(edited(edits, decisions2.snapshot));
     expect(await evaluate({ snapshot, key, fallback, context, now })).toEqual(expected);
   });
 
@@ -256,8 +263,57 @@ describe('evaluateFlag', () => {
 });
 
 describe('decodeFlagSnapshot', () => {
-  it.each(invalid.cases)('rejects: $name', ({ edits, code, path }) => {
-    expect(decodeFlagSnapshot(edited(edits as Edit[]))).toMatchObject({ ok: false, issue: { code, path } });
+  // This evaluator also reads version 2, which has its own cases.
+  it.each(invalid.cases.filter(({ edits }) => !edits.some(({ value }) => value === 2)))(
+    'rejects: $name',
+    ({ edits, code, path }) => {
+      expect(decodeFlagSnapshot(edited(edits as Edit[]))).toMatchObject({ ok: false, issue: { code, path } });
+    }
+  );
+
+  it.each(invalid2.cases)('rejects in version 2: $name', ({ edits, code, path }) => {
+    const value = edited(edits as Edit[], decisions2.snapshot);
+    expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code, path } });
+  });
+
+  // Too long for the shared fixtures.
+  it.each<[string, unknown, boolean]>([
+    ['500 fields and entries', { ...Array(499).fill(0), list: Array(500).fill(0) }, true],
+    ['501 fields', { ...Array(501).fill(0) }, false],
+    ['501 entries', { list: Array(501).fill(0) }, false],
+    ['16,384 bytes', { text: 'ä'.repeat(8_186) + 'a' }, true],
+    ['16,385 bytes', { text: 'ä'.repeat(8_187) }, false],
+  ])('limits a JSON value: %s', (_name, value, ok) => {
+    const result = decodeFlagSnapshot(
+      edited([{ path: ['flags', 3, 'variations', 0, 'value'], value }], decisions2.snapshot)
+    );
+    expect(result).toMatchObject(
+      ok ? { ok } : { ok, issue: { code: 'limit_exceeded', path: 'flags[3].variations[0].value' } }
+    );
+  });
+
+  it('refuses a field that would become a prototype', () => {
+    const json = JSON.stringify(decisions2.snapshot);
+    const unsafe = json.replace('"engine":"exact"', '"__proto__":{"isAdmin":true}');
+    expect(unsafe).not.toBe(json);
+    expect(parseFlagSnapshot(unsafe)).toMatchObject({ ok: false, issue: { path: 'flags[3].variations[1].value' } });
+  });
+
+  it('does not repeat a field name of a JSON value in an issue', () => {
+    const value = { 'internal-name': [Number.NaN] };
+    const result = decodeFlagSnapshot(
+      edited([{ path: ['flags', 3, 'variations', 0, 'value'], value }], decisions2.snapshot)
+    );
+    expect(result).toMatchObject({ ok: false, issue: { code: 'malformed' } });
+    expect(JSON.stringify(result)).not.toContain('internal-name');
+  });
+
+  it('freezes a JSON value to its end', async () => {
+    const snapshot = decode(decisions2.snapshot);
+    const context = { units: { user: 'ann' } };
+    const { value } = await evaluateFlag({ snapshot, key: 'search', fallback: {}, context, now: 0 });
+    const { synonyms } = value as Json;
+    expect([value, synonyms, synonyms[0]].map(Object.isFrozen)).toEqual([true, true, true]);
   });
 
   // Not in the shared fixtures: strict JSON parsers refuse the file itself.
@@ -289,6 +345,15 @@ describe('decodeFlagSnapshot', () => {
   it.each([undefined, null, 1, 'x', [], () => undefined])('rejects %s', (value) => {
     expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code: 'malformed', path: '' } });
   });
+
+  it.each([new Date(0), new Map([['limit', 10]])])(
+    'rejects %s inside a JSON value, which JSON would change',
+    (value) => {
+      const snapshot = structuredClone(decisions2.snapshot) as Json;
+      snapshot.flags.find(({ type }: Json) => type === 'json').variations[0].value = { value };
+      expect(decodeFlagSnapshot(snapshot)).toMatchObject({ ok: false, issue: { code: 'malformed' } });
+    }
+  );
 
   it('measures the compact JSON, so an object cannot get around the size limit', () => {
     const flag = (deny: string[]) => ({ ...edited().flags[1], deny });

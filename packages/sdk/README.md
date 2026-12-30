@@ -405,11 +405,13 @@ if (await flags.boolean('new-checkout', false, context)) {
   // ...
 }
 const theme = await flags.string('theme', 'light', context);
+const pageSize = await flags.number('page-size', 20, context);
+const { engine, limit } = await flags.json('search', { engine: 'exact', limit: 10 }, context);
 ```
 
 In a Gigadrive Function it needs no options, once an owner or admin has allowed the Functions of the environment to read its flags. A server that runs elsewhere needs a flag key. Set `GIGADRIVE_FLAG_KEY`, or pass `createFlags({ key })`. API keys and other credentials of `GigadriveClient` cannot read flags.
 
-The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. `decide()` returns the value together with the reason:
+The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. For a JSON flag, the fallback also says what your code needs: you get it when the value lacks one of its fields, or has another type there. An entry in a list stands for all of them, and `null` or an empty list for anything. Write a plain object, because no value fits an instance of a class. `decide()` returns the value together with the reason:
 
 ```ts
 const { value, reason, freshness, error } = await flags.decide('new-checkout', false, context);
@@ -427,6 +429,30 @@ In Next.js, call `await connection()` before you decide a flag on a page that re
 The entry point runs in Node.js and in the edge runtime of Next.js. Cloudflare Workers are not supported.
 
 A bundle for the browser contains only an error message, because the rules can name your users. [Pass the values on](#flags-in-the-browser) instead. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+
+### OpenFeature
+
+If your code uses [OpenFeature](https://openfeature.dev), install its server SDK next to this package and pass your reader to the provider:
+
+```ts
+import { OpenFeature } from '@openfeature/server-sdk';
+import { createFlags } from '@gigadrive/sdk/flags';
+import { createOpenFeatureProvider } from '@gigadrive/sdk/flags/openfeature';
+
+await OpenFeature.setProviderAndWait(createOpenFeatureProvider(createFlags()));
+
+const client = OpenFeature.getClient();
+await client.getBooleanValue('new-checkout', false, { targetingKey: user.id, plan: 'pro' });
+```
+
+- **IDs.** `targetingKey` is the ID of the user. No organization is known until you say where its ID is: `createOpenFeatureProvider(flags, { units: ({ targetingKey, team }) => ({ user: targetingKey, organization: team }) })`. Without the ID that a flag needs, you get the default variation of the flag, not your own default.
+- **Attributes.** Strings, numbers and booleans of the context are attributes, except `targetingKey`. Dates, lists and objects are left out.
+- **Reasons.** `off` is `DISABLED`, `rollout` is `SPLIT`, `default` and `missing_unit` are `DEFAULT`, and `denied`, `allowed`, `test_grant` and `rule` are `TARGETING_MATCH`. The original is in `flagMetadata.reason`, next to `freshness`, `revision` and `rule`.
+- **Errors.** An unknown or archived flag is `FLAG_NOT_FOUND`, a wrong type is `TYPE_MISMATCH`, and missing rules are `PROVIDER_NOT_READY`. You get your default then.
+- **Start.** `setProviderAndWait` rejects when the rules cannot be read. Catch that if your app should start with its defaults. Later evaluations try again, and the provider reports `PROVIDER_READY`, `PROVIDER_STALE` and `PROVIDER_ERROR` when its state changes.
+- **Shutdown.** `OpenFeature.close()` ends the waiting of evaluations. The reader has no timer or connection to close.
+
+It needs version 1.23 or later of `@openfeature/server-sdk`, and Node.js 20.
 
 ### Flags in the browser
 
@@ -468,8 +494,9 @@ export const Checkout = () => (useFlag('new-checkout', false) ? <NewCheckout /> 
 - **Check again on the server.** Everybody can change values in their own browser. A Server Action or route that a flag protects has to decide it itself, from the session.
 - **Different lists.** For a part of your app that may know other flags, call `createFlags` again with its own list. Both share the rules. A provider inside another one replaces its values, so list every flag that the components below it use.
 - **Never share the page.** It belongs to one user, so keep it out of a CDN, `use cache` and static rendering.
+- **A JSON flag** is an object in the fallback, as in `useFlag('search', { limit: 10 })`. Its whole value is in the page, so do not put anything in it that only the server may know.
 - **When somebody signs in, signs out or switches the organization,** render the provider anew. A provider in a layout of Next.js keeps its values during navigation, so call `revalidatePath('/', 'layout')` in the Server Action that changes the session.
-- **An app without a server render** can load the values from a route of yours that returns `forClient()`, with `Cache-Control: private, no-store`. Pass the promise as `values`, and a new one for each user. Components have their fallbacks until it arrives, and never the values of the user before.
+- **An app without a server render** can load the values from a route of yours that returns `forClient()`, with `Cache-Control: private, no-store`. Pass the promise as `values`, and a new one for each user. Handle its rejection where you create it. Components have their fallbacks until it arrives, and never the values of the user before.
 
 Without React, put the object into your page the way your framework passes data. If you write it into a `<script>` yourself, escape it: `JSON.stringify(values).replaceAll('<', '\\u003c')`.
 
@@ -519,11 +546,11 @@ decision.value; // true or false
 decision.reason; // 'rule', 'rollout', 'default', ...
 ```
 
-A flag has boolean or string values. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type. A percentage rollout also needs SHA-256 from Web Crypto or Node.js. Without it, such as on a page served over plain HTTP, the reason is `hash_unavailable` and you get the fallback.
+The type of the fallback is the type that the flag has to have: a boolean, a string, a number or an object for JSON. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type. A percentage rollout also needs SHA-256 from Web Crypto or Node.js. Without it, such as on a page served over plain HTTP, the reason is `hash_unavailable` and you get the fallback.
 
 A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser.
 
-The [wire format specification](https://github.com/Gigadrive/sdk/blob/main/packages/sdk/fixtures/flags/v1/README.md) describes snapshots, evaluation order and bucketing. The package includes its test fixtures, such as `@gigadrive/sdk/fixtures/flags/v1/decisions.json`, for implementations in other languages.
+The [wire format specification](https://github.com/Gigadrive/sdk/blob/main/packages/sdk/fixtures/flags/v1/README.md) describes snapshots, evaluation order and bucketing. [Version 2](https://github.com/Gigadrive/sdk/blob/main/packages/sdk/fixtures/flags/v2/README.md) adds numbers and JSON objects, with at most 16,384 bytes and 8 levels each. This evaluator reads both versions. An older release of this package goes on with version 1, which has all boolean and string flags. The package includes its test fixtures, such as `@gigadrive/sdk/fixtures/flags/v1/decisions.json`, for implementations in other languages.
 
 ## Queues
 

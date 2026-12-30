@@ -1,6 +1,6 @@
 import { readEnv } from '../auth/credential-provider';
 import { ConfigurationError } from '../errors';
-import type { ClientFlagValues, ClientValues } from './client-values';
+import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   evaluateFlag,
@@ -9,6 +9,7 @@ import {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
+import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
   canonicalUrl,
   flagSource,
@@ -24,7 +25,7 @@ const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
 
 /** Options of {@link createFlags}. A Gigadrive Function needs none of them. */
-export interface FlagsOptions<Client extends ClientFlagValues = ClientFlagValues> {
+export interface FlagsOptions<Client extends ClientFlagFallbacks = ClientFlagFallbacks> {
   /**
    * A flag key, for a server that does not run on Gigadrive. It belongs to one environment. Defaults to
    * `GIGADRIVE_FLAG_KEY`. When this option is given but empty, no other credential is used instead.
@@ -76,7 +77,8 @@ export interface FlagCallOptions {
 export type FlagFreshness = 'live' | 'stale' | 'none';
 
 /** A decision together with the state of the rules that led to it. */
-export interface FlagResult<T extends boolean | string> extends Omit<FlagDecision<T>, 'reason' | 'revision'> {
+export interface FlagResult<T> extends Omit<FlagDecision<FlagValue>, 'value' | 'reason' | 'revision'> {
+  readonly value: T;
   /** `unavailable` means that there were no rules, so the value is the fallback. */
   readonly reason: FlagDecisionReason | FlagFallbackReason | 'unavailable';
   /** Revision of the rules, or `null` without any. It is 0 before the first publication of the environment. */
@@ -92,6 +94,21 @@ export interface FlagReader {
   boolean(key: string, fallback: boolean, context?: FlagContext, options?: FlagCallOptions): Promise<boolean>;
   /** Decides a string flag. */
   string(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<string>;
+  /** Decides a number flag. */
+  number(key: string, fallback: number, context?: FlagContext, options?: FlagCallOptions): Promise<number>;
+  /**
+   * Decides a JSON flag, whose value is an object. It has every field of the fallback, with a value of the same type.
+   * You get the fallback when something of that is missing in the rules. An entry in a list of the fallback is an
+   * example for all entries. Where the fallback has `null` or an empty list, anything can be there. Write the fallback
+   * in place or `as const`, because the type `string[]` does not say whether there is an example. A value from the rules
+   * is frozen, because all decisions share it. The fallback comes back as the object that you passed.
+   */
+  json<const Value extends object>(
+    key: string,
+    fallback: Value,
+    context?: FlagContext,
+    options?: FlagCallOptions
+  ): Promise<ServedValue<Value>>;
   /** Decides a flag and says why. The type of the fallback is the type that the flag has to have. */
   decide(
     key: string,
@@ -100,10 +117,17 @@ export interface FlagReader {
     options?: FlagCallOptions
   ): Promise<FlagResult<boolean>>;
   decide(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<string>>;
+  decide(key: string, fallback: number, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<number>>;
+  decide<const Value extends object>(
+    key: string,
+    fallback: Value,
+    context?: FlagContext,
+    options?: FlagCallOptions
+  ): Promise<FlagResult<ServedValue<Value>>>;
 }
 
 /** Decides flags with the rules and the context of one request. */
-export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
+export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
   /**
    * Decides the flags of `clientFlags` for the browser of this request. The result has only values: no rules, reasons
    * or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that others share.
@@ -112,7 +136,7 @@ export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues
 }
 
 /** The feature flags of one environment. */
-export interface Flags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
+export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
   /**
    * Pins the current rules, so that all decisions of a request agree even when somebody publishes meanwhile.
    * Pinned rules still end with the credential and after 24 hours without a confirmation.
@@ -155,7 +179,7 @@ const platformWaitUntil = (): WaitUntil | undefined => {
   return undefined;
 };
 
-const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string, unknown]>): void => {
+const checkOptions = (options: FlagsOptions): void => {
   const { timeoutMs, baseUrl } = options;
   if (options.key && (options.clientId || options.clientSecret)) {
     throw new ConfigurationError('Pass either `key` or `clientId` and `clientSecret` to `createFlags`, not both.');
@@ -166,11 +190,21 @@ const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string,
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a whole URL, such as https://api.gigadrive.network.');
   }
-  for (const [key, fallback] of clientFlags) {
-    if (typeof fallback === 'boolean' || typeof fallback === 'string') continue;
-    throw new ConfigurationError(`The fallback of "${key}" in \`clientFlags\` has to be a boolean or a string.`);
-  }
 };
+
+/** A copy, so that nothing can change the list after it was checked, or a fallback that all requests share. */
+const readClientFlags = (clientFlags: FlagsOptions['clientFlags'] = {}): ReadonlyArray<readonly [string, unknown]> =>
+  Object.entries(clientFlags).map(([key, fallback]) => {
+    try {
+      const copy = jsonCopy(fallback);
+      if (typeof copy !== 'object' || isRecord(copy)) return [key, copy];
+    } catch {
+      // The same problem as a list or `null`.
+    }
+    throw new ConfigurationError(
+      `The fallback of "${key}" in \`clientFlags\` has to be a boolean, a string, a finite number or a JSON object.`
+    );
+  });
 
 /** Logs a problem once, and again after it was over. */
 const createLogger = () => {
@@ -209,7 +243,7 @@ const createLogger = () => {
  *   // ...
  * }
  */
-export function createFlags<Client extends ClientFlagValues>(
+export function createFlags<const Client extends ClientFlagFallbacks>(
   options: FlagsOptions<Client> & { readonly clientFlags: Client }
 ): Flags<Client>;
 export function createFlags(options?: FlagsOptions & { readonly clientFlags?: undefined }): Flags<Record<never, never>>;
@@ -220,9 +254,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       '@gigadrive/sdk/flags works only on a server, because the rules can name your users. Decide flags there and pass the values to the browser.'
     );
   }
-  // A copy, so that nothing can change the list after it was checked.
-  const clientFlags = Object.entries(options.clientFlags ?? {});
-  checkOptions(options, clientFlags);
+  checkOptions(options);
+  const clientFlags = readClientFlags(options.clientFlags);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
@@ -281,10 +314,10 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   ): FlagReader => {
     const decide = async (
       key: string,
-      fallback: boolean | string,
+      fallback: FlagValue,
       context: FlagContext = defaultContext,
       callOptions?: FlagCallOptions
-    ): Promise<FlagResult<boolean | string>> => {
+    ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
       const decision =
@@ -317,6 +350,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       decide: decide as FlagReader['decide'],
       boolean: async (...input) => (await decide(...input)).value as boolean,
       string: async (...input) => (await decide(...input)).value as string,
+      number: async (...input) => (await decide(...input)).value as number,
+      json: (async (...input: Parameters<typeof decide>) => (await decide(...input)).value) as FlagReader['json'],
     };
   };
 
@@ -327,9 +362,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const reader = readerOf(() => reading, context);
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
-          const { value } = await (typeof fallback === 'boolean'
-            ? reader.decide(key, fallback)
-            : reader.decide(key, fallback));
+          const { value } = await reader.decide(key, fallback as string);
           return [key, value] as const;
         });
         return Object.fromEntries(await Promise.all(values));

@@ -7,9 +7,11 @@ export {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
+export type { FlagJson, FlagObject, FlagValue } from './json';
 export {
   FLAG_LIMITS,
   FLAG_WIRE_VERSION,
+  FLAG_WIRE_VERSIONS,
   decodeFlagSnapshot,
   parseFlagSnapshot,
   type ArchivedFlag,
@@ -28,4 +30,5 @@ export {
   type FlagTestGrant,
   type FlagUnitKind,
   type FlagVariation,
+  type FlagWireVersion,
 } from './wire';

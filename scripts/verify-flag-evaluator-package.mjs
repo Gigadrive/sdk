@@ -24,46 +24,66 @@ const edited = (decisions, edits) => {
   }
   return JSON.stringify(value);
 };
-const runFixtures = async (evaluator, buckets, decisions, invalid) => {
+const runFixtures = async (evaluator, buckets, ...versions) => {
   const same = (actual, expected, name) => {
-    const sorted = (value) => JSON.stringify(value, value && typeof value === 'object' ? Object.keys(value).sort() : undefined);
+    const inOrder = (_key, value) =>
+      value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+        : value;
+    const sorted = (value) => JSON.stringify(value, inOrder);
     if (sorted(actual) !== sorted(expected)) throw new Error(name + ': ' + sorted(actual) + ' is not ' + sorted(expected));
   };
   for (const { name, bucket, messageHex, sha256, ...input } of buckets.vectors) {
     same(await evaluator.flagBucket(input), bucket, name);
   }
-  for (const { name, edits, expected, ...input } of decisions.cases) {
-    const result = evaluator.parseFlagSnapshot(edited(decisions, edits));
-    if (!result.ok) throw new Error(name + ': ' + result.issue.path + ' ' + result.issue.message);
-    same(await evaluator.evaluateFlag({ ...input, snapshot: result.snapshot }), expected, name);
+  let count = buckets.vectors.length;
+  for (const [decisions, invalid] of versions) {
+    for (const { name, edits, expected, ...input } of decisions.cases) {
+      const result = evaluator.parseFlagSnapshot(edited(decisions, edits));
+      if (!result.ok) throw new Error(name + ': ' + result.issue.path + ' ' + result.issue.message);
+      same(await evaluator.evaluateFlag({ ...input, snapshot: result.snapshot }), expected, name);
+      count++;
+    }
+    for (const { name, edits, code, path } of invalid.cases) {
+      // This evaluator also reads version 2, which has its own cases.
+      if (invalid.version === 1 && edits.some(({ value }) => value === 2)) continue;
+      const { ok, issue } = evaluator.parseFlagSnapshot(edited(decisions, edits));
+      if (ok) throw new Error(name + ' was accepted');
+      same({ code: issue.code, path: issue.path }, { code, path }, name);
+      count++;
+    }
   }
-  for (const { name, edits, code, path } of invalid.cases) {
-    const { ok, issue } = evaluator.parseFlagSnapshot(edited(decisions, edits));
-    if (ok) throw new Error(name + ' was accepted');
-    same({ code: issue.code, path: issue.path }, { code, path }, name);
-  }
-  return buckets.vectors.length + decisions.cases.length + invalid.cases.length;
+  return count;
 };`;
-const FIXTURES = '@gigadrive/sdk/fixtures/flags/v1';
+const FIXTURES = '@gigadrive/sdk/fixtures/flags';
+const importFixtures = (options = '') =>
+  Object.entries({
+    buckets: 'v1/buckets',
+    decisions: 'v1/decisions',
+    invalid: 'v1/invalid-snapshots',
+    decisions2: 'v2/decisions',
+    invalid2: 'v2/invalid-snapshots',
+  })
+    .map(([name, file]) => `import ${name} from '${FIXTURES}/${file}.json'${options};`)
+    .join('\n');
 const consumers = {
   'consumer.cjs': `${suite}
-runFixtures(require('@gigadrive/sdk/flags/evaluator'), require('${FIXTURES}/buckets.json'), require('${FIXTURES}/decisions.json'), require('${FIXTURES}/invalid-snapshots.json'))
-  .then(console.log);`,
+const versions = ['v1', 'v2'].map((version) => [
+  require('${FIXTURES}/' + version + '/decisions.json'),
+  require('${FIXTURES}/' + version + '/invalid-snapshots.json'),
+]);
+runFixtures(require('@gigadrive/sdk/flags/evaluator'), require('${FIXTURES}/v1/buckets.json'), ...versions).then(console.log);`,
   'consumer.mjs': `import * as evaluator from '@gigadrive/sdk/flags/evaluator';
-import buckets from '${FIXTURES}/buckets.json' with { type: 'json' };
-import decisions from '${FIXTURES}/decisions.json' with { type: 'json' };
-import invalid from '${FIXTURES}/invalid-snapshots.json' with { type: 'json' };
+${importFixtures(" with { type: 'json' }")}
 ${suite}
-console.log(await runFixtures(evaluator, buckets, decisions, invalid));`,
+console.log(await runFixtures(evaluator, buckets, [decisions, invalid], [decisions2, invalid2]));`,
   // Node.js 18 has no global Web Crypto.
   'without-web-crypto.cjs': `delete globalThis.crypto;
 if (globalThis.crypto) throw new Error('Web Crypto is still there');`,
   'edge.js': `import * as evaluator from '@gigadrive/sdk/flags/evaluator';
-import buckets from '${FIXTURES}/buckets.json';
-import decisions from '${FIXTURES}/decisions.json';
-import invalid from '${FIXTURES}/invalid-snapshots.json';
+${importFixtures()}
 ${suite}
-globalThis.result = runFixtures(evaluator, buckets, decisions, invalid);`,
+globalThis.result = runFixtures(evaluator, buckets, [decisions, invalid], [decisions2, invalid2]);`,
   'types.ts': `import { evaluateFlag, parseFlagSnapshot, type FlagDecision, type FlagSnapshot } from '@gigadrive/sdk/flags/evaluator';
 export const decide = async (json: string): Promise<FlagDecision<boolean> | undefined> => {
   const result = parseFlagSnapshot(json);
@@ -77,6 +97,10 @@ export const decide = async (json: string): Promise<FlagDecision<boolean> | unde
   await evaluateFlag({ ...input, snapshot: raw, fallback: text === String(wrong) });
   const either: boolean | string = Math.random() < 0.5 ? text : wrong;
   const { value }: FlagDecision<boolean | string> = await evaluateFlag({ ...input, fallback: either });
+  const size: number = (await evaluateFlag({ ...input, fallback: 5 })).value;
+  const { value: config } = await evaluateFlag({ ...input, fallback: { size } });
+  // @ts-expect-error The value is shared, so nobody may change it.
+  config.size = 1;
   return evaluateFlag({ ...input, fallback: value === true });
 };`,
 };

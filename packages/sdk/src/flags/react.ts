@@ -10,9 +10,19 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import type { ClientValues } from './client-values';
+import { fits, type FlagJson, type ServedValue } from './json';
 
 export type { ClientFlagValues } from './client-values';
+
+/** Everything that `forClient()` can return. A field is `undefined` when the type of its fallback allows that. */
+type ClientValues = Readonly<Record<string, ClientValue>>;
+type ClientValue =
+  | FlagJson
+  | undefined
+  | readonly ClientValue[]
+  | {
+      readonly [field: string]: ClientValue;
+    };
 
 /** `null` while the values are on their way, and `undefined` without a provider. */
 type Values = ClientValues | null | undefined;
@@ -39,7 +49,8 @@ export interface FlagsProviderProps {
   /**
    * What `forClient()` returned on the server. Hooks return their fallbacks for `null`, and while a promise is
    * pending or after it failed. Another promise replaces the one before at once, and what that one still brings is
-   * ignored. Keep the promise between renders, for example with `useMemo`.
+   * ignored. Keep the promise between renders, for example with `useMemo`. If it can fail, handle that where you create
+   * it: a page that is rendered on a server never waits for it.
    */
   readonly values: ClientValues | PromiseLike<ClientValues> | null;
   readonly children?: ReactNode;
@@ -94,7 +105,9 @@ const report = (key: string, problem: string): void => {
  */
 export function useFlag(key: string, fallback: boolean): boolean;
 export function useFlag(key: string, fallback: string): string;
-export function useFlag(key: string, fallback: boolean | string): boolean | string {
+export function useFlag(key: string, fallback: number): number;
+export function useFlag<const Value extends object>(key: string, fallback: Value): ServedValue<Value>;
+export function useFlag(key: string, fallback: boolean | string | number | object): unknown {
   const values = useContext(flagsContext);
   if (values === null) return fallback;
   if (values === undefined) {
@@ -103,7 +116,7 @@ export function useFlag(key: string, fallback: boolean | string): boolean | stri
   }
   // Browsers that React 18 supports lack `Object.hasOwn`, and bundlers do not add it.
   const value = Object.prototype.hasOwnProperty.call(values, key) ? values[key] : undefined;
-  if (typeof value === typeof fallback) return value as boolean | string;
+  if (value !== undefined && fits(value, fallback)) return value;
   report(key, value === undefined ? 'the server did not pass this flag' : 'the flag has another type');
   return fallback;
 }
