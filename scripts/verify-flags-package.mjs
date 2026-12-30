@@ -188,6 +188,8 @@ try {
       define: { OPTIONS: JSON.stringify({ key: KEY, baseUrl: api.url }) },
     });
     const vm = new EdgeVM();
+    // Edge functions of Vercel have neither, while this one has everything that Node.js has.
+    vm.evaluate('delete globalThis.WeakRef; delete globalThis.FinalizationRegistry;');
     vm.evaluate(code);
     assert.equal(await vm.context.result, EXPECTED);
     console.log('edge runtime: passed');

@@ -346,6 +346,40 @@ describe('credentials', () => {
     expect(api.taken()).toEqual(['rules']);
   });
 
+  it('works where nothing can be held weakly, such as in some edge runtimes', async () => {
+    vi.stubGlobal('WeakRef', undefined);
+    vi.stubGlobal('FinalizationRegistry', undefined);
+    vi.resetModules();
+    ({ createFlags } = await import('./index'));
+    const api = createApi();
+    for (let index = 0; index < 60; index++) {
+      expect(await withKey(api).checkout()).toMatchObject({ value: true, error: null });
+    }
+  });
+
+  it('watches each forgotten credential once, however often they take turns', async () => {
+    const watched = new Set<unknown>();
+    let most = 0;
+    class Registry {
+      register(_source: object, held: unknown, token: object): void {
+        watched.add([held, token]);
+        most = Math.max(most, watched.size);
+      }
+      unregister(token: object): void {
+        for (const entry of watched) if ((entry as unknown[])[1] === token) watched.delete(entry);
+      }
+    }
+    vi.stubGlobal('FinalizationRegistry', Registry);
+    vi.resetModules();
+    ({ createFlags } = await import('./index'));
+    const api = createApi();
+    const clients = Array.from({ length: 51 }, () => withKey(api));
+    const pinned = await Promise.all(clients.map(({ flags }) => flags.forRequest(ANN)));
+    for (let round = 0; round < 5; round++) for (const { checkout } of clients) await checkout();
+    expect(pinned).toHaveLength(51);
+    expect(most).toBe(1);
+  });
+
   it('ends the access of a request that holds the rules of a forgotten credential', async () => {
     const api = createApi();
     const { flags, checkout } = withKey(api);
@@ -727,6 +761,23 @@ describe('when the API cannot be reached', () => {
     await checkout();
     expect(api.taken()).toEqual([]);
     sleep(1);
+    await checkout();
+    expect(api.taken()).toEqual(['rules']);
+  });
+
+  it('honors Retry-After when the connection ends before the body does', async () => {
+    const api = createApi();
+    api.onRules = () => {
+      const body = new ReadableStream({ start: (controller) => controller.error(new TypeError('terminated')) });
+      return new Response(body, { status: 503, headers: { 'retry-after': '20' } });
+    };
+    const { checkout } = withKey(api);
+    expect(await checkout()).toMatchObject({ error: 'unavailable' });
+    api.taken();
+    sleep(20 * SECOND);
+    await checkout();
+    expect(api.taken()).toEqual([]);
+    sleep(SECOND);
     await checkout();
     expect(api.taken()).toEqual(['rules']);
   });

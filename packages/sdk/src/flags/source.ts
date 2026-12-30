@@ -347,12 +347,13 @@ interface Sources {
   readonly released: Map<string, WeakRef<FlagSource>>;
 }
 
-/** Forgets a credential once nobody holds its rules, unless somebody uses it again. */
-const unused = new FinalizationRegistry<{ readonly released: Sources['released']; readonly id: string }>(
-  ({ released, id }) => {
-    if (!released.get(id)?.deref()) released.delete(id);
-  }
-);
+/** Forgets a credential once nobody holds its rules, unless somebody uses it again. Not every edge runtime has it. */
+const unused =
+  typeof FinalizationRegistry === 'undefined'
+    ? null
+    : new FinalizationRegistry<{ readonly released: Sources['released']; readonly id: string }>(({ released, id }) => {
+        if (!released.get(id)?.deref()) released.delete(id);
+      });
 
 /** Asks through the current global `fetch`, because frameworks replace it. */
 const globalFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
@@ -392,14 +393,18 @@ export const flagSource = (
       : [baseUrl, credential.clientId.toLowerCase(), credential.clientSecret]
   );
   const source = kept.get(id) ?? released.get(id)?.deref() ?? new FlagSource(baseUrl, credential, uncached(fetch));
-  released.delete(id);
+  // Otherwise each round trip of a source that is never collected would leave another entry behind.
+  if (released.delete(id)) unused?.unregister(source);
   kept.delete(id);
   kept.set(id, source);
   if (kept.size > MAX_SOURCES) {
     const [oldest, least] = [...kept][0];
     kept.delete(oldest);
-    released.set(oldest, new WeakRef(least));
-    unused.register(least, { released, id: oldest });
+    // Without them, a request that still holds the rules goes on with them until it is over.
+    if (unused && typeof WeakRef !== 'undefined') {
+      released.set(oldest, new WeakRef(least));
+      unused.register(least, { released, id: oldest }, least);
+    }
   }
   return source;
 };

@@ -216,8 +216,11 @@ export const requestRules = async (input: {
     // Only an answer about the rules that the caller holds says that they still apply.
     return etag !== null && tag === etag ? { kind: 'unchanged', date } : failed('invalid_response', status);
   }
-  const body = await response.text();
-  if (status !== 200) return refusal(parse(body)?.code, status, retryAfterSeconds(response.headers));
-  const rules = await readRules(body, tag);
+  if (status !== 200) {
+    // The status and the time to wait count even when the connection ends before the body does.
+    const problem = await response.text().catch(() => '');
+    return refusal(parse(problem)?.code, status, retryAfterSeconds(response.headers));
+  }
+  const rules = await readRules(await response.text(), tag);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
 };
