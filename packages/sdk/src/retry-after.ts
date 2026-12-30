@@ -9,7 +9,8 @@ export const retryAfterSeconds = (headers: Headers): number | undefined => {
   const value = headers.get('retry-after')?.trim();
   if (!value) return undefined;
   if (/^\d+$/.test(value)) return Number(value);
-  const time = Date.parse(value);
+  // An HTTP date starts with the name of a day. `Date.parse` takes "1.5" for a date too.
+  const time = /^[a-z]/i.test(value) ? Date.parse(value) : Number.NaN;
   if (Number.isNaN(time)) return undefined;
   const sentAt = Date.parse(headers.get('date') ?? '');
   return Math.max(0, Math.ceil((time - (Number.isNaN(sentAt) ? Date.now() : sentAt)) / 1000));

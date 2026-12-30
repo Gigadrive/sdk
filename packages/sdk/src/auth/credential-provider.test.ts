@@ -67,8 +67,8 @@ describe('OAuth2ClientCredentialProvider', () => {
     await expect(provider.getToken()).rejects.toThrow(AuthenticationError);
   });
 
-  it('should throw when the token response has no access_token', async () => {
-    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ expires_in: 300 }), { status: 200 }));
+  it.each([{ expires_in: 300 }, null])('should throw when the token response %j has no access_token', async (answer) => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify(answer), { status: 200 }));
 
     const provider = new OAuth2ClientCredentialProvider(
       'client-id',
