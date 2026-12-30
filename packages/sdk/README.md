@@ -527,7 +527,7 @@ Without React, put the object into your page the way your framework passes data.
 
 ### Manage flags
 
-`client.flags` creates flags, publishes rules and manages segments, schedules, experiments and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. To change flag keys or the access of Functions, use the access token of an owner or admin with `network:flag_access:write`. Changes to flags, rules, schedules and segments name what they are based on, and fail with the status 409 when somebody else changed it meanwhile. Changes to keys and to the access of Functions do not check a version. A key can be replaced only once, and another `rotateKey` fails with the status 409.
+`client.flags` creates flags, publishes rules and manages segments, schedules, experiments and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. To change flag keys or the access of Functions, use the access token of an owner or admin with `network:flag_access:write`. Changes to flags, rules, schedules, experiments and segments name what they are based on, and fail with the status 409 when somebody else changed it meanwhile. Changes to keys and to the access of Functions do not check a version. A key can be replaced only once, and another `rotateKey` fails with the status 409.
 
 This turns a flag off. Rules that you load can have test grants that ended meanwhile, and publishing those fails:
 
