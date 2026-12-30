@@ -3,13 +3,26 @@ import { ConfigurationError } from '../errors';
 import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
-  evaluateFlag,
+  copyContext,
+  evaluateWithUnit,
   type FlagContext,
   type FlagDecision,
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
 import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
+import {
+  isReportId,
+  ownUnits,
+  readReceipt,
+  reportOrigin,
+  type ConversionEvent,
+  type ExposureOptions,
+  type FlagReceipt,
+  type FlagReport,
+  type FlagReports,
+  type ReportHandlers,
+} from './reports';
 import {
   canonicalUrl,
   flagSource,
@@ -20,6 +33,7 @@ import {
   type FlagReading,
   type WaitUntil,
 } from './source';
+import type { DecodedFlagSnapshot } from './wire';
 
 const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
@@ -53,7 +67,8 @@ export interface FlagsOptions<Client extends ClientFlagFallbacks = ClientFlagFal
   readonly waitUntil?: WaitUntil;
   /**
    * Called when the rules could not be read or confirmed, once for each problem of an attempt. Decisions go on with the
-   * rules from before, or with your fallbacks. By default each problem is logged once until it is over.
+   * rules from before, or with your fallbacks. Also called for each attempt to report that failed, and with
+   * `invalid_report` for an event that cannot be reported. By default each problem is logged once until it is over.
    */
   readonly onError?: (error: FlagsError) => void;
   /**
@@ -86,6 +101,11 @@ export interface FlagResult<T> extends Omit<FlagDecision<FlagValue>, 'value' | '
   readonly freshness: FlagFreshness;
   /** Why the latest attempt to read the rules failed, or `null` when it did not. */
   readonly error: FlagsErrorCode | null;
+  /**
+   * What `exposed()` reports. It is there when a percentage picked the variation and the rules are live, which is when
+   * an experiment can count it. Everything else is `null`, for example a value from a rule or a test grant.
+   */
+  readonly receipt: FlagReceipt | null;
 }
 
 /** Decides flags. No method rejects: whatever goes wrong, you get a value. */
@@ -126,8 +146,25 @@ export interface FlagReader {
   ): Promise<FlagResult<ServedValue<Value>>>;
 }
 
+/**
+ * Tells experiments what happened. It is for a server only, returns at once and never throws. Events wait in memory
+ * for up to two seconds and are sent together. Without a running experiment about them, or when the credential cannot
+ * report, they are dropped. Report only about people who agreed to it.
+ */
+export interface FlagReporter {
+  /**
+   * Reports that somebody saw or used the variation of a decision, also when it is the control. Call it where that
+   * happens, not where you decide: an experiment compares only those who were exposed.
+   *
+   * @param decision - From `decide()`. Nothing is reported when its `receipt` is `null`.
+   */
+  exposed(decision: Pick<FlagResult<unknown>, 'receipt'>, options?: ExposureOptions): void;
+  /** Reports that something happened that experiments measure under the name `metric`. */
+  converted(metric: string, event: ConversionEvent): void;
+}
+
 /** Decides flags with the rules and the context of one request. */
-export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
+export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader, FlagReporter {
   /**
    * Decides the flags of `clientFlags` for the browser of this request. The result has only values: no rules, reasons
    * or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that others share.
@@ -136,7 +173,7 @@ export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagVal
 }
 
 /** The feature flags of one environment. */
-export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
+export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader, FlagReporter {
   /**
    * Pins the current rules, so that all decisions of a request agree even when somebody publishes meanwhile.
    * Pinned rules still end with the credential and after 24 hours without a confirmation.
@@ -144,6 +181,20 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
    * @param context - Used by every decision that does not pass its own.
    */
   forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<RequestFlags<Client>>;
+  /**
+   * Deletes what was reported about a user or an organization in this environment, and keeps experiments from counting
+   * anything that happened before. Wait for it when somebody withdraws their consent, and stop reporting about them.
+   * If they agree again, what they do counts once two days have passed since the withdrawal.
+   *
+   * @throws {@link FlagsError} when the API did not confirm it. Try again then.
+   */
+  withdraw(units: NonNullable<FlagContext['units']>): Promise<void>;
+  /**
+   * Sends what was reported and waits for the answers. It never rejects, and stops when a request fails. It sends
+   * nothing while the API asked for a pause. One request has up to 100 events and can take some seconds when the API is
+   * slow. Call it before a process ends that has no `waitUntil`, for example in a script.
+   */
+  flush(): Promise<void>;
 }
 
 /** `fetch` drops spaces and line breaks at the end of a header, so with and without them it is the same key. */
@@ -206,15 +257,32 @@ const readClientFlags = (clientFlags: FlagsOptions['clientFlags'] = {}): Readonl
     );
   });
 
+/** Which credential decided what a receipt is about. Its environment may not be the one of the next credential. */
+const origins = new WeakMap<FlagReceipt, NonNullable<ReturnType<typeof flagSource>>>();
+
+/** Who has to be exposed for an experiment to count a decision, and to what. */
+const receiptOf = (
+  { flags, scope, epoch }: DecodedFlagSnapshot,
+  key: string,
+  { reason, variation }: FlagDecision<FlagValue>,
+  unitId: string | null
+): FlagReceipt | null => {
+  if (reason !== 'rollout' || variation === null || unitId === null) return null;
+  const flag = flags.find((entry) => entry.key === key);
+  if (flag?.state !== 'on' || !flag.rollout) return null;
+  const { allocationId: allocation } = flag.rollout;
+  return { environment: scope, flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation, variation };
+};
+
 /** Logs a problem once, and again after it was over. */
-const createLogger = () => {
+const createLogger = (consequence: string) => {
   // During one outage, the API can alternate between two problems.
   const logged = new Set<FlagsErrorCode>();
   return {
     report: (error: FlagsError) => {
       if (logged.has(error.code)) return;
       logged.add(error.code);
-      console.warn(`[@gigadrive/sdk] ${error.message}. Decisions use the last known rules, or your fallbacks.`);
+      console.warn(`[@gigadrive/sdk] ${error.message}. ${consequence}`);
     },
     reset: () => {
       logged.clear();
@@ -227,7 +295,7 @@ const createLogger = () => {
  * can name your users.
  *
  * Inside a Gigadrive Function it needs no options. Create it once, for example at the top of a module. It makes no
- * request before the first decision. The rules are kept in memory and shared by all callers in the process that
+ * request before the first decision or report. The rules are kept in memory and shared by all callers in the process that
  * loaded the same copy of this package. They are refreshed when they are 15 seconds old. If the API cannot be reached,
  * decisions go on with the last known rules for up to 24 hours, and with your fallbacks after that.
  *
@@ -260,20 +328,29 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
-  const logger = createLogger();
+  const logger = createLogger('Decisions use the last known rules, or your fallbacks.');
+  const reportLogger = createLogger('Decisions are not affected.');
   let reported: FlagsError | null = null;
+
+  const tell = (error: FlagsError, { report: log }: typeof logger): void => {
+    // Neither a handler that throws nor one that rejects may disturb a decision or a report.
+    try {
+      const { onError } = options;
+      if (!onError) return log(error);
+      void Promise.resolve(error)
+        .then(onError)
+        .catch(() => undefined);
+    } catch {
+      // It can be a getter that works only during a request.
+    }
+  };
 
   /** Tells about each failure once, however many decisions it touched. */
   const report = (error: FlagsError | null): void => {
     if (error === reported) return;
     reported = error;
     if (error === null) return logger.reset();
-    if (!options.onError) return logger.report(error);
-    const { onError } = options;
-    // Neither a handler that throws nor one that rejects may disturb a decision.
-    void Promise.resolve(error)
-      .then(onError)
-      .catch(() => undefined);
+    tell(error, logger);
   };
 
   const background = (work: Promise<unknown>): boolean => {
@@ -290,14 +367,25 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     }
   };
 
-  const read = async ({ signal }: FlagCallOptions = {}): Promise<FlagReading> => {
-    const credential = findCredential(options);
-    const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
-    if (!credential) {
+  const findSource = () => {
+    try {
+      const credential = findCredential(options);
+      const baseUrl = options.baseUrl ?? (readEnv('GIGADRIVE_API_BASE_URL') || DEFAULT_BASE_URL);
+      return credential && flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
+    } catch {
+      // An option can be a getter that does not find the key any more. Then there is none.
+      return null;
+    }
+  };
+
+  const readFrom = async (
+    source: ReturnType<typeof findSource>,
+    { signal }: FlagCallOptions = {}
+  ): Promise<FlagReading> => {
+    if (!source) {
       report(missing);
       return { rules: null, error: missing };
     }
-    const source = flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
     const reading = await source.read({
       timeoutMs,
       signal,
@@ -320,12 +408,12 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
-      const decision =
-        usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
+      const decided =
+        usable && (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
-      if (!decision || !after) {
+      if (!decided || !after) {
         return {
           value: fallback,
           reason: 'unavailable',
@@ -336,14 +424,14 @@ export function createFlags(options: FlagsOptions = {}): Flags {
           revision: null,
           freshness: 'none',
           error: problem?.code ?? null,
+          receipt: null,
         };
       }
-      return {
-        ...decision,
-        revision: rules.revision,
-        freshness: after.age < STALE_MS && problem === null ? 'live' : 'stale',
-        error: problem?.code ?? null,
-      };
+      const freshness = after.age < STALE_MS && problem === null ? 'live' : 'stale';
+      const { decision, unitId } = decided;
+      const receipt = freshness === 'live' ? receiptOf(rules.snapshot, key, decision, unitId) : null;
+      if (receipt) origins.set(receipt, rules.access.source);
+      return { ...decision, revision: rules.revision, freshness, error: problem?.code ?? null, receipt };
     };
     return {
       // The evaluator returns a value of the type that the fallback has.
@@ -355,11 +443,88 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     };
   };
 
+  const handlers: ReportHandlers = {
+    background,
+    onResult: (error) => (error ? tell(error, reportLogger) : reportLogger.reset()),
+  };
+
+  /** Where reports of this reader wait. More than one when the credential changed or a request still has its own. */
+  const waiting = new Set<FlagReports>();
+  const reportsOf = (source: ReturnType<typeof findSource>) => {
+    for (const reports of waiting) if (reports.isEmpty) waiting.delete(reports);
+    return new Set([...waiting, ...(source ? [source.reports] : [])]);
+  };
+
+  const reporterOf = (
+    find: () => ReturnType<typeof findSource>,
+    defaultUnits: FlagContext['units'] = {}
+  ): FlagReporter => {
+    /** Adds what `make` returns, or tells that it is not valid when that is null. `undefined` is nothing to report. */
+    const add = (make: () => FlagReport | null | undefined, sourceOf: () => ReturnType<typeof find> = find) => {
+      let event: ReturnType<typeof make> = null;
+      try {
+        event = make();
+      } catch {
+        // Code without types can pass anything, and a report must never end what it reports about.
+      }
+      if (event === undefined) return;
+      const from = sourceOf();
+      if (!from) return report(missing);
+      if (!event) return tell(new FlagsError('invalid_report'), reportLogger);
+      from.reports.add(event, handlers);
+      for (const reports of reportsOf(from)) waiting.add(reports);
+    };
+    return {
+      exposed: (result, options = {}) => {
+        let decidedBy: ReturnType<typeof find> | undefined;
+        add(
+          () => {
+            const { receipt } = result;
+            // Whoever lost the receipt has to know, so `undefined` is not the same.
+            if (receipt === null) return undefined;
+            decidedBy = origins.get(receipt);
+            const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
+            return origin && exposure && { kind: 'exposure', ...origin, ...exposure };
+          },
+          () => decidedBy ?? find()
+        );
+      },
+      converted: (metric, event) =>
+        add(() => {
+          const { id, units: about = defaultUnits } = event;
+          const origin = reportOrigin(event);
+          const units = ownUnits(about);
+          const ids = Object.values(units);
+          const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
+          return origin && isValid ? { kind: 'conversion', ...origin, id, metric, units } : null;
+        }),
+    };
+  };
+
   return {
-    ...readerOf(read),
+    ...readerOf((callOptions) => readFrom(findSource(), callOptions)),
+    ...reporterOf(findSource),
+    withdraw: async (about) => {
+      const units = ownUnits(about);
+      const ids = Object.values(units);
+      if (ids.length === 0 || !ids.every(isReportId)) throw new FlagsError('invalid_report');
+      const from = findSource();
+      // What waits can still be sent with the credential from before, also when there is none now.
+      for (const reports of reportsOf(from)) reports.forget(units);
+      if (!from) throw missing;
+      const answer = await from.post('/flags/withdrawals', () => JSON.stringify({ units }));
+      if (answer.kind !== 'done') throw answer.error;
+    },
+    flush: async () => {
+      await Promise.all([...reportsOf(findSource())].map((reports) => reports.flush(handlers)));
+    },
     forRequest: async (context, callOptions) => {
-      const reading = await read(callOptions);
-      const reader = readerOf(() => reading, context);
+      // Reports belong to the environment that decided, also when the credential changes during the request.
+      const source = findSource();
+      // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
+      const asked = copyContext(context);
+      const reading = await readFrom(source, callOptions);
+      const reader = readerOf(() => reading, asked);
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
           const { value } = await reader.decide(key, fallback as string);
@@ -367,7 +532,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         });
         return Object.fromEntries(await Promise.all(values));
       };
-      return { ...reader, forClient };
+      return { ...reader, ...reporterOf(() => source, asked.units), forClient };
     },
   };
 }

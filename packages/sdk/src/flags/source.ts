@@ -1,6 +1,16 @@
 import { OAuth2ClientCredentialProvider, type TokenResult } from '../auth/credential-provider';
 import { elapsedSince, moment, timeOfDay, type Moment } from './clock';
-import { FlagsError, requestRules, tokenFailure, type DeliveredRules, type DeliveryAnswer } from './delivery';
+import {
+  FlagsError,
+  requestRules,
+  sendReport,
+  tokenFailure,
+  type DeliveredRules,
+  type DeliveryAnswer,
+  type ReportAnswer,
+  type ReportPath,
+} from './delivery';
+import { FlagReports, type FlagReporting } from './reports';
 import type { FlagWireVersion } from './wire';
 
 /** Rules that were confirmed this recently are used without a request. */
@@ -62,6 +72,8 @@ export interface ReadOptions {
   readonly signal?: AbortSignal;
   /** Returns `false` when the platform does not take work. */
   readonly background: (work: Promise<unknown>) => boolean;
+  /** Also waits for newer rules when the last known ones are good enough for a decision. */
+  readonly isFreshNeeded?: boolean;
 }
 
 interface Flight {
@@ -90,6 +102,8 @@ const waitFor = (work: Promise<void>, timeoutMs: number, signal?: AbortSignal): 
 
 /** The rules that one credential can read, and the requests for them. Everybody with the credential shares it. */
 export class FlagSource {
+  /** What waits to be reported with the credential. */
+  readonly reports = new FlagReports(this);
   private rules: HeldRules | null = null;
   /** Which rules were the newest. It stays when the access ends, so that older ones are never accepted. */
   private newest:
@@ -133,13 +147,63 @@ export class FlagSource {
     return timeOfDay() + this.skew;
   }
 
+  /** What the API takes reports about, or `undefined` when nobody asked it lately. */
+  get freshReporting(): FlagReporting | null | undefined {
+    const usable = this.rules && usableNow(this.rules);
+    return usable && usable.age < FRESH_MS ? this.rules?.reporting : undefined;
+  }
+
+  /**
+   * Sends reports. It never rejects, and says nothing about the access to the rules. `bodyOf` is asked right before each
+   * request, because what is reported can change while a token is renewed. It returns null when nothing is left.
+   */
+  async post(path: ReportPath, bodyOf: () => string | null): Promise<ReportAnswer> {
+    const { baseUrl, fetch } = this;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const send = async (): Promise<ReportAnswer> => {
+      const token = await this.bearer(signal);
+      if (typeof token !== 'string') {
+        return 'error' in token
+          ? { ...token, kind: 'failed' }
+          : { kind: 'failed', error: new FlagsError('invalid_response') };
+      }
+      const body = bodyOf();
+      return body === null
+        ? { kind: 'done', isRepeatable: false }
+        : sendReport({ fetch, baseUrl, path, token, body, signal });
+    };
+    const work = async () => {
+      const answer = await send();
+      if (answer.kind !== 'renew') return answer;
+      this.token = null;
+      const second = this.tokens === null ? answer : await send();
+      if (second.kind !== 'renew') return second;
+      // A new token was refused too. That can be a fault of the API, so it is worth another try later.
+      this.token = null;
+      return { ...second, kind: 'failed' as const };
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLate = new Promise<ReportAnswer>((resolve) => {
+      timer = setTimeout(() => {
+        resolve({ kind: 'failed', error: new FlagsError('timeout') });
+        controller.abort();
+      }, REQUEST_MS);
+    });
+    // Not every `fetch` that somebody passes in stops with the signal.
+    return Promise.race([
+      work().catch((): ReportAnswer => ({ kind: 'failed', error: new FlagsError('network_error') })),
+      tooLate,
+    ]).finally(() => clearTimeout(timer));
+  }
+
   /** The current rules. It asks the API when they are due, and never rejects. */
   async read(options: ReadOptions): Promise<FlagReading> {
     const usable = this.rules && usableNow(this.rules);
     if ((usable && usable.age < FRESH_MS) || options.signal?.aborted) return this.reading();
 
     // Rules of this age are good enough while somebody else asks for newer ones.
-    const recent = usable !== null && usable.age < STALE_MS;
+    const recent = usable !== null && usable.age < STALE_MS && !options.isFreshNeeded;
     let flight = this.running();
     if (flight === null) {
       if (!this.isDue()) return this.reading();

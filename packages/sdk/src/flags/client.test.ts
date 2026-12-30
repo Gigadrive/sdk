@@ -204,6 +204,7 @@ describe('deciding', () => {
       revision: 1,
       freshness: 'live',
       error: null,
+      receipt: null,
     });
     expect(await flags.decide('theme', false, ANN)).toMatchObject({ value: false, reason: 'type_mismatch' });
     expect(await flags.decide('missing', 'x')).toMatchObject({ value: 'x', reason: 'unknown_flag', revision: 1 });

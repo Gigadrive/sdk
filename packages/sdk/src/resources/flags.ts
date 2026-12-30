@@ -393,9 +393,12 @@ export interface SaveFlagSegmentInput extends CreateFlagSegmentInput {
   expectedVersion: number;
 }
 
-/** Whether the Functions of an environment may read its flags. */
+/** What the Functions of an environment may do with its flags. */
 export interface FlagAccess {
+  /** They can read them. */
   functions: boolean;
+  /** They can also report exposures and conversions for experiments. */
+  reports: boolean;
   grantedBy: string | null;
   grantedAt: string | null;
 }
@@ -406,6 +409,8 @@ export interface FlagKey {
   name: string;
   /** The last characters of the secret, to tell keys apart. */
   hint: string;
+  /** It can also report exposures and conversions for experiments. */
+  reports: boolean;
   expiresAt: string;
   revokedAt: string | null;
   /** When a rotation replaced the key. It works until `expiresAt`. */
@@ -696,16 +701,21 @@ export class FlagsResource extends BaseResource {
     });
   }
 
-  /** Tells whether the Functions of an environment may read its flags. */
+  /** Tells what the Functions of an environment may do with its flags. */
   async getAccess(options: FlagEnvironmentOptions): Promise<FlagAccess> {
     return this.httpClient.get(`${this.environment(options)}/flag-access`);
   }
 
   /**
    * Allows the Functions of an environment to read its flags, or stops it. They
-   * need no key and no new deployment. Only owners and admins can do this.
+   * need no key and no new deployment. `reports` also allows them to report
+   * exposures and conversions. Left out, it stays as it is while they may read.
+   * Stopping them to read ends both. Only owners and admins can do this.
    */
-  async setAccess(access: { functions: boolean }, options: FlagEnvironmentOptions): Promise<FlagAccess> {
+  async setAccess(
+    access: { functions: boolean; reports?: boolean },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagAccess> {
     return this.httpClient.put(`${this.environment(options)}/flag-access`, access);
   }
 
@@ -716,17 +726,17 @@ export class FlagsResource extends BaseResource {
 
   /**
    * Creates a key for a server that does not run on Gigadrive Network. Store
-   * its `secret` now, because it is never shown again. Only owners and admins
-   * can do this.
+   * its `secret` now, because it is never shown again. With `reports` it can
+   * also report exposures and conversions. Only owners and admins can do this.
    */
   async createKey(
-    input: { name: string; expiresAt: string },
+    input: { name: string; expiresAt: string; reports?: boolean },
     options: FlagEnvironmentOptions
   ): Promise<FlagKeyWithSecret> {
     return this.httpClient.post(`${this.environment(options)}/flag-keys`, input);
   }
 
-  /** Creates a key with the same name and ends the old one after `overlapHours`, 24 by default. */
+  /** Creates a key with the same name and permissions, and ends the old one after `overlapHours`, 24 by default. */
   async rotateKey(
     keyId: string,
     input: { expiresAt: string; overlapHours?: number },

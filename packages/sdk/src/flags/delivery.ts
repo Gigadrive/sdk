@@ -2,6 +2,7 @@ import { AuthenticationError, GigadriveError } from '../errors';
 import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
 import { isRecord } from './json';
+import type { FlagReporting } from './reports';
 import { parseFlagSnapshot, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
 
 /** Answers that end the access. Each one counts only with its status, so an unknown proxy cannot take rules away. */
@@ -39,6 +40,10 @@ export type FlagsErrorCode =
   | 'unsupported_version'
   /** The credential is of a kind that never reads flags. */
   | 'forbidden'
+  /** The credential may read flags, but not report what happened. */
+  | 'reports_not_granted'
+  /** A report has an ID that is empty or too long, or the API refused it. It is not sent again. */
+  | 'invalid_report'
   | Denial
   | Renewal;
 
@@ -59,6 +64,9 @@ const MESSAGES: Record<FlagsErrorCode, string> = {
   access_not_granted:
     'Functions are not allowed to read the feature flags of this environment. Allow it on the Feature flags page of the environment',
   forbidden: 'This credential cannot read feature flags. Use the one of a Function or a flag key',
+  reports_not_granted:
+    'This credential cannot report exposures and conversions. Allow it on the Access page of the feature flags',
+  invalid_report: 'A report about feature flags was not valid, so it was dropped',
   environment_not_found: 'The environment of this credential no longer exists, or the deployment has expired',
   expired_token: 'The API did not accept the token, and a new one did not help',
   invalid_token: 'The API did not accept the token. Outside a Function, check that you use a flag key',
@@ -92,6 +100,11 @@ export interface DeliveredRules {
   /** Unix time in milliseconds at which the credential ends, or `null`. */
   readonly expiresAt: number | null;
   readonly snapshot: DecodedFlagSnapshot;
+  /**
+   * What running experiments want to know, or `null` when this credential cannot report anything. `undefined` when the
+   * API could not find that out this time.
+   */
+  readonly reporting: FlagReporting | null | undefined;
   readonly etag: string | null;
 }
 
@@ -158,6 +171,17 @@ const readEnd = (value: unknown): number | null => {
   return !Number.isNaN(start) && new Date(start).toISOString().startsWith(day) ? Date.parse(value) : Number.NaN;
 };
 
+const readIds = (value: unknown): ReadonlySet<string> | null =>
+  Array.isArray(value) && value.every(isId) ? new Set(value) : null;
+
+/** Reports are about decisions, and never a reason to go without rules. */
+const readReporting = (value: unknown): FlagReporting | null | undefined => {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const [allocations, metrics] = [readIds(value.allocations), readIds(value.metrics)];
+  return allocations && metrics ? { allocations, metrics } : null;
+};
+
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
 const readRules = async (json: string, etag: string | null, asked: FlagWireVersion): Promise<DeliveredRules | null> => {
   const body = parse(json);
@@ -188,6 +212,7 @@ const readRules = async (json: string, etag: string | null, asked: FlagWireVersi
     digest,
     expiresAt,
     snapshot,
+    reporting: readReporting(body.reporting),
     // The tag of other rules would confirm the wrong ones later. Without a tag, the next request reads them anew.
     etag: etag?.startsWith(`"${digest}.`) ? etag : null,
   };
@@ -232,4 +257,58 @@ export const requestRules = async (input: {
   }
   const rules = await readRules(await response.text(), tag, input.version);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
+};
+
+export interface ReportFailure {
+  readonly error: FlagsError;
+  readonly retryAfterSeconds?: number;
+}
+
+/** What one request with reports led to. */
+export type ReportAnswer =
+  /** `isRepeatable` when it left something out that it can take a moment later. */
+  | { readonly kind: 'done'; readonly isRepeatable: boolean }
+  | ({ readonly kind: 'renew' } & ReportFailure)
+  /** The API says that it will never take this. */
+  | ({ readonly kind: 'refused' } & ReportFailure)
+  | ({ readonly kind: 'failed' } & ReportFailure);
+
+/** How the API answers when it did what it was asked for. A proxy can answer 200 with a page of its own. */
+const REPORT_ANSWERS = {
+  '/flags/events': (status: number, body: Record<string, unknown> | null) =>
+    status === 200 && isCount(body?.accepted, 0),
+  '/flags/withdrawals': (status: number) => status === 204,
+};
+export type ReportPath = keyof typeof REPORT_ANSWERS;
+
+/** Sends reports or a withdrawal once. It rejects only when there is no answer. */
+export const sendReport = async (input: {
+  readonly fetch: typeof globalThis.fetch;
+  readonly baseUrl: string;
+  readonly path: ReportPath;
+  readonly token: string;
+  readonly body: string;
+  readonly signal: AbortSignal;
+}): Promise<ReportAnswer> => {
+  const { fetch, path, token, body, signal } = input;
+  const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' };
+  const response = await fetch(`${input.baseUrl}${path}`, { method: 'POST', headers, body, signal });
+  const { status } = response;
+  const answered = parse(await response.text().catch(() => ''));
+  if (REPORT_ANSWERS[path](status, answered)) {
+    return {
+      kind: 'done',
+      isRepeatable: [answered?.late, answered?.withdrawn, answered?.ignored].some((count) => isCount(count, 1)),
+    };
+  }
+  if (response.ok) return { kind: 'failed', error: new FlagsError('invalid_response', status) };
+  const code = answered?.code;
+  if (code === 'reports_not_granted' && status === 403) return { kind: 'refused', error: new FlagsError(code, status) };
+  // Only the API says it with a code. A proxy that does not like the request can change its mind.
+  if (code === 'invalid_request' && (status === 400 || status === 413 || status === 422)) {
+    return { kind: 'refused', error: new FlagsError('invalid_report', status) };
+  }
+  const answer = refusal(code, status, retryAfterSeconds(response.headers));
+  if (answer.kind === 'renew') return answer;
+  return 'error' in answer ? { ...answer, kind: 'failed' } : { kind: 'failed', error: new FlagsError('unavailable') };
 };

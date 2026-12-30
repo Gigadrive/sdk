@@ -418,9 +418,9 @@ const { value, reason, freshness, error } = await flags.decide('new-checkout', f
 // true, 'rollout', 'live', null
 ```
 
-- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds. `timeoutMs` changes that, up to 5000. An answer that comes later still counts for the next decision.
+- **Requests.** Nothing is requested before the first decision or [report](#reporting-to-experiments), and no timer keeps the rules fresh in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds. `timeoutMs` changes that, up to 5000. An answer that comes later still counts for the next decision.
 - **Freshness.** `freshness` is `live` when the API confirmed the rules within the last minute, `stale` when they are older or the latest attempt to confirm them failed, and `none` when there are none. If the API cannot be reached, decisions use the last known rules for up to 24 hours, and your fallbacks after that. When the API refuses the credential, the rules are dropped at once.
-- **Problems.** `onError` is called when an attempt to read the rules fails. Without it, each problem is logged once.
+- **Problems.** `onError` is called when an attempt to read the rules fails, and when one to [report to an experiment](#reporting-to-experiments) does. Without it, each problem is logged once.
 - **One request, one answer.** `await flags.forRequest(context)` returns a reader that keeps its rules, so that all decisions of a request agree even when somebody publishes meanwhile.
 - **After the response.** With `waitUntil`, a decision can use rules that are slightly too old and refresh them after the response. It is found by itself on Gigadrive and Vercel. In Next.js you can pass `after` from `next/server`.
 
@@ -429,6 +429,31 @@ In Next.js, call `await connection()` before you decide a flag on a page that re
 The entry point runs in Node.js and in the edge runtime of Next.js. Cloudflare Workers are not supported.
 
 A bundle for the browser contains only an error message, because the rules can name your users. [Pass the values on](#flags-in-the-browser) instead. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+
+### Reporting to experiments
+
+An experiment compares what people did after they saw one variation or another. Your server tells it who was exposed and what happened next. Do both only for people who agreed to it:
+
+```ts
+const request = await flags.forRequest({ units: { user: user.id } });
+const layout = await request.decide('checkout-layout', 'classic');
+
+// Where the page shows it, also when it is the classic one:
+request.exposed(layout);
+
+// Where the order is placed. The time matters when you can report it more than once.
+flags.converted('order', { id: order.id, at: order.createdAt, units: { user: user.id } });
+```
+
+- **Access.** An owner or admin has to allow the Functions of the environment, or the flag key, to report. Reading flags is not enough.
+- **Where to call it.** Call `exposed()` where somebody sees or uses the variation, not where you decide it. It reports nothing when `layout.receipt` is `null`: for a fixed rule, a test grant, a fallback or rules that are not live. You do not need to check that.
+- **Never in the way.** Both return at once and never throw. Events wait for up to two seconds, or until there are 100, and are sent together, after the response where the platform allows it. While the API cannot be reached, they are sent again for up to ten minutes, as long as the process keeps running. At most 1000 wait at a time. The API is told about how many were lost.
+- **Only for experiments.** The SDK sends an event only when an experiment asks for it, by the rules that it read last. A new experiment can take 15 seconds to arrive. The API goes on asking for a while after the end of one, for events that are late. It ignores what somebody saw after the end, and still counts a conversion within the time that the experiment gives it.
+- **From a browser.** A browser cannot report by itself. Keep `layout.receipt` on your server, for example in the session, and let the browser call a route of yours once it shows the variation. Find out there who it is and call `exposed({ receipt }, { source: 'client' })` with the receipt that you kept. Do not decide again there, because the answer can be another one than the page shows. Everybody can make up such a call, so an experiment says which source it counts.
+- **Withdrawn consent.** `await flags.withdraw({ user: user.id })` deletes what was reported about somebody in this environment. It rejects when the API did not confirm it, so try again then. Stop reporting about them yourself.
+- **Scripts.** Call `await flags.flush()` before a process ends that has no `waitUntil`. It waits for the answers, and stops at the first request that fails. It sends nothing while the API asked for a pause.
+
+Use opaque IDs here too. Names and email addresses do not belong in any field.
 
 ### OpenFeature
 

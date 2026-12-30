@@ -149,10 +149,10 @@ describe('FlagsResource', () => {
     ['getAccess', () => flags.getAccess(where), 'get', `${ENVIRONMENT}/flag-access`],
     [
       'setAccess',
-      () => flags.setAccess({ functions: true }, where),
+      () => flags.setAccess({ functions: true, reports: true }, where),
       'put',
       `${ENVIRONMENT}/flag-access`,
-      { functions: true },
+      { functions: true, reports: true },
     ],
     ['listKeys', () => flags.listKeys(where), 'get', `${ENVIRONMENT}/flag-keys`],
     ['createKey', () => flags.createKey(key, where), 'post', `${ENVIRONMENT}/flag-keys`, key],
