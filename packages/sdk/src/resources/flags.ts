@@ -1,5 +1,5 @@
 import { ConfigurationError } from '../errors';
-import { frozenCopy, isJson, type FlagValue } from '../flags/json';
+import { jsonCopy, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
 import { BaseResource } from './base-resource';
@@ -421,20 +421,21 @@ export interface FlagKeyWithSecret extends FlagKey {
   secret: string;
 }
 
-/** `JSON.stringify` would turn some mistakes, such as `NaN`, into a value that the API has to believe. */
+/**
+ * A copy of the input, because the request starts later, and the caller can change it until then. `JSON.stringify` would
+ * turn some mistakes, such as `NaN`, into a value that the API has to believe, so they end here.
+ */
 const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): Input => {
-  const wrong = input.variations?.find(({ value }) => !isJson(value));
-  if (!wrong) {
-    // Copies, because the request starts later, and the caller can change the input until then.
-    const variations = input.variations?.map((variation) => ({
-      ...variation,
-      value: frozenCopy(variation.value) as FlagValue,
-    }));
-    return { ...input, ...(variations && { variations }) };
-  }
-  throw new ConfigurationError(
-    `The value of the variation "${wrong.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
-  );
+  const variations = input.variations?.map((variation) => {
+    try {
+      return { ...variation, value: jsonCopy(variation.value) as FlagValue };
+    } catch {
+      throw new ConfigurationError(
+        `The value of the variation "${variation.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+      );
+    }
+  });
+  return { ...input, ...(variations && { variations }) };
 };
 
 /**

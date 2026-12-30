@@ -209,6 +209,16 @@ export const render = async () => {
   // @ts-expect-error Nothing checks a field without an example, and it can be missing.
   const label: string | number | boolean | null | object = free.label;
   void label;
+  const mixed = await request.json('search', { same: [{ a: 'x', b: 1 }, { a: 'y', b: 2 }], items: [{ label: '' }, { limit: 0 }] });
+  const same: readonly { readonly a: string; readonly b: number }[] = mixed.same;
+  const [item] = mixed.items;
+  // @ts-expect-error An entry that fits the second example can have a label of any type.
+  if ('label' in item) item.label.trim();
+  const wide: { payload: {} } = { payload: 'light' };
+  const { payload } = await request.json('search', wide);
+  // @ts-expect-error This type also takes a text.
+  void ('color' in payload);
+  void same;
   // A component of the app that takes the values of any flags.
   const Shell = (props: { values: ClientFlagValues }) => FlagsProvider({ values: props.values });
   void Shell({ values });

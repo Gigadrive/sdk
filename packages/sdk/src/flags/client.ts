@@ -9,7 +9,7 @@ import {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
-import { frozenCopy, isJson, isRecord, type FlagValue, type ServedValue } from './json';
+import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
   canonicalUrl,
   flagSource,
@@ -190,13 +190,21 @@ const checkOptions = (options: FlagsOptions): void => {
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
-  for (const [key, fallback] of Object.entries(options.clientFlags ?? {})) {
-    if (isJson(fallback) && (typeof fallback !== 'object' || isRecord(fallback))) continue;
+};
+
+/** A copy, so that nothing can change the list after it was checked, or a fallback that all requests share. */
+const readClientFlags = (clientFlags: FlagsOptions['clientFlags'] = {}): ReadonlyArray<readonly [string, unknown]> =>
+  Object.entries(clientFlags).map(([key, fallback]) => {
+    try {
+      const copy = jsonCopy(fallback);
+      if (typeof copy !== 'object' || isRecord(copy)) return [key, copy];
+    } catch {
+      // The same problem as a list or `null`.
+    }
     throw new ConfigurationError(
       `The fallback of "${key}" in \`clientFlags\` has to be a boolean, a string, a finite number or a JSON object.`
     );
-  }
-};
+  });
 
 /** Logs a problem once, and again after it was over. */
 const createLogger = () => {
@@ -246,10 +254,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     );
   }
   checkOptions(options);
-  // A copy, so that nothing can change the list after it was checked, or a fallback that all requests share.
-  const clientFlags = Object.entries(options.clientFlags ?? {}).map(
-    ([key, value]) => [key, frozenCopy(value)] as const
-  );
+  const clientFlags = readClientFlags(options.clientFlags);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;

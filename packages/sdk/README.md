@@ -446,7 +446,7 @@ await client.getBooleanValue('new-checkout', false, { targetingKey: user.id, pla
 ```
 
 - **IDs.** `targetingKey` is the ID of the user. No organization is known until you say where its ID is: `createOpenFeatureProvider(flags, { units: ({ targetingKey, team }) => ({ user: targetingKey, organization: team }) })`. Without the ID that a flag needs, you get the default variation of the flag, not your own default.
-- **Attributes.** Strings, numbers and booleans of the context are attributes. Dates, lists and objects are left out.
+- **Attributes.** Strings, numbers and booleans of the context are attributes, except `targetingKey`. Dates, lists and objects are left out.
 - **Reasons.** `off` is `DISABLED`, `rollout` is `SPLIT`, `default` and `missing_unit` are `DEFAULT`, and `denied`, `allowed`, `test_grant` and `rule` are `TARGETING_MATCH`. The original is in `flagMetadata.reason`, next to `freshness`, `revision` and `rule`.
 - **Errors.** An unknown or archived flag is `FLAG_NOT_FOUND`, a wrong type is `TYPE_MISMATCH`, and missing rules are `PROVIDER_NOT_READY`. You get your default then.
 - **Start.** `setProviderAndWait` rejects when the rules cannot be read. Catch that if your app should start with its defaults. Later evaluations try again, and the provider reports `PROVIDER_READY`, `PROVIDER_STALE` and `PROVIDER_ERROR` when its state changes.

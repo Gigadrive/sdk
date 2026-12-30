@@ -65,6 +65,14 @@ describe('FlagsResource', () => {
     await flags.create({ ...create, type: 'json', variations: [{ id: 'a', name: 'A', value }] });
     value.limit = Number.NaN;
     expect(http.post.mock.lastCall?.[1]).toMatchObject({ variations: [{ value: { limit: 1 } }] });
+    let reads = 0;
+    const changing = {
+      get limit() {
+        return (reads += 1) === 1 ? 5 : Number.NaN;
+      },
+    };
+    await flags.create({ ...create, type: 'json', variations: [{ id: 'a', name: 'A', value: changing }] });
+    expect(JSON.stringify(http.post.mock.lastCall?.[1])).toContain('"value":{"limit":5}');
     const input: UpdateFlagInput = { ...update };
     await flags.update('search', input);
     input.variations = [{ id: 'a', name: 'A', value }];
