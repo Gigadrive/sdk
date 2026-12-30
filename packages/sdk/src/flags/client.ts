@@ -12,11 +12,12 @@ import {
 import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
   isReportId,
+  readReceipt,
+  reportOrigin,
   type ConversionEvent,
   type ExposureOptions,
   type FlagReceipt,
   type FlagReport,
-  type FlagReportSource,
   type ReportHandlers,
 } from './reports';
 import {
@@ -63,7 +64,8 @@ export interface FlagsOptions<Client extends ClientFlagFallbacks = ClientFlagFal
   readonly waitUntil?: WaitUntil;
   /**
    * Called when the rules could not be read or confirmed, once for each problem of an attempt. Decisions go on with the
-   * rules from before, or with your fallbacks. By default each problem is logged once until it is over.
+   * rules from before, or with your fallbacks. Also called for each attempt to report that failed, and with
+   * `invalid_report` for an event that cannot be reported. By default each problem is logged once until it is over.
    */
   readonly onError?: (error: FlagsError) => void;
   /**
@@ -184,8 +186,9 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
    */
   withdraw(units: NonNullable<FlagContext['units']>): Promise<void>;
   /**
-   * Sends what was reported and waits for the answer, at most a few seconds. It never rejects. Call it before a process
-   * ends that has no `waitUntil`, for example in a script.
+   * Sends what was reported and waits for the answers. It never rejects, and stops when a request fails. One request
+   * has up to 100 events and can take some seconds when the API is slow. Call it before a process ends that has no
+   * `waitUntil`, for example in a script.
    */
   flush(): Promise<void>;
 }
@@ -255,7 +258,7 @@ const receiptOf = (
   { flags, epoch }: DecodedFlagSnapshot,
   key: string,
   { reason, variation }: FlagDecision<FlagValue>,
-  { units }: FlagContext
+  units: FlagContext['units']
 ): FlagReceipt | null => {
   if (reason !== 'rollout' || variation === null) return null;
   const flag = flags.find((entry) => entry.key === key);
@@ -386,6 +389,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
+      // Somebody can change the context while the percentage is calculated.
+      const units = { ...context?.units };
       const decision =
         usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
@@ -411,7 +416,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         revision: rules.revision,
         freshness,
         error: problem?.code ?? null,
-        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, context) : null,
+        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, units) : null,
       };
     };
     return {
@@ -429,38 +434,35 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     onResult: (error) => (error ? tell(error, reportLogger) : reportLogger.reset()),
   };
 
-  const reporterOf = (defaultUnits: FlagContext['units'] = {}): FlagReporter => {
-    const add = (options: ExposureOptions, reportAt: (at: number, source: FlagReportSource) => FlagReport | null) => {
-      const from = findSource();
+  const reporterOf = (
+    find: () => ReturnType<typeof findSource>,
+    defaultUnits: FlagContext['units'] = {}
+  ): FlagReporter => {
+    const add = (event: FlagReport | null) => {
+      const from = find();
       if (!from) return report(missing);
-      const at = Math.floor(options.at?.getTime() ?? from.now());
-      const event = Number.isSafeInteger(at) ? reportAt(at, options.source ?? 'server') : null;
       if (event) from.reports.add(event, handlers);
       else tell(new FlagsError('invalid_report'), reportLogger);
     };
     return {
       exposed: ({ receipt }, options = {}) => {
         if (receipt === null) return;
-        add(options, (at, source) => {
-          const { flag, unit, epoch, allocation, variation } = receipt;
-          const isValid = [flag, unit.id, allocation, variation].every(isReportId);
-          return isValid ? { kind: 'exposure', at, source, flag, unit, epoch, allocation, variation } : null;
-        });
+        const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
+        add(origin && exposure && { kind: 'exposure', ...origin, ...exposure });
       },
       converted: (metric, { id, units: { user, organization } = defaultUnits, ...options }) => {
-        add(options, (at, source) => {
-          const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
-          const ids = Object.values(units);
-          const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
-          return isValid ? { kind: 'conversion', at, source, id, metric, units } : null;
-        });
+        const origin = reportOrigin(options);
+        const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+        const ids = Object.values(units);
+        const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
+        add(origin && isValid ? { kind: 'conversion', ...origin, id, metric, units } : null);
       },
     };
   };
 
   return {
     ...readerOf(read),
-    ...reporterOf(),
+    ...reporterOf(findSource),
     withdraw: async ({ user, organization }) => {
       const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
       const ids = Object.values(units);
@@ -475,6 +477,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       await findSource()?.reports.flush(handlers);
     },
     forRequest: async (context, callOptions) => {
+      // Reports belong to the environment that decided, also when the credential changes during the request.
+      const source = findSource();
+      const units = { ...context?.units };
       const reading = await read(callOptions);
       const reader = readerOf(() => reading, context);
       const forClient = async () => {
@@ -484,7 +489,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         });
         return Object.fromEntries(await Promise.all(values));
       };
-      return { ...reader, ...reporterOf(context?.units), forClient };
+      return { ...reader, ...reporterOf(() => source, units), forClient };
     },
   };
 }

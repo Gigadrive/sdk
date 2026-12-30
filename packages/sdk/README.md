@@ -420,7 +420,7 @@ const { value, reason, freshness, error } = await flags.decide('new-checkout', f
 
 - **Requests.** Nothing is requested before the first decision, and no timer reads the rules in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds. `timeoutMs` changes that, up to 5000. An answer that comes later still counts for the next decision.
 - **Freshness.** `freshness` is `live` when the API confirmed the rules within the last minute, `stale` when they are older or the latest attempt to confirm them failed, and `none` when there are none. If the API cannot be reached, decisions use the last known rules for up to 24 hours, and your fallbacks after that. When the API refuses the credential, the rules are dropped at once.
-- **Problems.** `onError` is called when an attempt to read the rules fails. Without it, each problem is logged once.
+- **Problems.** `onError` is called when an attempt to read the rules fails, and when one to [report to an experiment](#reporting-to-experiments) does. Without it, each problem is logged once.
 - **One request, one answer.** `await flags.forRequest(context)` returns a reader that keeps its rules, so that all decisions of a request agree even when somebody publishes meanwhile.
 - **After the response.** With `waitUntil`, a decision can use rules that are slightly too old and refresh them after the response. It is found by itself on Gigadrive and Vercel. In Next.js you can pass `after` from `next/server`.
 
@@ -447,11 +447,11 @@ flags.converted('order', { id: order.id, units: { user: user.id } });
 
 - **Access.** An owner or admin has to allow the Functions of the environment, or the flag key, to report. Reading flags is not enough.
 - **Where to call it.** Call `exposed()` where somebody sees or uses the variation, not where you decide it. It reports nothing when `layout.receipt` is `null`: for a fixed rule, a test grant, a fallback or rules that are not live. You do not need to check that.
-- **Never in the way.** Both return at once and never throw. Events wait for up to two seconds and are sent together, after the response where the platform allows it. While the API cannot be reached, they are sent again for up to ten minutes. At most 1000 wait at a time. The API is told how many were lost.
+- **Never in the way.** Both return at once and never throw. Events wait for up to two seconds, or until there are 100, and are sent together, after the response where the platform allows it. While the API cannot be reached, they are sent again for up to ten minutes. At most 1000 wait at a time. The API is told how many were lost.
 - **Only for experiments.** The SDK sends an event only while an experiment is running that asks for it.
 - **From a browser.** A browser cannot report by itself. Let it call a route of yours, find out there who it is, decide again and call `exposed(layout, { source: 'client' })`. Everybody can make up such a call, so an experiment says which source it counts.
 - **Withdrawn consent.** `await flags.withdraw({ user: user.id })` deletes what was reported about somebody in this environment. It rejects when the API did not confirm it, so try again then. Stop reporting about them yourself.
-- **Scripts.** Call `await flags.flush()` before a process ends that has no `waitUntil`.
+- **Scripts.** Call `await flags.flush()` before a process ends that has no `waitUntil`. It waits for the answers, and stops at the first request that fails.
 
 Use opaque IDs here too. Names and email addresses do not belong in any field.
 

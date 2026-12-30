@@ -72,7 +72,10 @@ const createApi = () => {
         api.tokens.push(new Headers(init.headers).get('authorization'));
         if (url.endsWith('/flags/withdrawals')) api.withdrawals.push(body);
         else api.batches.push(body as Batch);
-        return (await api.onPost?.()) ?? Response.json({ accepted: 1 });
+        const done = url.endsWith('/flags/withdrawals')
+          ? new Response(null, { status: 204 })
+          : Response.json({ accepted: 1 });
+        return (await api.onPost?.()) ?? done;
       }
       api.rules++;
       const etag = `"${digest}.${createHash('md5')
@@ -355,6 +358,26 @@ describe('reports', () => {
     expect(errors).toEqual(Array.from({ length: 6 }, () => 'invalid_report'));
   });
 
+  it.each([
+    ['a time before 1970', {}, { at: new Date(-1) }],
+    ['a time that is none', {}, { at: 'yesterday' }],
+    ['another source', {}, { source: 'browser' }],
+    ['another kind of unit', { unit: { kind: 'team', id: 'red' } }, {}],
+    ['no unit', { unit: null }, {}],
+    ['an epoch below 1', { epoch: 0 }, {}],
+    ['a key that no flag has', { flag: 'My flag' }, {}],
+  ])('leave out an event with %s, and send the others', async (_, damage, options) => {
+    const api = createApi();
+    const { flags, errors } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    // It can come from code without types, or from a stored receipt.
+    flags.exposed({ receipt: { ...receipt('ann'), ...(damage as object) } }, options as object);
+    flags.converted('order', { id: '1', ...ANN });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: '1' }]);
+    expect(errors).toEqual(['invalid_report']);
+  });
+
   it('are handed to the platform, which is not kept awake for a retry', async () => {
     const api = createApi();
     const work: Array<Promise<unknown>> = [];
@@ -383,11 +406,180 @@ describe('reports', () => {
     vi.stubGlobal('fetch', api.fetch);
     const flags = createFlags({ onError: () => undefined });
     let refused = 0;
-    api.onPost = () => (refused++ ? Response.json({}) : problem(401, 'expired_token'));
+    api.onPost = () => (refused++ ? Response.json({ accepted: 1 }) : problem(401, 'expired_token'));
     flags.converted('order', { id: '1', ...ANN });
     await flags.flush();
     expect(api.batches).toHaveLength(2);
     expect(new Set(api.tokens).size).toBe(2);
+  });
+
+  it('try again later when a new token is refused too', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-2');
+    vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-1');
+    const api = createApi();
+    vi.stubGlobal('fetch', api.fetch);
+    const flags = createFlags({ onError: () => undefined });
+    api.onPost = () => problem(401, 'invalid_token');
+    flags.converted('order', { id: '1', ...ANN });
+    await flags.flush();
+    expect(api.batches.splice(0)).toHaveLength(2);
+    api.onPost = undefined;
+    await pass(5 * SECOND);
+    expect(api.taken()).toMatchObject([{ id: '1' }]);
+  });
+
+  it('wait as long as the API asks for, also when another event comes during the request', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    let answer: (response: Response) => void = () => undefined;
+    api.onPost = () => new Promise((resolve) => (answer = resolve));
+    flags.converted('order', { id: '1', ...ANN });
+    await pass(2 * SECOND);
+    flags.converted('order', { id: '2', ...ANN });
+    answer(problem(429, undefined, { 'retry-after': '30' }));
+    api.onPost = undefined;
+    await pass(0);
+    expect(api.batches.splice(0)).toHaveLength(1);
+    flags.converted('order', { id: '3', ...ANN });
+    await flags.flush();
+    await pass(29 * SECOND);
+    expect(api.batches).toEqual([]);
+    await pass(6 * SECOND);
+    expect(api.taken()).toMatchObject([{ id: '1' }, { id: '2' }, { id: '3' }]);
+  });
+
+  it('keep a platform awake for a retry that is close when another event comes', async () => {
+    const api = createApi();
+    const work: Array<Promise<unknown>> = [];
+    const { flags } = withKey(api, { waitUntil: (promise) => void work.push(promise) });
+    await flags.decide('layout', 'old', ANN);
+    work.length = 0;
+    api.onPost = () => problem(503);
+    flags.converted('order', { id: '1', ...ANN });
+    await pass(2 * SECOND);
+    expect(work.splice(0)).toHaveLength(1);
+    api.onPost = undefined;
+    flags.converted('order', { id: '2', ...ANN });
+    flags.converted('order', { id: '3', ...ANN });
+    expect(work).toHaveLength(1);
+    api.taken();
+    await pass(4 * SECOND);
+    await work[0];
+    expect(api.taken()).toHaveLength(3);
+    // This one is too far away.
+    api.onPost = () => problem(429, undefined, { 'retry-after': '60' });
+    flags.converted('order', { id: '4', ...ANN });
+    await pass(2 * SECOND);
+    work.length = 0;
+    flags.converted('order', { id: '5', ...ANN });
+    expect(work).toEqual([]);
+  });
+
+  it('go at once when a request is full', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    for (let index = 0; index < 250; index++) flags.converted('order', { id: String(index), ...ANN });
+    await pass(1);
+    expect(api.batches.map(({ events }) => events.length)).toEqual([100, 100, 50]);
+  });
+
+  it('wait for newer rules before they leave out what the last ones did not ask for', async () => {
+    const api = createApi();
+    const { flags } = withKey(api, { waitUntil: () => undefined });
+    await flags.decide('layout', 'old', ANN);
+    api.reporting = { allocations: [], metrics: ['visit'] };
+    await pass(16 * SECOND);
+    const respond = api.fetch.getMockImplementation();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    api.fetch.mockImplementation(async (...input) => {
+      await gate;
+      return respond!(...input);
+    });
+    // This one starts the refresh and does not wait for it.
+    expect(await flags.decide('layout', 'old', ANN)).toMatchObject({ reason: 'rollout' });
+    flags.converted('visit', { id: '1', ...ANN });
+    flags.converted('order', { id: '1', ...ANN });
+    const flushed = flags.flush();
+    await pass(SECOND);
+    release();
+    await flushed;
+    expect(api.taken()).toMatchObject([{ metric: 'visit' }]);
+  });
+
+  it('go to the environment that decided, also when the credential changes during a request', async () => {
+    const [first, second] = [createApi(), createApi()];
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      const isFirst = new Headers(init?.headers).get('authorization')?.endsWith('first');
+      return (isFirst ? first : second).fetch(input, init);
+    });
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdnet_flags_first');
+    const flags = createFlags({ onError: () => undefined });
+    const request = await flags.forRequest(ANN);
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdnet_flags_second');
+    request.exposed(await request.decide('layout', 'old'));
+    request.converted('order', { id: '1' });
+    flags.converted('order', { id: '2', ...ANN });
+    await flags.flush();
+    await pass(2 * SECOND);
+    expect(first.taken()).toMatchObject([{ kind: 'exposure' }, { id: '1' }]);
+    expect(second.taken()).toMatchObject([{ id: '2' }]);
+  });
+
+  it('are kept when something else than the API answers', async () => {
+    const api = createApi();
+    const { flags, errors } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = () => new Response('<h1>Maintenance</h1>');
+    flags.converted('order', { id: '1', ...ANN });
+    await flags.flush();
+    api.batches.length = 0;
+    api.onPost = undefined;
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: '1' }]);
+    expect(errors).toEqual(['invalid_response']);
+  });
+
+  it('have the times of one clock, which the API corrects when it is wrong', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    const respond = api.fetch.getMockImplementation();
+    api.fetch.mockImplementation(async (...input) => {
+      const response = await respond!(...input);
+      response.headers.set('date', new Date(Date.now() - 5 * MINUTE).toUTCString());
+      return response;
+    });
+    // Nobody knows yet that the clock of this process is ahead.
+    for (const id of ['1', '2']) {
+      flags.converted('order', { id, ...ANN });
+      await pass(SECOND);
+      await flags.flush();
+    }
+    expect(api.batches.map(({ sentAt, events }) => sentAt - Number(events[0].at))).toEqual([SECOND, SECOND]);
+  });
+
+  it('hold nothing but what the API takes, as it was when it happened', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    const unit = { kind: 'user' as const, id: 'ann', email: 'ann@example.com', size: 1n };
+    flags.exposed({ receipt: { ...receipt('ann'), unit } });
+    unit.id = 'bob';
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { kind: 'user', id: 'ann' } }]);
+    expect(JSON.stringify(api.fetch.mock.calls)).not.toContain('example.com');
+    const context = { units: { user: 'ann' } };
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation((...input) => {
+      context.units.user = 'bob';
+      return digest(...input);
+    });
+    const decision = await flags.decide('layout', 'old', context);
+    expect(context.units.user).toBe('bob');
+    expect(decision.receipt?.unit.id).toBe('ann');
   });
 
   it('are logged once without a handler', async () => {
@@ -429,6 +621,9 @@ describe('withdraw', () => {
     await expect(flags.withdraw(ANN.units)).rejects.toMatchObject({ code: 'unavailable' });
     api.onPost = () => problem(403, 'reports_not_granted');
     await expect(flags.withdraw(ANN.units)).rejects.toMatchObject({ code: 'reports_not_granted' });
+    // For example the page of a proxy.
+    api.onPost = () => new Response('<h1>Maintenance</h1>');
+    await expect(flags.withdraw(ANN.units)).rejects.toMatchObject({ code: 'invalid_response' });
     await expect(flags.withdraw({})).rejects.toMatchObject({ code: 'invalid_report' });
     await expect(createFlags({ key: '' }).withdraw(ANN.units)).rejects.toMatchObject({ code: 'not_configured' });
     api.onPost = () => new Promise(() => undefined);

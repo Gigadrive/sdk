@@ -1,6 +1,7 @@
-import { elapsedSince, moment, type Moment } from './clock';
-import { FlagsError, type ReportAnswer, type ReportFailure } from './delivery';
+import { elapsedSince, moment, timeOfDay, type Moment } from './clock';
+import { FlagsError, type ReportAnswer, type ReportFailure, type ReportPath } from './delivery';
 import type { FlagContext } from './evaluate';
+import { isRecord } from './json';
 import { REQUEST_MS, type FlagReading, type ReadOptions } from './source';
 import { FLAG_LIMITS, isEncodable, type FlagUnitKind } from './wire';
 
@@ -17,6 +18,8 @@ const GIVE_UP_MS = 10 * 60_000;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
 const MAX_KNOWN = 10_000;
+/** A process can be kept awake for a retry that is this close, but not longer. That costs money. */
+const AWAKE_MS = 10_000;
 
 /**
  * Who saw which variation of which percentage. It exists only for a decision that can count in an experiment. It can be
@@ -84,14 +87,30 @@ interface Sender {
   read(options: ReadOptions): Promise<FlagReading>;
   /** What the rules say about reports, or `undefined` while they are not known or due for a refresh. */
   readonly freshReporting: FlagReporting | null | undefined;
-  now(): number;
-  post(path: string, body: string): Promise<ReportAnswer>;
+  post(path: ReportPath, body: string): Promise<ReportAnswer>;
 }
 
 interface Queued {
   readonly report: FlagReport;
   readonly since: Moment;
 }
+
+interface Pause {
+  readonly from: Moment;
+  readonly delayMs: number;
+}
+
+/** The next request. */
+interface Scheduled extends Pause {
+  readonly timer: ReturnType<typeof setTimeout>;
+  /** Resolves after it. */
+  readonly work: Promise<void>;
+  readonly over: () => void;
+  /** Whether the platform waits for it. */
+  isAwaited: boolean;
+}
+
+const remaining = ({ from, delayMs }: Pause): number => delayMs - (elapsedSince(from) ?? delayMs);
 
 const isListed = (report: FlagReport, { allocations, metrics }: FlagReporting): boolean =>
   report.kind === 'exposure' ? allocations.has(report.allocation) : metrics.has(report.metric);
@@ -113,6 +132,37 @@ const knownKey = (report: FlagReport): string | null =>
 export const isReportId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && isEncodable(value, FLAG_LIMITS.idBytes);
 
+const isOneOf = <T extends string>(values: readonly T[], value: unknown): value is T =>
+  values.some((other) => other === value);
+/** The keys that the API gives to flags. */
+const isFlagKey = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(value);
+const isCount = (value: unknown, min: number, max: number): value is number =>
+  Number.isSafeInteger(value) && Number(value) >= min && Number(value) <= max;
+
+/** When something happened and who says so, or null when the API would refuse it, and all other events with it. */
+export const reportOrigin = ({
+  at,
+  source = 'server',
+}: ExposureOptions): { readonly at: number; readonly source: FlagReportSource } | null => {
+  // By the clock of this process, like the time of sending. The API corrects both by how wrong that one is.
+  const time = Math.floor(at === undefined ? timeOfDay() : Number(at));
+  const isValid = isCount(time, 0, Number.MAX_SAFE_INTEGER) && isOneOf(['server', 'client'], source);
+  return isValid ? { at: time, source } : null;
+};
+
+/** A copy with nothing but what the API takes, or null. A receipt can come from anywhere, and hold more than it needs. */
+export const readReceipt = ({ flag, unit, epoch, allocation, variation }: FlagReceipt): FlagReceipt | null => {
+  // It can have been stored as JSON and be damaged since.
+  const { kind, id } = isRecord(unit) ? unit : { kind: 'user' as const, id: '' };
+  const isValid =
+    isFlagKey(flag) &&
+    isOneOf(['user', 'organization'], kind) &&
+    isCount(epoch, 1, 2_147_483_647) &&
+    [id, allocation, variation].every(isReportId);
+  return isValid ? { flag, unit: { kind, id }, epoch, allocation, variation } : null;
+};
+
 /**
  * Reports that wait for the next request, for one credential. Nothing here is waited for by a decision, and nothing
  * rejects. What cannot be sent is tried again for some minutes and then counted as lost.
@@ -122,8 +172,9 @@ export class FlagReports {
   private lost = 0;
   /** Exposures that were reported lately, in the order of the time. */
   private readonly known = new Map<string, Moment>();
-  /** The next request, and what to call after it. The platform can be waiting for that. */
-  private next: { readonly timer: ReturnType<typeof setTimeout>; readonly over: () => void } | null = null;
+  private next: Scheduled | null = null;
+  /** Until when the API wants no request. */
+  private pause: Pause | null = null;
   private sending: Promise<void> | null = null;
   private failures = 0;
 
@@ -141,13 +192,15 @@ export class FlagReports {
     if (key !== null) this.known.set(key, moment());
     this.queue = [...this.queue, { report, since: moment() }];
     this.schedule(DELAY_MS, handlers);
+    // There is nothing to wait for with a full request, unless the last one failed.
+    if (this.queue.length >= MAX_BATCH && this.failures === 0 && this.sending === null) void this.send(handlers);
   }
 
-  /** Sends what waits now. It tries once. */
+  /** Sends what waits now. It tries once, and not while the API wants no request. */
   async flush(handlers: ReportHandlers): Promise<void> {
     // A request that is under way can have started before the last event came.
     await this.sending;
-    await this.send(handlers);
+    if (this.pause === null || remaining(this.pause) <= 0) await this.send(handlers);
   }
 
   /** Forgets everything about these units that was not sent. */
@@ -173,31 +226,50 @@ export class FlagReports {
     return dropped.length;
   }
 
-  private schedule(delayMs: number, handlers: ReportHandlers): void {
-    if (this.next !== null) return;
-    const timer = setTimeout(() => void this.send(handlers), delayMs);
-    const work = new Promise<void>((over) => {
-      this.next = { timer, over };
-    });
-    // Nobody should stay awake for a retry. A process that goes on does it by itself, and another event also leads to it.
-    if (delayMs <= DELAY_MS && handlers.background(work)) return;
-    (timer as { unref?: () => void }).unref?.();
+  /** Plans the next request, or keeps the one that is planned. An event in the meantime must not make it earlier. */
+  private schedule(delayMs: number, handlers: ReportHandlers, isRetry = false): void {
+    if (this.next === null) {
+      const timer = setTimeout(() => void this.send(handlers), delayMs);
+      let over = () => {};
+      const work = new Promise<void>((resolve) => {
+        over = resolve;
+      });
+      this.next = { from: moment(), delayMs, timer, work, over, isAwaited: false };
+    }
+    const { next } = this;
+    // Nobody stays awake for a retry alone. A process that goes on does it by itself. When another event comes shortly
+    // before it, the platform waits for both, because it can be the last one for a long time.
+    if (!next.isAwaited && !isRetry && remaining(next) <= AWAKE_MS) next.isAwaited = handlers.background(next.work);
+    if (!next.isAwaited) (next.timer as { unref?: () => void }).unref?.();
   }
 
-  private send(handlers: ReportHandlers): Promise<void> {
+  /** Takes the planned request away, because one is made now or because it has to wait longer. */
+  private unschedule(): Scheduled | null {
     const { next } = this;
     this.next = null;
     clearTimeout(next?.timer);
-    this.sending ??= this.sendAll(handlers.onResult).then((delayMs) => {
+    return next;
+  }
+
+  private send(handlers: ReportHandlers): Promise<void> {
+    const next = this.unschedule();
+    this.sending ??= this.sendAll(handlers.onResult).then((retryMs) => {
       this.sending = null;
-      if (this.queue.length > 0) this.schedule(delayMs, handlers);
+      const isFull = this.queue.length >= MAX_BATCH;
+      // An event that came during the request has planned the next one, which can be too soon or too late now.
+      const planned = retryMs !== null || isFull ? this.unschedule() : null;
+      if (this.queue.length > 0) {
+        this.schedule(retryMs ?? (isFull ? 0 : DELAY_MS), handlers, retryMs !== null && !planned?.isAwaited);
+      }
+      planned?.over();
     });
     if (next) void this.sending.then(next.over);
     return this.sending;
   }
 
-  /** Sends everything that waits at the start. Returns how long to wait before the next request. */
-  private async sendAll(onResult: ReportHandlers['onResult']): Promise<number> {
+  /** Sends everything that waits at the start. Returns how long to wait after a failure, or null when there was none. */
+  private async sendAll(onResult: ReportHandlers['onResult']): Promise<number | null> {
+    this.pause = null;
     for (let left = this.queue.length; left > 0; left -= MAX_BATCH) {
       this.lost += this.drop(({ since }) => (elapsedSince(since) ?? GIVE_UP_MS) >= GIVE_UP_MS);
       const failure = await this.sendBatch();
@@ -205,18 +277,19 @@ export class FlagReports {
       if (failure) {
         const backoff = Math.min(DELAY_MS * 2 ** ++this.failures, MAX_RETRY_MS);
         const retryAfter = Math.min(failure.retryAfterSeconds ?? 0, MAX_RETRY_AFTER_SECONDS) * 1_000;
+        if (retryAfter > 0) this.pause = { from: moment(), delayMs: retryAfter };
         // Random, so that processes that failed together do not come back together.
         return retryAfter + backoff / 2 + (Math.random() * backoff) / 2;
       }
       this.failures = 0;
     }
-    return DELAY_MS;
+    return null;
   }
 
   private async sendBatch(): Promise<ReportFailure | null> {
     const { sender } = this;
     // A process that only reports has no rules yet, and an experiment can have started since the last decision.
-    const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false });
+    const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false, isFreshNeeded: true });
     if (rules === null || error) return { error: error ?? new FlagsError('unavailable') };
     const { reporting } = rules;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting));
@@ -225,7 +298,7 @@ export class FlagReports {
     const { lost } = this;
     const events = batch.map(({ report }) => report);
     // The API takes whole milliseconds only.
-    const sentAt = Math.floor(sender.now());
+    const sentAt = Math.floor(timeOfDay());
     const answer = await sender.post('/flags/events', JSON.stringify({ sentAt, dropped: lost, events }));
     if (answer.kind === 'failed') return answer;
     if (answer.kind === 'done') {

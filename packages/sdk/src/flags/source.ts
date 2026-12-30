@@ -8,6 +8,7 @@ import {
   type DeliveredRules,
   type DeliveryAnswer,
   type ReportAnswer,
+  type ReportPath,
 } from './delivery';
 import { FlagReports, type FlagReporting } from './reports';
 import type { FlagWireVersion } from './wire';
@@ -71,6 +72,8 @@ export interface ReadOptions {
   readonly signal?: AbortSignal;
   /** Returns `false` when the platform does not take work. */
   readonly background: (work: Promise<unknown>) => boolean;
+  /** Also waits for newer rules when the last known ones are good enough for a decision. */
+  readonly isFreshNeeded?: boolean;
 }
 
 interface Flight {
@@ -151,22 +154,26 @@ export class FlagSource {
   }
 
   /** Sends reports. It never rejects, and says nothing about the access to the rules. */
-  async post(path: string, body: string): Promise<ReportAnswer> {
+  async post(path: ReportPath, body: string): Promise<ReportAnswer> {
     const { baseUrl, fetch } = this;
     const controller = new AbortController();
     const { signal } = controller;
     const send = async (): Promise<ReportAnswer> => {
       const token = await this.bearer(signal);
-      if (typeof token === 'string') return sendReport({ fetch, url: `${baseUrl}${path}`, token, body, signal });
+      if (typeof token === 'string') return sendReport({ fetch, baseUrl, path, token, body, signal });
       return 'error' in token
         ? { ...token, kind: 'failed' }
         : { kind: 'failed', error: new FlagsError('invalid_response') };
     };
     const work = async () => {
       const answer = await send();
-      if (answer.kind !== 'renew' || this.tokens === null) return answer;
+      if (answer.kind !== 'renew') return answer;
       this.token = null;
-      return send();
+      const second = this.tokens === null ? answer : await send();
+      if (second.kind !== 'renew') return second;
+      // A new token was refused too. That can be a fault of the API, so it is worth another try later.
+      this.token = null;
+      return { ...second, kind: 'failed' as const };
     };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tooLate = new Promise<ReportAnswer>((resolve) => {
@@ -188,7 +195,7 @@ export class FlagSource {
     if ((usable && usable.age < FRESH_MS) || options.signal?.aborted) return this.reading();
 
     // Rules of this age are good enough while somebody else asks for newer ones.
-    const recent = usable !== null && usable.age < STALE_MS;
+    const recent = usable !== null && usable.age < STALE_MS && !options.isFreshNeeded;
     let flight = this.running();
     if (flight === null) {
       if (!this.isDue()) return this.reading();

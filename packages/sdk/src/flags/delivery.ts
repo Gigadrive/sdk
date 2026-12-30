@@ -266,21 +266,31 @@ export type ReportAnswer =
   | ({ readonly kind: 'refused' } & ReportFailure)
   | ({ readonly kind: 'failed' } & ReportFailure);
 
-/** Sends reports once. It rejects only when there is no answer. */
+/** How the API answers when it did what it was asked for. A proxy can answer 200 with a page of its own. */
+const REPORT_ANSWERS = {
+  '/flags/events': (status: number, body: Record<string, unknown> | null) =>
+    status === 200 && isCount(body?.accepted, 0),
+  '/flags/withdrawals': (status: number) => status === 204,
+};
+export type ReportPath = keyof typeof REPORT_ANSWERS;
+
+/** Sends reports or a withdrawal once. It rejects only when there is no answer. */
 export const sendReport = async (input: {
   readonly fetch: typeof globalThis.fetch;
-  readonly url: string;
+  readonly baseUrl: string;
+  readonly path: ReportPath;
   readonly token: string;
   readonly body: string;
   readonly signal: AbortSignal;
 }): Promise<ReportAnswer> => {
-  const { fetch, url, token, body, signal } = input;
+  const { fetch, path, token, body, signal } = input;
   const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' };
-  const response = await fetch(url, { method: 'POST', headers, body, signal });
+  const response = await fetch(`${input.baseUrl}${path}`, { method: 'POST', headers, body, signal });
   const { status } = response;
-  const text = await response.text().catch(() => '');
-  if (response.ok) return { kind: 'done' };
-  const code = parse(text)?.code;
+  const answered = parse(await response.text().catch(() => ''));
+  if (REPORT_ANSWERS[path](status, answered)) return { kind: 'done' };
+  if (response.ok) return { kind: 'failed', error: new FlagsError('invalid_response', status) };
+  const code = answered?.code;
   if (code === 'reports_not_granted' && status === 403) return { kind: 'refused', error: new FlagsError(code, status) };
   // Only the API says it with a code. A proxy that does not like the request can change its mind.
   if (code === 'invalid_request' && (status === 400 || status === 413 || status === 422)) {
