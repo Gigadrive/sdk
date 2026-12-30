@@ -390,7 +390,10 @@ const withoutOverloadText =
     const response = await fetch(input, init);
     const { status, headers } = response;
     if (status !== 429 && status < 500) return response;
-    void response.body?.cancel().catch(() => undefined);
+    // The body of a `fetch` that somebody passed in can be a stream of another kind.
+    void Promise.resolve()
+      .then(() => response.body?.cancel())
+      .catch(() => undefined);
     return new Response(null, { status, headers });
   };
 

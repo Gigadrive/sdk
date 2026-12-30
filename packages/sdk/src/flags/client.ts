@@ -197,6 +197,8 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   }
   checkOptions(options);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
+  const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
   const logger = createLogger();
   let reported: FlagsError | null = null;
@@ -235,7 +237,7 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
       report(missing);
       return { rules: null, error: missing };
     }
-    const source = flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, options.fetch);
+    const source = flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
     const reading = await source.read({
       timeoutMs,
       signal,

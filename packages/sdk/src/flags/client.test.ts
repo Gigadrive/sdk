@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlagsError } from './delivery';
 import type * as FlagsModule from './index';
@@ -344,6 +345,20 @@ describe('credentials', () => {
     api.taken();
     await withKey(api, { key: 'gdflag_first' }).checkout();
     expect(api.taken()).toEqual(['rules']);
+  });
+
+  it('shares the rules between a client that names the global `fetch` and one that names none', async () => {
+    const api = createApi();
+    vi.stubGlobal('fetch', api.fetch);
+    const options = { key: 'gdnet_flags_shared', onError: () => undefined };
+    const pinned = await createFlags(options).forRequest(ANN);
+    const other = createFlags({ ...options, fetch: globalThis.fetch });
+    expect(await other.boolean('new-checkout', false, ANN)).toBe(true);
+    expect(api.taken()).toEqual(['rules']);
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(15 * SECOND);
+    await other.boolean('new-checkout', false, ANN);
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, reason: 'unavailable' });
   });
 
   it('works where nothing can be held weakly, such as in some edge runtimes', async () => {
@@ -767,9 +782,11 @@ describe('when the API cannot be reached', () => {
     [new Date(START + 20 * SECOND).toUTCString(), 21],
     ['86400', 301],
     ['soon', 1],
-  ])('waits as long as Retry-After %s says, within limits', async (value, seconds) => {
+    // The clock of the API is an hour ahead.
+    [new Date(START + HOUR + 20 * SECOND).toUTCString(), 21, new Date(START + HOUR).toUTCString()],
+  ])('waits as long as Retry-After %s says, within limits', async (value, seconds, date?: string) => {
     const api = createApi();
-    api.onRules = () => problem(429, 'rate_limited', { 'retry-after': value });
+    api.onRules = () => problem(429, 'rate_limited', { 'retry-after': value, ...(date && { date }) });
     const { checkout } = withKey(api);
     await checkout();
     api.taken();
@@ -779,6 +796,15 @@ describe('when the API cannot be reached', () => {
     sleep(1);
     await checkout();
     expect(api.taken()).toEqual(['rules']);
+  });
+
+  it('honors Retry-After from a `fetch` whose body is a stream of Node.js', async () => {
+    const api = createApi();
+    api.onRules = () => {
+      const response = problem(429, 'rate_limited', { 'retry-after': '20' });
+      return Object.defineProperty(response, 'body', { value: new PassThrough() });
+    };
+    expect(await withKey(api).checkout()).toMatchObject({ error: 'rate_limited' });
   });
 
   it.each([
