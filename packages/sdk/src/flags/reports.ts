@@ -23,7 +23,7 @@ const GIVE_UP_REQUEST_MS = 3 * 60_000;
  */
 const REQUESTS_AT_ONCE = 100;
 const REQUESTS_MS = 10_000;
-/** Reports of requests that wait at most. They also make room when an experiment needs it. */
+/** While so many events wait, no request is reported. Those that wait also make room when an experiment needs it. */
 const MAX_QUEUED_REQUESTS = 500;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
@@ -130,6 +130,7 @@ interface Queued {
 }
 
 const isRequest = ({ report }: Queued): boolean => report.kind === 'request';
+const isForExperiment = (queued: Queued): boolean => !isRequest(queued);
 
 interface Pause {
   readonly from: Moment;
@@ -278,6 +279,8 @@ export class FlagReports {
   private failures = 0;
   /** Requests that were reported lately, by flag. */
   private readonly requests = new Map<string, { readonly from: Moment; readonly ids: Set<string> }>();
+  /** Places in the queue for requests that are being decided. */
+  private reserved = 0;
 
   constructor(private readonly sender: Sender) {}
 
@@ -335,26 +338,30 @@ export class FlagReports {
   }
 
   /**
-   * Keeps a place for the report of a request that the flag is decided for now, while it is one of the first ones.
-   * Returns what gives the place back, or null without a place. Those without one are no loss.
+   * Keeps a place for the report of a request that a percentage decides for now, while it is one of the first ones.
+   * Returns what fills the place, or gives it back without a report, or null without a place. Those are no loss.
    */
-  reserve(flag: string, id: string): (() => void) | null {
-    if (this.queue.length >= MAX_QUEUED_REQUESTS) return null;
-    let latest = this.requests.get(flag);
-    if (!latest || (elapsedSince(latest.from) ?? REQUESTS_MS) >= REQUESTS_MS) {
-      latest = { from: moment(), ids: new Set() };
-      this.requests.set(flag, latest);
+  reserve(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
+    if (this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) return null;
+    for (const [known, { from }] of this.requests) {
+      if ((elapsedSince(from) ?? REQUESTS_MS) >= REQUESTS_MS) this.requests.delete(known);
     }
-    const { ids } = latest;
+    const { ids } = this.requests.get(flag) ?? { ids: new Set<string>() };
     // Another reader can be about the same request.
     if (ids.size >= REQUESTS_AT_ONCE || ids.has(id)) return null;
+    if (ids.size === 0) this.requests.set(flag, { from: moment(), ids });
     ids.add(id);
-    return () => ids.delete(id);
+    this.reserved++;
+    return (report, handlers) => {
+      this.reserved--;
+      if (report) this.add(report, handlers);
+      else ids.delete(id);
+    };
   }
 
   /** Gives events up. Only experiments have to know about it. */
   private lose(isLost: (queued: Queued) => boolean): void {
-    this.lost += this.drop(isLost).filter((queued) => !isRequest(queued)).length;
+    this.lost += this.drop(isLost).filter(isForExperiment).length;
   }
 
   /** Takes events away that were not reported, so that they can be reported later. */
@@ -437,14 +444,16 @@ export class FlagReports {
   /** Sends everything that waits at the start. Returns how long to wait after a failure, or null when there was none. */
   private async sendAll(onResult: ReportHandlers['onResult']): Promise<number | null> {
     this.pause = null;
-    const requests = this.queue.filter(isRequest).length;
-    const batchesOf = (events: number) => Math.ceil(events / MAX_BATCH);
-    for (let left = batchesOf(requests) + batchesOf(this.queue.length - requests); left > 0; left--) {
+    // Experiments go first and alone, so that a refused report of a request does not take their events with it. How
+    // many batches there are is fixed here. Otherwise requests would never get their turn while new events come.
+    const batchesOf = (isOne: (queued: Queued) => boolean) =>
+      Array.from({ length: Math.ceil(this.queue.filter(isOne).length / MAX_BATCH) }, () => isOne);
+    for (const isOne of [...batchesOf(isForExperiment), ...batchesOf(isRequest)]) {
       this.lose((queued) => {
         const giveUpMs = isRequest(queued) ? GIVE_UP_REQUEST_MS : GIVE_UP_MS;
         return (elapsedSince(queued.since) ?? giveUpMs) >= giveUpMs;
       });
-      const failure = await this.sendBatch();
+      const failure = await this.sendBatch(isOne);
       onResult(failure?.error ?? null);
       if (failure) {
         const backoff = Math.min(DELAY_MS * 2 ** ++this.failures, MAX_RETRY_MS);
@@ -458,7 +467,7 @@ export class FlagReports {
     return null;
   }
 
-  private async sendBatch(): Promise<ReportFailure | null> {
+  private async sendBatch(isOne: (queued: Queued) => boolean): Promise<ReportFailure | null> {
     const { sender } = this;
     // A process that only reports has no rules yet, and an experiment can have started since the last decision.
     const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false, isFreshNeeded: true });
@@ -468,9 +477,7 @@ export class FlagReports {
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
     const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
-    // Experiments go first and alone, so that nothing about a request can hold their events up or have them refused.
-    const forExperiments = this.queue.filter((queued) => !isRequest(queued));
-    const batch = (forExperiments.length > 0 ? forExperiments : this.queue).slice(0, MAX_BATCH);
+    const batch = this.queue.filter(isOne).slice(0, MAX_BATCH);
     if (batch.length === 0) return null;
     const { lost } = this;
     let events: readonly object[] = [];

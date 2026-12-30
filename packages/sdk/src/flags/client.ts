@@ -92,8 +92,9 @@ export interface FlagCallOptions {
 export interface FlagRequestOptions extends FlagCallOptions {
   /**
    * The header `x-request-id` of the request that a Gigadrive Function answers. With it, the health checks of a flag can
-   * tell whether requests fail more often or take longer with another variation. Only this ID, the flag, its
-   * percentage and the variation are reported, never the user or the organization. Without the header, or with an ID in another format, nothing is.
+   * tell whether requests fail more often or take longer with another variation. Only this ID, the flag, its percentage
+   * and the variation are reported, never the user or the organization. Without the header, or with an ID in another
+   * format, nothing is.
    */
   readonly requestId?: string | null;
 }
@@ -428,7 +429,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   const readerOf = (
     current: (options?: FlagCallOptions) => FlagReading | Promise<FlagReading>,
     defaultContext: FlagContext = {},
-    /** Hears of each decision before it is made, and then what it was, or null when there was none with live rules. */
+    /** Hears that a percentage is about to decide, and then what it was, or null when there was none with live rules. */
     observe: (key: string, rules: HeldRules) => ((decision: FlagDecision<FlagValue> | null) => void) | undefined = () =>
       undefined
   ): FlagReader => {
@@ -440,15 +441,12 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
-      const settle = usable ? observe(key, rules) : undefined;
+      let settle: ReturnType<typeof observe>;
       const decided =
         usable &&
-        (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }).catch(
-          (problem: unknown) => {
-            settle?.(null);
-            throw problem;
-          }
-        ));
+        (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }, () => {
+          settle = observe(key, rules);
+        }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
@@ -574,16 +572,14 @@ export function createFlags(options: FlagsOptions = {}): Flags {
           // A request can be in one group only, so the first decision counts.
           if (!isRequestId(requestId) || !reporting?.requests.has(key) || told.has(key)) return;
           // Before the decision, because one for the default takes less time than the others and would come first.
-          const release = source.reports.reserve(key, requestId);
-          if (!release) return;
+          const settle = source.reports.reserve(key, requestId);
+          // Also without a place. Requests that take longer would have more chances to get one.
           told.add(key);
+          if (!settle) return;
           return (decision) => {
             const event = decision && requestReportOf(snapshot, key, decision, requestId);
-            if (!event) {
-              told.delete(key);
-              return release();
-            }
-            source.reports.add(event, handlers);
+            settle(event, handlers);
+            if (!event) return void told.delete(key);
             for (const reports of reportsOf(source)) waiting.add(reports);
           };
         }

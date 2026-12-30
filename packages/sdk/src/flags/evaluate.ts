@@ -151,7 +151,8 @@ const unitIdOf = (flag: Live, context: unknown): string | null => {
 const decide = async (
   flag: Live,
   unitId: string | null,
-  { snapshot, context, now }: Pick<EvaluateFlagInput<boolean>, 'snapshot' | 'context' | 'now'>
+  { snapshot, context, now }: Pick<EvaluateFlagInput<boolean>, 'snapshot' | 'context' | 'now'>,
+  onPercentage?: () => void
 ): Promise<Outcome | null> => {
   const outcome = (reason: FlagDecisionReason, variation: string, rule: string | null = null): Outcome => ({
     reason,
@@ -199,6 +200,7 @@ const decide = async (
   const { rollout } = flag;
   if (!rollout || !matchesAll(rollout.conditions)) return outcome('default', flag.defaultVariation);
 
+  onPercentage?.();
   const identity = {
     scope: snapshot.scope,
     flagId: flag.id,
@@ -218,9 +220,13 @@ const decide = async (
   return { ...outcome('rollout', share?.variation ?? flag.defaultVariation, rollout.id), bucket, variantBucket };
 };
 
-/** The same as `evaluateFlag`, with the ID that it used. Whoever reads the context again can get another one. */
+/**
+ * The same as `evaluateFlag`, with the ID that it used. Whoever reads the context again can get another one.
+ * `onPercentage` is called when only the percentage is left to decide, and before it takes any time.
+ */
 export const evaluateWithUnit = async (
-  input: EvaluateFlagInput<FlagValue>
+  input: EvaluateFlagInput<FlagValue>,
+  onPercentage?: () => void
 ): Promise<{ readonly decision: FlagDecision<FlagValue>; readonly unitId: string | null }> => {
   const { snapshot, key, fallback } = input;
   const fallBack = (reason: FlagFallbackReason) => ({
@@ -242,7 +248,7 @@ export const evaluateWithUnit = async (
   if (flag.type !== (isRecord(fallback) ? 'json' : typeof fallback)) return fallBack('type_mismatch');
 
   const unitId = unitIdOf(flag, input.context);
-  const outcome = await decide(flag, unitId, input);
+  const outcome = await decide(flag, unitId, input, onPercentage);
   if (!outcome) return fallBack('hash_unavailable');
   const served = (flag.variations as ReadonlyArray<{ id: string; value: FlagValue }>).find(
     (entry) => entry.id === outcome.variation

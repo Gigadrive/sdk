@@ -1282,6 +1282,63 @@ describe('requests', () => {
     expect(api.taken()).toMatchObject([{ id: 'late' }]);
   });
 
+  it('have one chance each, however long they take', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    for (let index = 0; index < 100; index++) {
+      await (await flags.forRequest(ANN, { requestId: requestId(index) })).decide('layout', 'old');
+    }
+    const slow = await flags.forRequest(ANN, { requestId: requestId(100) });
+    await slow.decide('layout', 'old');
+    await pass(10 * SECOND);
+    expect(await slow.decide('layout', 'old')).toMatchObject({ freshness: 'live' });
+    await flags.flush();
+    expect(api.taken().map(({ id }) => id)).not.toContain(requestId(100));
+  });
+
+  it('keep their limit when many are decided at the same time', async () => {
+    const api = createApi();
+    api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = () => problem(503);
+    for (let index = 0; index < 450; index++) flags.converted('order', { id: String(index), ...ANN });
+    const requests = await Promise.all(
+      Array.from({ length: 90 }, (_, index) => flags.forRequest(ANN, { requestId: requestId(index) }))
+    );
+    await Promise.all(requests.map((request) => request.decide('layout', 'old')));
+    api.onPost = undefined;
+    await pass(2 * MINUTE);
+    const kinds = api.batches.flatMap(({ events }) => events).map(({ kind }) => kind);
+    expect(kinds.filter((kind) => kind === 'request')).toHaveLength(50);
+    expect(api.batches.at(-1)?.dropped).toBe(0);
+  });
+
+  it('get their turn while new events of experiments come', async () => {
+    const api = createApi();
+    api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
+    const { flags } = withKey(api);
+    let orders = 0;
+    const order = () => flags.converted('order', { id: String(orders++), ...ANN });
+    api.onPost = () => {
+      if (orders < 20) order();
+      return undefined;
+    };
+    await (await flags.forRequest(ANN, { requestId: REQUEST })).decide('layout', 'old');
+    order();
+    await flags.flush();
+    expect(api.batches.map(({ events }) => events.map(({ kind }) => kind))).toEqual([['conversion'], ['request']]);
+  });
+
+  it('are about the decision of a percentage, also when another one is made at the same time', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    const request = await flags.forRequest(ANN, { requestId: REQUEST });
+    await Promise.all([request.decide('layout', 'old', { units: { user: 'ruled' } }), request.decide('layout', 'old')]);
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: REQUEST }]);
+  });
+
   it('take no place for a decision that no percentage made', async () => {
     const api = watching();
     const { flags } = withKey(api);
