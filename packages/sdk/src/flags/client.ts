@@ -184,7 +184,7 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
   /**
    * Deletes what was reported about a user or an organization in this environment, and keeps experiments from counting
    * anything that happened before. Wait for it when somebody withdraws their consent, and stop reporting about them.
-   * If they agree again, what happens from about a minute after the withdrawal counts.
+   * If they agree again, what they do counts once two days have passed since the withdrawal.
    *
    * @throws {@link FlagsError} when the API did not confirm it. Try again then.
    */
