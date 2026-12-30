@@ -399,6 +399,16 @@ describe('reports', () => {
     expect(errors).toEqual(['invalid_report']);
   });
 
+  it('are not kept back by one with a variation that nobody drew', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    flags.exposed({ receipt: { ...receipt('ann'), variation: 'damaged' } });
+    flags.exposed({ receipt: receipt('ann') });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ variation: 'damaged' }, { variation: receipt('ann').variation }]);
+  });
+
   it('are handed to the platform, which is not kept awake for a retry', async () => {
     const api = createApi();
     const work: Array<Promise<unknown>> = [];
