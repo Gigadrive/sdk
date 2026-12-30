@@ -13,6 +13,7 @@ import {
 import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
   isReportId,
+  ownUnits,
   readReceipt,
   reportOrigin,
   type ConversionEvent,
@@ -480,9 +481,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       },
       converted: (metric, event) =>
         add(() => {
-          const { id, units: { user, organization } = defaultUnits } = event;
+          const { id, units: about = defaultUnits } = event;
           const origin = reportOrigin(event);
-          const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+          const units = ownUnits(about);
           const ids = Object.values(units);
           const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
           return origin && isValid ? { kind: 'conversion', ...origin, id, metric, units } : null;
@@ -493,8 +494,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   return {
     ...readerOf((callOptions) => readFrom(findSource(), callOptions)),
     ...reporterOf(findSource),
-    withdraw: async ({ user, organization }) => {
-      const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
+    withdraw: async (about) => {
+      const units = ownUnits(about);
       const ids = Object.values(units);
       if (ids.length === 0 || !ids.every(isReportId)) throw new FlagsError('invalid_report');
       const from = findSource();

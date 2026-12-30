@@ -594,6 +594,11 @@ describe('reports', () => {
     flags.exposed({ receipt: receipt('bob') });
     await flags.flush();
     expect(api.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
+    // It does not stand in the way of the same person here.
+    flags.exposed({ receipt: { ...receipt('ann'), environment: 'env-2' } });
+    flags.exposed({ receipt: receipt('ann') });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
     expect(errors).toEqual([]);
   });
 
@@ -616,6 +621,30 @@ describe('reports', () => {
     expect(api.batches.map(({ events }) => events.map(({ id }) => id))).toEqual([
       ['order-ann', 'order-bob'],
       ['order-bob'],
+    ]);
+  });
+
+  it('say how many are lost with the next request when everybody in this one withdraws', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-3');
+    vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-1');
+    const api = createApi();
+    vi.stubGlobal('fetch', api.fetch);
+    const flags = createFlags({ onError: () => undefined });
+    for (let index = 0; index < 1_005; index++) flags.converted('order', { id: String(index), ...ANN });
+    const withdrawing: Promise<void>[] = [];
+    api.onPost = () => {
+      api.onPost = undefined;
+      withdrawing.push(flags.withdraw(ANN.units));
+      return problem(401, 'expired_token');
+    };
+    await flags.flush();
+    await Promise.all(withdrawing);
+    flags.converted('order', { id: 'order-bob', units: { user: 'bob' } });
+    await flags.flush();
+    expect(api.batches.map(({ events, dropped }) => [events.length, dropped])).toEqual([
+      [100, 5],
+      [1, 5],
     ]);
   });
 
@@ -661,6 +690,17 @@ describe('reports', () => {
     }
     await pass(1);
     expect(errors).toEqual(['invalid_report', 'invalid_report']);
+  });
+
+  it('are only about the units that an object has itself', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    const units = Object.assign(Object.create({ organization: 'acme' }) as { organization?: string }, ANN.units);
+    flags.converted('order', { id: '1', units });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ units: ANN.units }]);
+    await flags.withdraw(units);
+    expect(api.withdrawals).toEqual([{ units: ANN.units }]);
   });
 
   it('are about whoever was decided for, also when each question about the ID has another answer', async () => {

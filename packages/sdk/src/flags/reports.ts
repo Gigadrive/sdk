@@ -136,8 +136,24 @@ const sentPart = (report: FlagReport): object => {
 /** What makes two exposures the same. Null for a conversion, whose ID says it. */
 const knownKey = (report: FlagReport): string | null =>
   report.kind === 'exposure'
-    ? JSON.stringify([report.flag, report.epoch, report.allocation, report.unit.kind, report.unit.id, report.source])
+    ? JSON.stringify([
+        report.environment,
+        report.flag,
+        report.epoch,
+        report.allocation,
+        report.unit.kind,
+        report.unit.id,
+        report.source,
+      ])
     : null;
+
+/** What an object itself says about units. Like for a decision, it is not about whoever it only inherits. */
+export const ownUnits = (units: NonNullable<FlagContext['units']>): NonNullable<FlagContext['units']> =>
+  Object.fromEntries(
+    FLAG_UNIT_KINDS.filter((kind) => Object.hasOwn(units, kind))
+      .map((kind) => [kind, units[kind]] as const)
+      .filter(([, id]) => id !== undefined)
+  );
 
 /** Whether it can be an ID in a report. */
 export const isReportId = (value: unknown): value is string =>
@@ -347,16 +363,18 @@ export class FlagReports {
     const batch = this.queue.slice(0, MAX_BATCH);
     if (batch.length === 0) return null;
     const { lost } = this;
+    let events: readonly object[] = [];
     const answer = await sender.post('/flags/events', () => {
       // Somebody can withdraw their consent until then.
-      const events = batch.filter((queued) => this.queue.includes(queued)).map(({ report }) => sentPart(report));
+      events = batch.filter((queued) => this.queue.includes(queued)).map(({ report }) => sentPart(report));
       // The API takes whole milliseconds only.
       const sentAt = Math.floor(timeOfDay());
       return events.length > 0 ? JSON.stringify({ sentAt, dropped: lost, events }) : null;
     });
     if (answer.kind === 'failed') return answer;
     if (answer.kind === 'done') {
-      this.lost -= lost;
+      // Without an event there was no request that said how many are lost.
+      if (events.length > 0) this.lost -= lost;
       this.queue = this.queue.filter((queued) => !batch.includes(queued));
       return null;
     }
