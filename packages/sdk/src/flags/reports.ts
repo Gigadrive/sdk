@@ -3,7 +3,7 @@ import { FlagsError, type ReportAnswer, type ReportFailure, type ReportPath } fr
 import type { FlagContext } from './evaluate';
 import { isRecord } from './json';
 import { REQUEST_MS, type FlagReading, type ReadOptions } from './source';
-import { FLAG_LIMITS, isEncodable, type FlagUnitKind } from './wire';
+import { FLAG_LIMITS, FLAG_UNIT_KINDS, isEncodable, type FlagUnitKind } from './wire';
 
 /** Events that one request can hold. */
 const MAX_BATCH = 100;
@@ -122,9 +122,7 @@ const isListed = (report: FlagReport, { allocations, metrics }: FlagReporting): 
 const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): boolean =>
   report.kind === 'exposure'
     ? units[report.unit.kind] === report.unit.id
-    : (['user', 'organization'] as const).some(
-        (kind) => units[kind] !== undefined && units[kind] === report.units[kind]
-      );
+    : FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
 
 /** What makes two exposures the same. Null for a conversion, whose ID says it. */
 const knownKey = (report: FlagReport): string | null =>
@@ -161,7 +159,7 @@ export const readReceipt = ({ flag, unit, epoch, allocation, variation }: FlagRe
   const { kind, id } = isRecord(unit) ? unit : { kind: 'user' as const, id: '' };
   const isValid =
     isFlagKey(flag) &&
-    isOneOf(['user', 'organization'], kind) &&
+    isOneOf(FLAG_UNIT_KINDS, kind) &&
     isCount(epoch, 1, 2_147_483_647) &&
     [id, allocation, variation].every(isReportId);
   return isValid ? { flag, unit: { kind, id }, epoch, allocation, variation } : null;
@@ -175,7 +173,7 @@ export class FlagReports {
   private queue: readonly Queued[] = [];
   private lost = 0;
   /** Exposures that were reported lately, in the order of the time. */
-  private readonly known = new Map<string, Moment>();
+  private readonly known = new Map<string, Queued>();
   private next: Scheduled | null = null;
   /** Until when the API wants no request. */
   private pause: Pause | null = null;
@@ -197,8 +195,9 @@ export class FlagReports {
       this.lost++;
       return;
     }
-    if (key !== null) this.known.set(key, moment());
-    this.queue = [...this.queue, { report, since: moment() }];
+    const queued = { report, since: moment() };
+    if (key !== null) this.known.set(key, queued);
+    this.queue = [...this.queue, queued];
     this.schedule(DELAY_MS, handlers);
     // There is nothing to wait for with a full request, unless the last one failed.
     if (this.queue.length >= MAX_BATCH && this.failures === 0 && this.sending === null) void this.send(handlers);
@@ -215,11 +214,11 @@ export class FlagReports {
   forget(units: NonNullable<FlagContext['units']>): void {
     this.queue = this.queue.filter(({ report }) => !isAbout(report, units));
     // Whoever agrees again later is reported again.
-    this.known.clear();
+    for (const [key, { report }] of this.known) if (isAbout(report, units)) this.known.delete(key);
   }
 
   private isKnown(key: string): boolean {
-    for (const [oldest, since] of this.known) {
+    for (const [oldest, { since }] of this.known) {
       if (this.known.size < MAX_KNOWN && (elapsedSince(since) ?? KNOWN_MS) < KNOWN_MS) break;
       this.known.delete(oldest);
     }

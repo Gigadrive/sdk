@@ -3,7 +3,7 @@ import { ConfigurationError } from '../errors';
 import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
-  contextField,
+  copyContext,
   evaluateFlag,
   type FlagContext,
   type FlagDecision,
@@ -395,9 +395,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
       // Somebody can change the context while the percentage is calculated.
-      const units = { ...contextField(context, 'units') };
+      const asked = copyContext(context);
       const decision =
-        usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
+        usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context: asked, now: usable.now }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
@@ -421,7 +421,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         revision: rules.revision,
         freshness,
         error: problem?.code ?? null,
-        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, units) : null,
+        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, asked.units) : null,
       };
     };
     return {
@@ -476,8 +476,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         }),
       converted: (metric, event) =>
         add(() => {
-          const { id, units: { user, organization } = defaultUnits, ...options } = event;
-          const origin = reportOrigin(options);
+          const { id, units: { user, organization } = defaultUnits } = event;
+          const origin = reportOrigin(event);
           const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
           const ids = Object.values(units);
           const isValid = ids.length > 0 && [metric, id, ...ids].every(isReportId);
@@ -506,9 +506,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       // Reports belong to the environment that decided, also when the credential changes during the request.
       const source = findSource();
       // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
-      const units: FlagContext['units'] = { ...contextField(context, 'units') };
+      const asked = copyContext(context);
       const reading = await readFrom(source, callOptions);
-      const reader = readerOf(() => reading, { ...context, units });
+      const reader = readerOf(() => reading, asked);
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
           const { value } = await reader.decide(key, fallback as string);
@@ -516,7 +516,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         });
         return Object.fromEntries(await Promise.all(values));
       };
-      return { ...reader, ...reporterOf(() => source, units), forClient };
+      return { ...reader, ...reporterOf(() => source, asked.units), forClient };
     },
   };
 }

@@ -2,6 +2,7 @@ import { flagBucket } from './bucket';
 import { fits, isRecord, type FlagObject, type FlagValue } from './json';
 import {
   FLAG_LIMITS,
+  FLAG_UNIT_KINDS,
   isEncodable,
   segmentKey,
   type DecodedFlagSnapshot,
@@ -107,9 +108,19 @@ const matches = (
 };
 
 /** An own object field of the context. Anything else counts as empty, so a prototype or a list cannot add a target. */
-export const contextField = (context: unknown, field: keyof FlagContext): Record<string, unknown> => {
+const contextField = (context: unknown, field: keyof FlagContext): Record<string, unknown> => {
   const value = isRecord(context) && Object.hasOwn(context, field) ? context[field] : undefined;
   return isRecord(value) ? value : {};
+};
+
+/** A context of its own, with IDs that were read once. A getter could give another one to whoever reads it again. */
+export const copyContext = (context: unknown): FlagContext => {
+  const given = contextField(context, 'units');
+  const units = FLAG_UNIT_KINDS.filter((kind) => Object.hasOwn(given, kind)).map((kind) => [kind, given[kind]]);
+  return {
+    units: Object.fromEntries(units),
+    attributes: contextField(context, 'attributes') as FlagContext['attributes'],
+  };
 };
 
 /** Decides a live flag, or returns `null` when the runtime cannot hash. */

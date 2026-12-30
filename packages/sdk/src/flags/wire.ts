@@ -47,7 +47,9 @@ export const FLAG_LIMITS = Object.freeze({
 } as const);
 
 /** What a flag is decided for. A flag declares one kind, and only that kind can be targeted. */
-export type FlagUnitKind = 'organization' | 'user';
+export type FlagUnitKind = (typeof FLAG_UNIT_KINDS)[number];
+
+export const FLAG_UNIT_KINDS = ['organization', 'user'] as const;
 
 /** A value an attribute can have. Lists and objects are not supported. */
 export type FlagAttribute = string | number | boolean;
@@ -326,7 +328,7 @@ const segment = (value: unknown, path: string): FlagSegment => {
   return Object.freeze({
     id: id(input.id, at(path, 'id')),
     version: integer(input.version, at(path, 'version'), 1),
-    unit: oneOf(input.unit, at(path, 'unit'), ['organization', 'user']),
+    unit: oneOf(input.unit, at(path, 'unit'), FLAG_UNIT_KINDS),
     conditions: list(input.conditions, at(path, 'conditions'), FLAG_LIMITS.conditions, segmentCondition, 1),
   });
 };
@@ -368,7 +370,7 @@ const flag = (
     at(path, 'type'),
     version === 1 ? ['boolean', 'string'] : ['boolean', 'string', 'number', 'json']
   );
-  const unit: FlagUnitKind = oneOf(input.unit, at(path, 'unit'), ['organization', 'user']);
+  const unit: FlagUnitKind = oneOf(input.unit, at(path, 'unit'), FLAG_UNIT_KINDS);
 
   const variationsOf = <T extends FlagValue>(
     valueOf: (value: unknown, path: string) => T

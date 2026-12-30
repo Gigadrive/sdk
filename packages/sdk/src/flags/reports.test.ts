@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlagsError } from './delivery';
 import type * as FlagsModule from './index';
-import type { FlagReceipt, FlagsOptions } from './index';
+import type { FlagContext, FlagReceipt, FlagsOptions } from './index';
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -578,6 +578,42 @@ describe('reports', () => {
     expect(errors).toEqual(['invalid_report', 'invalid_report']);
   });
 
+  it('are about whoever was decided for, also when each question about the ID has another answer', async () => {
+    const { flags } = withKey(createApi());
+    const units = { user: '' };
+    const contexts = [{ units }, Object.defineProperty({ units: {} }, 'units', { enumerable: false, value: units })];
+    const ask = [
+      (context: FlagContext) => flags.decide('layout', 'old', context),
+      async (context: FlagContext) => (await flags.forRequest(context)).decide('layout', 'old'),
+    ];
+    for (const context of contexts) {
+      for (const decide of ask) {
+        const answers = ['ann', 'denied', 'denied'];
+        Object.defineProperty(units, 'user', { configurable: true, enumerable: false, get: () => answers.shift() });
+        const decision = await decide(context);
+        expect(decision).toMatchObject({ reason: 'rollout', receipt: { unit: { id: 'ann' } } });
+      }
+    }
+  });
+
+  it('take the time and the source of an event also from a class', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    class Order {
+      readonly id = '1';
+      readonly units = ANN.units;
+      get at() {
+        return START - SECOND;
+      }
+      get source() {
+        return 'client' as const;
+      }
+    }
+    flags.converted('order', new Order());
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ at: START - SECOND, source: 'client' }]);
+  });
+
   it('keep a platform awake until an event is sent that came during a slow request', async () => {
     const api = createApi();
     const key = `gdnet_flags_${++secrets}`;
@@ -731,8 +767,9 @@ describe('withdraw', () => {
     expect(api.withdrawals).toEqual([{ units: { user: 'ann' } }]);
     await flags.flush();
     expect(api.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
-    // They agreed again.
+    // They agreed again, and nothing changed for anybody else.
     flags.exposed(decision);
+    flags.exposed({ receipt: receipt('bob') });
     await flags.flush();
     expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
     expect(errors).toEqual([]);
