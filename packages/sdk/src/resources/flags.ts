@@ -1,3 +1,4 @@
+import type { FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
 import { BaseResource } from './base-resource';
@@ -34,16 +35,22 @@ export interface FlagVariation {
   /** Used in rules. Lowercase letters, digits and hyphens. */
   id: string;
   name: string;
-  /** What your code gets: a boolean or a string, depending on the type of the flag. */
-  value: boolean | string;
+  /**
+   * What your code gets, depending on the type of the flag. The value of a JSON flag is an object, and a field that
+   * several variations have needs the same type in all of them. Never put a secret here.
+   */
+  value: FlagValue;
 }
+
+/** What the values of a flag are. */
+export type FlagType = 'boolean' | 'string' | 'number' | 'json';
 
 /** What a flag is, for the whole application. */
 export interface FlagDefinition {
   id: string;
   /** The key that code asks for. */
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   /** What the flag is decided for: one of your users or one of your organizations. */
   unit: FlagUnitKind;
   name: string;
@@ -103,7 +110,7 @@ interface FlagDetails {
 /** A new flag. Key, type and unit cannot be changed later. */
 export interface CreateFlagInput extends FlagDetails {
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   unit: FlagUnitKind;
   name: string;
 }
@@ -184,7 +191,7 @@ export type FlagServing = 'live' | 'unpublished' | 'transferred' | 'unusable';
 /** The published rules and the draft of a flag, with everything that a change has to name. */
 export interface FlagEnvironmentRules {
   key: string;
-  type: 'boolean' | 'string';
+  type: FlagType;
   unit: FlagUnitKind;
   serving: FlagServing;
   generation: string;
@@ -266,7 +273,7 @@ export interface PreviewFlagInput {
 
 /** A decision of {@link FlagsResource.preview}. */
 export interface FlagPreviewDecision {
-  value: boolean | string;
+  value: FlagValue;
   /** What decided, for example `rule`, `rollout` or `default`. */
   reason: string;
   variation: string | null;

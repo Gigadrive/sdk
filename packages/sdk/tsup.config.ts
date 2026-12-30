@@ -54,4 +54,11 @@ export default [
     format: ['cjs', 'esm'],
     entry: { 'flags/react': 'src/flags/react.ts' },
   },
+  // The provider for OpenFeature, which needs the optional `@openfeature/server-sdk` peer.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { 'flags/openfeature': 'src/flags/openfeature.ts' },
+  },
 ];

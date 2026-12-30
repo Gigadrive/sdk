@@ -1,8 +1,8 @@
 import { flagBucket } from './bucket';
+import { fits, isRecord, type FlagObject, type FlagValue } from './json';
 import {
   FLAG_LIMITS,
   isEncodable,
-  isRecord,
   segmentKey,
   type DecodedFlagSnapshot,
   type FlagAttribute,
@@ -38,13 +38,13 @@ export type FlagDecisionReason =
 export type FlagFallbackReason =
   | 'unknown_flag'
   | 'archived_flag'
-  /** The flag has another type than the fallback. */
+  /** The flag has another type than the fallback, or its JSON value lacks something that the fallback has. */
   | 'type_mismatch'
   /** The runtime has no SHA-256, so a percentage could not be decided. */
   | 'hash_unavailable';
 
 /** The value of a flag, and what led to it. */
-export interface FlagDecision<T extends boolean | string> {
+export interface FlagDecision<T extends FlagValue> {
   readonly value: T;
   readonly reason: FlagDecisionReason | FlagFallbackReason;
   /** ID of the served variation, or `null` when the value is the caller's fallback. */
@@ -60,11 +60,14 @@ export interface FlagDecision<T extends boolean | string> {
 }
 
 /** Input of {@link evaluateFlag}. */
-export interface EvaluateFlagInput<T extends boolean | string> {
+export interface EvaluateFlagInput<T extends FlagValue> {
   /** A snapshot from `parseFlagSnapshot` or `decodeFlagSnapshot`. */
   readonly snapshot: DecodedFlagSnapshot;
   readonly key: string;
-  /** Returned when the flag cannot be decided. Its type is the type the flag has to have. */
+  /**
+   * Returned when the flag cannot be decided. Its type is the type the flag has to have. An object is for a JSON flag,
+   * whose value then has to have its fields, with values of the same types.
+   */
   readonly fallback: T;
   readonly context: FlagContext;
   /**
@@ -204,11 +207,12 @@ const decide = async (
 export async function evaluateFlag(input: EvaluateFlagInput<boolean>): Promise<FlagDecision<boolean>>;
 export async function evaluateFlag(input: EvaluateFlagInput<string>): Promise<FlagDecision<string>>;
 export async function evaluateFlag(input: EvaluateFlagInput<boolean | string>): Promise<FlagDecision<boolean | string>>;
-export async function evaluateFlag(
-  input: EvaluateFlagInput<boolean | string>
-): Promise<FlagDecision<boolean | string>> {
+export async function evaluateFlag(input: EvaluateFlagInput<number>): Promise<FlagDecision<number>>;
+export async function evaluateFlag(input: EvaluateFlagInput<FlagObject>): Promise<FlagDecision<FlagObject>>;
+export async function evaluateFlag(input: EvaluateFlagInput<FlagValue>): Promise<FlagDecision<FlagValue>>;
+export async function evaluateFlag(input: EvaluateFlagInput<FlagValue>): Promise<FlagDecision<FlagValue>> {
   const { snapshot, key, fallback } = input;
-  const fallBack = (reason: FlagFallbackReason): FlagDecision<boolean | string> => ({
+  const fallBack = (reason: FlagFallbackReason): FlagDecision<FlagValue> => ({
     value: fallback,
     reason,
     variation: null,
@@ -221,12 +225,14 @@ export async function evaluateFlag(
   const flag = snapshot.flags.find((entry) => entry.key === key);
   if (!flag) return fallBack('unknown_flag');
   if (flag.state === 'archived') return fallBack('archived_flag');
-  if (flag.type !== typeof fallback) return fallBack('type_mismatch');
+  if (flag.type !== (isRecord(fallback) ? 'json' : typeof fallback)) return fallBack('type_mismatch');
 
   const outcome = await decide(flag, input);
   if (!outcome) return fallBack('hash_unavailable');
-  const served = (flag.variations as ReadonlyArray<{ id: string; value: boolean | string }>).find(
+  const served = (flag.variations as ReadonlyArray<{ id: string; value: FlagValue }>).find(
     (entry) => entry.id === outcome.variation
   );
-  return { value: served?.value ?? fallback, ...outcome, revision: snapshot.revision };
+  const value = served?.value ?? fallback;
+  if (!fits(value, fallback)) return fallBack('type_mismatch');
+  return { value, ...outcome, revision: snapshot.revision };
 }

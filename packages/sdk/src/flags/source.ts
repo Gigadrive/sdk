@@ -225,7 +225,12 @@ export class FlagSource {
     const etag = this.rules?.etag ?? null;
     const ask = async (): Promise<DeliveryAnswer> => {
       const token = await this.bearer(signal);
-      return typeof token === 'string' ? requestRules({ fetch, baseUrl, token, etag, signal }) : token;
+      if (typeof token !== 'string') return token;
+      const answer = await requestRules({ fetch, baseUrl, token, etag, signal, version: 2 });
+      // An API from before version 2 still has all flags that do not need it.
+      return answer.kind === 'failed' && answer.error.code === 'unsupported_version'
+        ? requestRules({ fetch, baseUrl, token, etag, signal, version: 1 })
+        : answer;
     };
     const answer = await ask();
     if (answer.kind !== 'renew' || this.tokens === null || signal.aborted) return answer;
@@ -292,15 +297,17 @@ export class FlagSource {
     }
     if (newest && newest.organizationId === rules.organizationId) {
       const newer = rules.epoch - newest.epoch || rules.revision - newest.revision;
-      if (newer < 0 || (newer === 0 && rules.digest !== newest.digest)) {
+      // Another version of the same revision has another digest.
+      const isSame = rules.digest === newest.digest || rules.version !== newest.version;
+      if (newer < 0 || (newer === 0 && !isSame)) {
         return this.fail(new FlagsError('outdated_response'), startedAt);
       }
     } else if (newest) {
       // The application moved. The numbers start anew, and nobody keeps the rules of the former organization.
       this.end();
     }
-    const { organizationId, environmentId, epoch, revision, digest } = rules;
-    this.newest = { organizationId, environmentId, epoch, revision, digest };
+    const { organizationId, environmentId, epoch, revision, version, digest } = rules;
+    this.newest = { organizationId, environmentId, epoch, revision, version, digest };
     this.access.expiresAt = rules.expiresAt;
     this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
     this.setTime(date, startedAt);

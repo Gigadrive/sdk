@@ -9,6 +9,7 @@ import {
   type FlagDecisionReason,
   type FlagFallbackReason,
 } from './evaluate';
+import { isRecord, type FlagValue, type ServedValue } from './json';
 import {
   canonicalUrl,
   flagSource,
@@ -76,7 +77,8 @@ export interface FlagCallOptions {
 export type FlagFreshness = 'live' | 'stale' | 'none';
 
 /** A decision together with the state of the rules that led to it. */
-export interface FlagResult<T extends boolean | string> extends Omit<FlagDecision<T>, 'reason' | 'revision'> {
+export interface FlagResult<T> extends Omit<FlagDecision<FlagValue>, 'value' | 'reason' | 'revision'> {
+  readonly value: T;
   /** `unavailable` means that there were no rules, so the value is the fallback. */
   readonly reason: FlagDecisionReason | FlagFallbackReason | 'unavailable';
   /** Revision of the rules, or `null` without any. It is 0 before the first publication of the environment. */
@@ -92,6 +94,20 @@ export interface FlagReader {
   boolean(key: string, fallback: boolean, context?: FlagContext, options?: FlagCallOptions): Promise<boolean>;
   /** Decides a string flag. */
   string(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<string>;
+  /** Decides a number flag. */
+  number(key: string, fallback: number, context?: FlagContext, options?: FlagCallOptions): Promise<number>;
+  /**
+   * Decides a JSON flag, whose value is an object. It has every field of the fallback, with a value of the same type.
+   * You get the fallback when something of that is missing in the rules. An entry in a list of the fallback is an
+   * example for all entries. Where the fallback has `null` or an empty list, anything can be there. The value is
+   * frozen, because all decisions share it.
+   */
+  json<Value extends object>(
+    key: string,
+    fallback: Value,
+    context?: FlagContext,
+    options?: FlagCallOptions
+  ): Promise<ServedValue<Value>>;
   /** Decides a flag and says why. The type of the fallback is the type that the flag has to have. */
   decide(
     key: string,
@@ -100,6 +116,13 @@ export interface FlagReader {
     options?: FlagCallOptions
   ): Promise<FlagResult<boolean>>;
   decide(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<string>>;
+  decide(key: string, fallback: number, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<number>>;
+  decide<Value extends object>(
+    key: string,
+    fallback: Value,
+    context?: FlagContext,
+    options?: FlagCallOptions
+  ): Promise<FlagResult<ServedValue<Value>>>;
 }
 
 /** Decides flags with the rules and the context of one request. */
@@ -167,8 +190,10 @@ const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string,
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
   for (const [key, fallback] of clientFlags) {
-    if (typeof fallback === 'boolean' || typeof fallback === 'string') continue;
-    throw new ConfigurationError(`The fallback of "${key}" in \`clientFlags\` has to be a boolean or a string.`);
+    if (['boolean', 'string', 'number'].includes(typeof fallback) || isRecord(fallback)) continue;
+    throw new ConfigurationError(
+      `The fallback of "${key}" in \`clientFlags\` has to be a boolean, a string, a number or a JSON object.`
+    );
   }
 };
 
@@ -280,10 +305,10 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   ): FlagReader => {
     const decide = async (
       key: string,
-      fallback: boolean | string,
+      fallback: FlagValue,
       context: FlagContext = defaultContext,
       callOptions?: FlagCallOptions
-    ): Promise<FlagResult<boolean | string>> => {
+    ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
       const decision =
@@ -316,6 +341,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       decide: decide as FlagReader['decide'],
       boolean: async (...input) => (await decide(...input)).value as boolean,
       string: async (...input) => (await decide(...input)).value as string,
+      number: async (...input) => (await decide(...input)).value as number,
+      json: (async (...input: Parameters<typeof decide>) => (await decide(...input)).value) as FlagReader['json'],
     };
   };
 
@@ -326,9 +353,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const reader = readerOf(() => reading, context);
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
-          const { value } = await (typeof fallback === 'boolean'
-            ? reader.decide(key, fallback)
-            : reader.decide(key, fallback));
+          const { value } = await reader.decide(key, fallback as string);
           return [key, value] as const;
         });
         return Object.fromEntries(await Promise.all(values));

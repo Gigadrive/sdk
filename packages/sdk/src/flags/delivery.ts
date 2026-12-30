@@ -1,7 +1,8 @@
 import { AuthenticationError, GigadriveError } from '../errors';
 import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
-import { FLAG_WIRE_VERSION, isRecord, parseFlagSnapshot, type DecodedFlagSnapshot } from './wire';
+import { isRecord } from './json';
+import { parseFlagSnapshot, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
 
 /** Answers that end the access. Each one counts only with its status, so an unknown proxy cannot take rules away. */
 const DENIALS = {
@@ -85,6 +86,8 @@ export interface DeliveredRules {
   readonly epoch: number;
   /** 0 before the first publication. The one in `snapshot` starts at 1. */
   readonly revision: number;
+  /** Of `snapshot`. The API can send the same revision in more than one version. */
+  readonly version: FlagWireVersion;
   readonly digest: string;
   /** Unix time in milliseconds at which the credential ends, or `null`. */
   readonly expiresAt: number | null;
@@ -154,9 +157,9 @@ const readEnd = (value: unknown): number | null => {
 };
 
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
-const readRules = async (json: string, etag: string | null): Promise<DeliveredRules | null> => {
+const readRules = async (json: string, etag: string | null, asked: FlagWireVersion): Promise<DeliveredRules | null> => {
   const body = parse(json);
-  if (body?.version !== FLAG_WIRE_VERSION) return null;
+  if (!body) return null;
   const { organizationId, environmentId, epoch, revision, digest, snapshot: text } = body;
   if (!isId(organizationId) || !isId(environmentId) || !isCount(epoch, 1) || !isCount(revision, 0)) return null;
   if (typeof digest !== 'string' || typeof text !== 'string') return null;
@@ -168,6 +171,7 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
   const result = parseFlagSnapshot(text);
   if (!result.ok) return null;
   const { snapshot } = result;
+  if (body.version !== snapshot.version || snapshot.version > asked) return null;
   // An environment without a publication has empty rules of revision 1.
   if (revision === 0 && snapshot.flags.length + snapshot.segments.length > 0) return null;
   if (snapshot.scope !== environmentId || snapshot.epoch !== epoch || snapshot.revision !== Math.max(revision, 1)) {
@@ -178,6 +182,7 @@ const readRules = async (json: string, etag: string | null): Promise<DeliveredRu
     environmentId,
     epoch,
     revision,
+    version: snapshot.version,
     digest,
     expiresAt,
     snapshot,
@@ -192,19 +197,21 @@ const strong = (etag: string | null): string | null => etag?.replace(/^W\//, '')
 /**
  * Asks once for the rules. It rejects only when there is no complete answer.
  *
+ * @param version - The newest version to accept. The API sends an older one when the rules do not need this one.
  * @param etag - Tag of the rules that the caller holds from the same credential.
  */
 export const requestRules = async (input: {
   readonly fetch: typeof globalThis.fetch;
   readonly baseUrl: string;
   readonly token: string;
+  readonly version: FlagWireVersion;
   readonly etag: string | null;
   readonly signal: AbortSignal;
 }): Promise<DeliveryAnswer> => {
   const { etag, signal } = input;
   const headers: Record<string, string> = { Authorization: `Bearer ${input.token}`, Accept: 'application/json' };
   if (etag !== null) headers['If-None-Match'] = etag;
-  const response = await input.fetch(`${input.baseUrl}/flags/snapshot?version=${FLAG_WIRE_VERSION}`, {
+  const response = await input.fetch(`${input.baseUrl}/flags/snapshot?version=${input.version}`, {
     headers,
     signal,
   });
@@ -221,6 +228,6 @@ export const requestRules = async (input: {
     const problem = await response.text().catch(() => '');
     return refusal(parse(problem)?.code, status, retryAfterSeconds(response.headers));
   }
-  const rules = await readRules(await response.text(), tag);
+  const rules = await readRules(await response.text(), tag, input.version);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
 };

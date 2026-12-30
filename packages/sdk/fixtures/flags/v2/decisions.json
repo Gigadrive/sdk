@@ -1,0 +1,1206 @@
+{
+  "version": 2,
+  "snapshot": {
+    "version": 2,
+    "scope": "scope-test",
+    "epoch": 1,
+    "revision": 7,
+    "segments": [],
+    "flags": [
+      {
+        "key": "checkout",
+        "id": "id-checkout",
+        "state": "on",
+        "type": "boolean",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "on",
+            "value": true
+          },
+          {
+            "id": "off",
+            "value": false
+          }
+        ],
+        "offVariation": "off",
+        "defaultVariation": "off",
+        "deny": [],
+        "allow": [
+          {
+            "id": "team",
+            "units": ["ann"],
+            "variation": "on"
+          }
+        ],
+        "testGrants": [],
+        "rules": [],
+        "rollout": null
+      },
+      {
+        "key": "theme",
+        "id": "id-theme",
+        "state": "on",
+        "type": "string",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "dark",
+            "value": "dark"
+          },
+          {
+            "id": "light",
+            "value": "light"
+          }
+        ],
+        "offVariation": "light",
+        "defaultVariation": "light",
+        "deny": [],
+        "allow": [
+          {
+            "id": "team",
+            "units": ["ann"],
+            "variation": "dark"
+          }
+        ],
+        "testGrants": [],
+        "rules": [],
+        "rollout": null
+      },
+      {
+        "key": "page-size",
+        "id": "id-page-size",
+        "state": "on",
+        "type": "number",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "small",
+            "value": 10
+          },
+          {
+            "id": "large",
+            "value": 250
+          },
+          {
+            "id": "half",
+            "value": 0.5
+          },
+          {
+            "id": "below-zero",
+            "value": -1e-7
+          },
+          {
+            "id": "largest",
+            "value": 1.7976931348623157e308
+          }
+        ],
+        "offVariation": "small",
+        "defaultVariation": "small",
+        "deny": [],
+        "allow": [
+          {
+            "id": "half",
+            "units": ["ann"],
+            "variation": "half"
+          },
+          {
+            "id": "below-zero",
+            "units": ["ben"],
+            "variation": "below-zero"
+          },
+          {
+            "id": "largest",
+            "units": ["cleo"],
+            "variation": "largest"
+          }
+        ],
+        "testGrants": [],
+        "rules": [
+          {
+            "id": "pro",
+            "conditions": [
+              {
+                "op": "equals",
+                "attribute": "plan",
+                "value": "pro"
+              }
+            ],
+            "variation": "large"
+          }
+        ],
+        "rollout": null
+      },
+      {
+        "key": "search",
+        "id": "id-search",
+        "state": "on",
+        "type": "json",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "fast",
+            "value": {
+              "engine": "fast",
+              "limit": 20,
+              "boost": {
+                "title": 2.5,
+                "tags": [1, 2]
+              },
+              "synonyms": [
+                {
+                  "from": "tv",
+                  "to": "television"
+                }
+              ],
+              "note": null,
+              "isStrict": false
+            }
+          },
+          {
+            "id": "other",
+            "value": {
+              "engine": "exact",
+              "limit": 5
+            }
+          },
+          {
+            "id": "empty",
+            "value": {}
+          }
+        ],
+        "offVariation": "empty",
+        "defaultVariation": "other",
+        "deny": [],
+        "allow": [
+          {
+            "id": "team",
+            "units": ["ann"],
+            "variation": "fast"
+          }
+        ],
+        "testGrants": [],
+        "rules": [],
+        "rollout": {
+          "id": "rollout",
+          "allocationId": "first",
+          "conditions": [
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            }
+          ],
+          "basisPoints": 10000,
+          "split": [
+            {
+              "variation": "fast",
+              "weight": 10000
+            }
+          ]
+        }
+      },
+      {
+        "key": "search-off",
+        "id": "id-search-off",
+        "state": "off",
+        "type": "json",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "fast",
+            "value": {
+              "engine": "fast",
+              "limit": 20,
+              "boost": {
+                "title": 2.5,
+                "tags": [1, 2]
+              },
+              "synonyms": [
+                {
+                  "from": "tv",
+                  "to": "television"
+                }
+              ],
+              "note": null,
+              "isStrict": false
+            }
+          },
+          {
+            "id": "empty",
+            "value": {}
+          }
+        ],
+        "offVariation": "empty",
+        "defaultVariation": "fast",
+        "deny": [],
+        "allow": [],
+        "testGrants": [],
+        "rules": [],
+        "rollout": null
+      },
+      {
+        "key": "gone",
+        "id": "id-gone",
+        "state": "archived"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "a boolean flag as in version 1",
+      "edits": [],
+      "key": "checkout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": true,
+        "reason": "allowed",
+        "variation": "on",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a string flag as in version 1",
+      "edits": [],
+      "key": "theme",
+      "fallback": "light",
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": "dark",
+        "reason": "allowed",
+        "variation": "dark",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number by a rule",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {
+        "units": {
+          "user": "dora"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 250,
+        "reason": "rule",
+        "variation": "large",
+        "rule": "pro",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number by default",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {
+        "units": {
+          "user": "dora"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 10,
+        "reason": "default",
+        "variation": "small",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number without a unit",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {},
+      "now": 0,
+      "expected": {
+        "value": 10,
+        "reason": "missing_unit",
+        "variation": "small",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a fraction",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 0.5,
+        "reason": "allowed",
+        "variation": "half",
+        "rule": "half",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number just below zero",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {
+        "units": {
+          "user": "ben"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": -1e-7,
+        "reason": "allowed",
+        "variation": "below-zero",
+        "rule": "below-zero",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "the largest number",
+      "edits": [],
+      "key": "page-size",
+      "fallback": 0,
+      "context": {
+        "units": {
+          "user": "cleo"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 1.7976931348623157e308,
+        "reason": "allowed",
+        "variation": "largest",
+        "rule": "largest",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an object with every kind of value",
+      "edits": [],
+      "key": "search",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an object by a percentage",
+      "edits": [],
+      "key": "search",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "dora"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "rollout",
+        "variation": "fast",
+        "rule": "rollout",
+        "bucket": 6522,
+        "variantBucket": 6431,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an object by default",
+      "edits": [],
+      "key": "search",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "dora"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "exact",
+          "limit": 5
+        },
+        "reason": "default",
+        "variation": "other",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an empty object",
+      "edits": [],
+      "key": "search-off",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {},
+        "reason": "off",
+        "variation": "empty",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a fallback with some of the fields",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "limit": 1,
+        "boost": {
+          "title": 1
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "null in the fallback stands for anything",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "engine": null,
+        "boost": null,
+        "synonyms": null
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an empty list in the fallback stands for any list",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "synonyms": [],
+        "boost": {
+          "tags": []
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "entries of a list like the example",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "synonyms": [
+          {
+            "from": ""
+          }
+        ],
+        "boost": {
+          "tags": [0]
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an example for each kind of entry",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "boost": {
+          "tags": ["", 0]
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "fast",
+          "limit": 20,
+          "boost": {
+            "title": 2.5,
+            "tags": [1, 2]
+          },
+          "synonyms": [
+            {
+              "from": "tv",
+              "to": "television"
+            }
+          ],
+          "note": null,
+          "isStrict": false
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a field of the fallback is missing",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "engine": "",
+        "timeout": 5
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "engine": "",
+          "timeout": 5
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a field that only another variation has",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "boost": {}
+      },
+      "context": {
+        "units": {
+          "user": "dora"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "boost": {}
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a missing field with null in the fallback",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "timeout": null
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "timeout": null
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a field has another type",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "limit": "20"
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "limit": "20"
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "null where the fallback has a string",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "note": ""
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "note": ""
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a nested field has another type",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "boost": {
+          "title": false
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "boost": {
+            "title": false
+          }
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an object where the fallback has a list",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "boost": []
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "boost": []
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a list where the fallback has an object",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "synonyms": {}
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "synonyms": {}
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "entries of a list unlike the example",
+      "edits": [],
+      "key": "search",
+      "fallback": {
+        "boost": {
+          "tags": [""]
+        }
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "boost": {
+            "tags": [""]
+          }
+        },
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a list as the fallback",
+      "edits": [],
+      "key": "search",
+      "fallback": [],
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": [],
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "null as the fallback",
+      "edits": [],
+      "key": "search",
+      "fallback": null,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": null,
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number for a string flag",
+      "edits": [],
+      "key": "theme",
+      "fallback": 1,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 1,
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a string for a number flag",
+      "edits": [],
+      "key": "page-size",
+      "fallback": "10",
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": "10",
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "a number for a JSON flag",
+      "edits": [],
+      "key": "search",
+      "fallback": 1,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 1,
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an object for a number flag",
+      "edits": [],
+      "key": "page-size",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {},
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an unknown JSON flag",
+      "edits": [],
+      "key": "no-such-flag",
+      "fallback": {
+        "limit": 1
+      },
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "limit": 1
+        },
+        "reason": "unknown_flag",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "an archived flag",
+      "edits": [],
+      "key": "gone",
+      "fallback": 1,
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": 1,
+        "reason": "archived_flag",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    },
+    {
+      "name": "eight levels",
+      "edits": [
+        {
+          "path": ["flags", 3, "variations", 0, "value"],
+          "value": {
+            "in": {
+              "in": {
+                "in": {
+                  "in": {
+                    "in": {
+                      "in": {
+                        "in": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "key": "search",
+      "fallback": {},
+      "context": {
+        "units": {
+          "user": "ann"
+        }
+      },
+      "now": 0,
+      "expected": {
+        "value": {
+          "in": {
+            "in": {
+              "in": {
+                "in": {
+                  "in": {
+                    "in": {
+                      "in": {}
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "reason": "allowed",
+        "variation": "fast",
+        "rule": "team",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 7
+      }
+    }
+  ]
+}

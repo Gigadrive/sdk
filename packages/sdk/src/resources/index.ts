@@ -217,6 +217,7 @@ export type {
   FlagSegmentCondition,
   FlagSegmentSummary,
   FlagServing,
+  FlagType,
   FlagVariation,
   ListFlagsQuery,
   PreviewFlagInput,

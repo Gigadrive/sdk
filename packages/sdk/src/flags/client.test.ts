@@ -212,12 +212,12 @@ describe('deciding', () => {
     expect(errors).toEqual([]);
   });
 
-  it('sends the key, and asks for the version that it can read', async () => {
+  it('sends the key, and asks for the newest version that it can read', async () => {
     const api = createApi();
     const { checkout } = withKey(api, { key: 'gdflag_mine', baseUrl: 'https://api.example.com/' });
     await checkout();
     const [url, init] = api.fetch.mock.calls[0];
-    expect(url).toBe('https://api.example.com/flags/snapshot?version=1');
+    expect(url).toBe('https://api.example.com/flags/snapshot?version=2');
     expect(init).toMatchObject({ cache: 'no-store', headers: { Authorization: 'Bearer gdflag_mine' } });
   });
 
@@ -1136,6 +1136,83 @@ describe('when the access ends', () => {
   });
 });
 
+describe('numbers and JSON', () => {
+  const search = { engine: 'fast', limit: 20 };
+  /** Rules of version 2, or what the API makes of them for a reader of version 1. */
+  const answer = (version: 1 | 2, revision = 1) => {
+    const body = envelope({ revision });
+    const snapshot = JSON.parse(body.snapshot) as { flags: Array<Record<string, unknown>> };
+    const more = [
+      { id: 'flag-8', key: 'page-size', type: 'number', on: 250, off: 10 },
+      { id: 'flag-9', key: 'search', type: 'json', on: search, off: {} },
+    ].map(({ on, off, ...flag }) => ({
+      ...snapshot.flags[0],
+      ...flag,
+      variations: [
+        { id: 'on', value: on },
+        { id: 'off', value: off },
+      ],
+    }));
+    const flags = version === 1 ? snapshot.flags : [...snapshot.flags, ...more];
+    const text = JSON.stringify({ ...snapshot, version, flags });
+    const digest = createHash('sha256').update(text).digest('hex');
+    return Response.json({ ...body, version, snapshot: text, digest }, { headers: { etag: `"${digest}.1"` } });
+  };
+  const asked = (api: ReturnType<typeof createApi>) =>
+    api.fetch.mock.calls.splice(0).map(([url]) => new URL(String(url)).search);
+
+  it('returns them with the type of the fallback', async () => {
+    const api = createApi();
+    api.onRules = () => answer(2);
+    const { flags, errors } = withKey(api);
+    expect(await flags.number('page-size', 0, ANN)).toBe(250);
+    expect(await flags.json('search', { limit: 1 }, ANN)).toEqual(search);
+    expect(await flags.decide('search', { limit: '1' }, ANN)).toMatchObject({
+      value: { limit: '1' },
+      reason: 'type_mismatch',
+    });
+    expect(await flags.boolean('new-checkout', false, ANN)).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  it('passes them to a browser', async () => {
+    const api = createApi();
+    api.onRules = () => answer(2);
+    const { onError } = withKey(api);
+    const flags = createFlags({
+      ...{ key: 'gdnet_flags_browser', fetch: api.fetch, onError },
+      clientFlags: { 'page-size': 5, search: { engine: '' } },
+    });
+    expect(await (await flags.forRequest(ANN)).forClient()).toEqual({ 'page-size': 250, search });
+  });
+
+  it('goes on with the other flags when the API has only version 1', async () => {
+    const api = createApi();
+    const old = () => (asked(api).at(-1) === '?version=1' ? answer(1) : problem(400, 'unsupported_version'));
+    api.onRules = old;
+    const { flags, errors, checkout } = withKey(api);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+    expect(await flags.decide('page-size', 5, ANN)).toMatchObject({ value: 5, reason: 'unknown_flag' });
+    expect(api.taken()).toEqual(['rules', 'rules']);
+
+    // The API gets version 2, without a new publication, and goes back.
+    api.onRules = () => answer(2);
+    sleep(15 * SECOND);
+    expect(await flags.decide('page-size', 5, ANN)).toMatchObject({ value: 250, revision: 1, error: null });
+    api.onRules = old;
+    sleep(15 * SECOND);
+    expect(await flags.decide('page-size', 5, ANN)).toMatchObject({ value: 5, reason: 'unknown_flag', error: null });
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live' });
+    expect(errors).toEqual([]);
+  });
+
+  it('ignores version 2 as an answer to a question for version 1', async () => {
+    const api = createApi();
+    api.onRules = () => (asked(api).at(-1) === '?version=1' ? answer(2) : problem(400, 'unsupported_version'));
+    expect(await withKey(api).checkout()).toMatchObject({ value: false, error: 'invalid_response' });
+  });
+});
+
 describe('answers that do not fit', () => {
   const changed = (change: (body: ReturnType<typeof envelope>) => object | string) => () =>
     new Response(
@@ -1450,7 +1527,7 @@ describe('values for a browser', () => {
   });
 
   it('needs fallbacks that a flag can have', () => {
-    for (const fallback of [undefined, null, 5, { value: true }]) {
+    for (const fallback of [undefined, null, ['light'], () => 'light']) {
       // A caller without types.
       const listed = { theme: fallback } as unknown as Record<string, string>;
       expect(() => createFlags({ clientFlags: listed })).toThrow('The fallback of "theme" in `clientFlags`');

@@ -68,7 +68,7 @@ const startApi = async () => {
       if (authorization !== basic) return answer(401, { error: 'invalid_client', error_description: 'No' });
       return answer(200, { access_token: 'token-1', token_type: 'Bearer', expires_in: 300 });
     }
-    if (call !== 'GET /flags/snapshot?version=1') return answer(404, { error: 'Not found' });
+    if (call !== 'GET /flags/snapshot?version=2') return answer(404, { error: 'Not found' });
     if (authorization !== 'Bearer token-1' && authorization !== `Bearer ${KEY}`) {
       return answer(401, { error: 'No', code: 'invalid_key' });
     }
@@ -94,6 +94,34 @@ const check = async (createFlags, options) => {
 };`;
 const EXPECTED = '[true,"allowed",3,"live",false,"plain",[]]';
 
+/** Decides all shared cases of version 2 with the client of OpenFeature. */
+const openFeatureSuite = `
+const { createHash } = createRequire(import.meta.url)('node:crypto');
+const edited = (snapshot, edits) => {
+  const value = structuredClone(snapshot);
+  for (const { path, value: next } of edits) path.slice(0, -1).reduce((node, key) => node[key], value)[path.at(-1)] = next;
+  return JSON.stringify(value);
+};
+const methods = { boolean: 'getBooleanDetails', string: 'getStringDetails', number: 'getNumberDetails', object: 'getObjectDetails' };
+const codes = { unknown_flag: 'FLAG_NOT_FOUND', archived_flag: 'FLAG_NOT_FOUND', type_mismatch: 'TYPE_MISMATCH' };
+for (const [index, { name, edits, key, fallback, context, expected }] of decisions.cases.entries()) {
+  const snapshot = edited(decisions.snapshot, edits);
+  const digest = createHash('sha256').update(snapshot).digest('hex');
+  const scope = { organizationId: 'org-1', environmentId: 'scope-test', epoch: 1, revision: 7 };
+  const body = { version: 2, ...scope, digest, expiresAt: '2099-01-01T00:00:00.000Z', snapshot };
+  const flags = createFlags({ key: 'key-' + index, fetch: async () => Response.json(body) });
+  await OpenFeature.setProviderAndWait(createOpenFeatureProvider(flags));
+  const input = { ...context.attributes, targetingKey: context.units?.user };
+  const actual = await OpenFeature.getClient()[methods[typeof fallback]](key, fallback, input);
+  assert.deepEqual(
+    [actual.value, actual.variant ?? null, actual.errorCode, actual.flagMetadata.reason],
+    [expected.value, expected.variation, codes[expected.reason], expected.reason],
+    name
+  );
+}
+await OpenFeature.close();
+console.log('passed');`;
+
 /** What a server and a browser do with `@gigadrive/sdk/flags/react`. */
 const reactSuite = `
 const page = (values) => React.createElement(FlagsProvider, { values }, React.createElement(Page));
@@ -105,6 +133,30 @@ const REACT_EXPECTED = '<p>true dark</p><p>false light</p>';
 
 const files = {
   'without-react.cjs': `require('@gigadrive/sdk/flags/react');`,
+  'without-openfeature.cjs': `require('@gigadrive/sdk/flags/openfeature');`,
+  'openfeature.mjs': `import { OpenFeature } from '@openfeature/server-sdk';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { createFlags } from '@gigadrive/sdk/flags';
+import { createOpenFeatureProvider } from '@gigadrive/sdk/flags/openfeature';
+import decisions from '@gigadrive/sdk/fixtures/flags/v2/decisions.json' with { type: 'json' };
+${openFeatureSuite}`,
+  'openfeature.cjs': `const { OpenFeature } = require('@openfeature/server-sdk');
+const assert = require('node:assert/strict');
+const { createFlags } = require('@gigadrive/sdk/flags');
+const { createOpenFeatureProvider } = require('@gigadrive/sdk/flags/openfeature');
+const decisions = require('@gigadrive/sdk/fixtures/flags/v2/decisions.json');
+const createRequire = () => require;
+(async () => {
+${openFeatureSuite.replaceAll('import.meta.url', '')}
+})();`,
+  'openfeature-types.ts': `import { OpenFeature } from '@openfeature/server-sdk';
+import { createFlags } from '@gigadrive/sdk/flags';
+import { createOpenFeatureProvider } from '@gigadrive/sdk/flags/openfeature';
+export const provider = createOpenFeatureProvider(createFlags(), {
+  units: ({ targetingKey, team }) => ({ user: targetingKey, organization: team }),
+});
+export const start = () => OpenFeature.setProviderAndWait(provider);`,
   'react.cjs': `const React = require('react');
 const { renderToString } = require('react-dom/server');
 const { FlagsProvider } = require('@gigadrive/sdk/flags/react');
@@ -129,6 +181,12 @@ export const render = async () => {
   // @ts-expect-error This flag stays on the server.
   void values['internal-pricing'];
   const { theme } = values;
+  const config = { size: 5, search: { limit: 1, tags: [''], note: null } };
+  const more = await (await createFlags({ clientFlags: config }).forRequest()).forClient();
+  const known: [number, number, readonly string[]] = [more.size, more.search.limit, more.search.tags];
+  // @ts-expect-error Anything can be where the fallback has null.
+  void more.search.note.length;
+  void known;
   const either: { theme: boolean | string } = { theme: 'light' };
   // @ts-expect-error It can also be a boolean.
   void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();
@@ -155,6 +213,8 @@ export function Page(): string {
   const isNew: boolean = useFlag('new-checkout', false);
   // @ts-expect-error A string flag needs a string as its fallback.
   const theme: string = useFlag('theme', isNew);
+  const { limit }: { readonly limit: number } = useFlag('search', { limit: useFlag('page-size', 5) });
+  void limit;
   return theme;
 }`,
   'consumer.cjs': `${suite}
@@ -270,6 +330,11 @@ try {
   // The rest of the SDK needs no React, and says so when somebody uses this part without it.
   const withoutReact = run(process.execPath, ['without-react.cjs'], { cwd: work, env: system });
   await assert.rejects(withoutReact, /Cannot find module 'react'[^]*sdk\/dist\/flags\/react\.js/);
+  const withoutOpenFeature = run(process.execPath, ['without-openfeature.cjs'], { cwd: work, env: system });
+  await assert.rejects(
+    withoutOpenFeature,
+    /Cannot find module '@openfeature\/server-sdk'[^]*sdk\/dist\/flags\/openfeature\.js/
+  );
 
   /** A cold start. The process also has to end by itself, which a timer in the background would prevent. */
   const node = async (file, credential) => {
@@ -281,8 +346,8 @@ try {
   // One after the other, to see the requests of each.
   for (const file of ['consumer.mjs', 'consumer.cjs']) {
     for (const [credential, calls] of [
-      ['Function', ['POST /oauth2/token', 'GET /flags/snapshot?version=1']],
-      ['key', ['GET /flags/snapshot?version=1']],
+      ['Function', ['POST /oauth2/token', 'GET /flags/snapshot?version=2']],
+      ['key', ['GET /flags/snapshot?version=2']],
     ]) {
       api.calls.length = 0;
       await node(file, credential);
@@ -383,6 +448,18 @@ try {
     await checkTypes(work, 'react-types.ts', 'es2022,dom');
     console.log('React: passed');
   };
+  const openFeature = async () => {
+    await mkdir(path.join(work, 'node_modules/@openfeature'));
+    const target = await realpath(path.join(root, 'packages/sdk/node_modules/@openfeature/server-sdk'));
+    await symlink(target, path.join(work, 'node_modules/@openfeature/server-sdk'));
+    for (const file of ['openfeature.mjs', 'openfeature.cjs']) {
+      const { stdout, stderr } = await run(process.execPath, [file], { cwd: work, env: system });
+      assert.deepEqual([stdout.trim(), stderr], ['passed', '']);
+    }
+    // The types of OpenFeature need those of Node.js, which are not installed here.
+    await checkTypes(work, 'openfeature-types.ts', 'es2022,dom', '--skipLibCheck');
+    console.log('OpenFeature: passed');
+  };
   const next = async () => {
     const app = path.join(work, 'next');
     await writeAll(app, nextApp);
@@ -422,7 +499,7 @@ try {
       server.kill();
     }
   };
-  await all([edge(), browser(), next(), react(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
+  await all([edge(), browser(), next(), react(), openFeature(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
 } catch (error) {
   // tsc and Next.js report on stdout.
   if (error?.stdout) console.error(error.stdout);

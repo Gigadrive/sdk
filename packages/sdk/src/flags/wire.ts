@@ -1,13 +1,25 @@
+import { isRecord, type FlagJson, type FlagObject, type FlagValue } from './json';
+
 /**
- * Flags wire format, version 1.
+ * Flags wire format, versions 1 and 2.
  *
  * A snapshot is plain JSON that holds every flag of one scope at one revision. The full specification
- * and the golden fixtures are in `fixtures/flags/v1`. A released version never changes: a new field or
- * operator needs a new version, because a reader of this one rejects what it does not know.
+ * and the golden fixtures are in `fixtures/flags/v1`, and what version 2 adds is in `fixtures/flags/v2`.
+ * A released version never changes: a new field or operator needs a new version, because a reader of the
+ * others rejects what it does not know.
  */
 
-/** The wire version this evaluator reads. */
+/**
+ * The version for snapshots with boolean and string flags only. Every evaluator reads it, so publish this one unless a
+ * flag needs more.
+ */
 export const FLAG_WIRE_VERSION = 1;
+
+/** The versions that this evaluator reads. Version 2 adds number and JSON flags. */
+export const FLAG_WIRE_VERSIONS = Object.freeze([1, 2] as const);
+
+/** A version that this evaluator reads. */
+export type FlagWireVersion = (typeof FLAG_WIRE_VERSIONS)[number];
 
 /** Upper bounds of a snapshot. The decoder rejects anything above them. A publisher may set lower ones. */
 export const FLAG_LIMITS = Object.freeze({
@@ -26,6 +38,12 @@ export const FLAG_LIMITS = Object.freeze({
   idBytes: 256,
   /** UTF-8 bytes of a string that is a variation value or is compared with an attribute. */
   stringBytes: 1_024,
+  /** UTF-8 bytes of the value of a JSON variation, as `JSON.stringify` writes it. */
+  jsonBytes: 16_384,
+  /** Objects and lists inside each other in the value of a JSON variation, including the value itself. */
+  jsonDepth: 8,
+  /** Fields of one object, or entries of one list, in the value of a JSON variation. */
+  jsonItems: 500,
 } as const);
 
 /** What a flag is decided for. A flag declares one kind, and only that kind can be targeted. */
@@ -54,7 +72,7 @@ export interface FlagSegment {
 }
 
 /** One named outcome of a flag. */
-export interface FlagVariation<T extends boolean | string = boolean | string> {
+export interface FlagVariation<T extends FlagValue = FlagValue> {
   readonly id: string;
   readonly value: T;
 }
@@ -94,7 +112,7 @@ export interface FlagRollout {
   readonly split: ReadonlyArray<{ readonly variation: string; readonly weight: number }>;
 }
 
-interface LiveFlag<Type extends string, Value extends boolean | string> {
+interface LiveFlag<Type extends string, Value extends FlagValue> {
   /** The name that code asks for. */
   readonly key: string;
   /** Opaque ID that buckets are bound to. */
@@ -122,12 +140,17 @@ export interface ArchivedFlag {
   readonly state: 'archived';
 }
 
-/** One flag of a snapshot. */
-export type FlagDefinition = LiveFlag<'boolean', boolean> | LiveFlag<'string', string> | ArchivedFlag;
+/** One flag of a snapshot. Number and JSON flags need version 2. */
+export type FlagDefinition =
+  | LiveFlag<'boolean', boolean>
+  | LiveFlag<'string', string>
+  | LiveFlag<'number', number>
+  | LiveFlag<'json', FlagObject>
+  | ArchivedFlag;
 
 /** Every flag of one scope at one revision, as published. */
 export interface FlagSnapshot {
-  readonly version: typeof FLAG_WIRE_VERSION;
+  readonly version: FlagWireVersion;
   /** Opaque ID of the stage or environment the flags belong to. Buckets are bound to it. */
   readonly scope: string;
   /** Goes up when a restored store starts a new history. Compared before `revision`. */
@@ -169,12 +192,11 @@ const fail = (path: string, message: string, code: FlagSnapshotIssue['code'] = '
 
 const at = (path: string, key: string): string => (path === '' ? key : `${path}.${key}`);
 
-export const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
 
 /** Whether a string has a UTF-8 form of at most `maxBytes`. A lone surrogate has none. */
 export const isEncodable = (value: string, maxBytes: number): boolean =>
-  value.length <= maxBytes && !/\p{Surrogate}/u.test(value) && new TextEncoder().encode(value).length <= maxBytes;
+  value.length <= maxBytes && !/\p{Surrogate}/u.test(value) && bytesOf(value) <= maxBytes;
 
 const record = (value: unknown, path: string, keys: readonly string[]): Record<string, unknown> => {
   if (!isRecord(value)) return fail(path, 'Expected an object');
@@ -223,6 +245,41 @@ const finite = (value: unknown, path: string): number =>
 const attribute = (value: unknown, path: string): FlagAttribute => {
   if (typeof value === 'boolean') return value;
   return typeof value === 'number' ? finite(value, path) : text(value, path, FLAG_LIMITS.stringBytes);
+};
+
+/** Names that reach a prototype when code copies an object field by field. */
+const UNSAFE_FIELDS = ['__proto__', 'constructor', 'prototype'];
+
+/** Checks a part of a JSON value. A problem is reported at the whole value, because field names belong to the flag. */
+const json = (value: unknown, path: string, depth: number): FlagJson => {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') return finite(value, path);
+  if (typeof value === 'string') return text(value, path, FLAG_LIMITS.jsonBytes);
+  if (depth === 0) fail(path, `Expected at most ${FLAG_LIMITS.jsonDepth} levels`, 'limit_exceeded');
+  return Array.isArray(value)
+    ? list(value, path, FLAG_LIMITS.jsonItems, (entry) => json(entry, path, depth - 1))
+    : jsonObject(value, path, depth);
+};
+
+const jsonObject = (value: unknown, path: string, depth: number): FlagObject => {
+  if (!isRecord(value)) return fail(path, 'Expected JSON');
+  const fields = Object.entries(value);
+  if (fields.length > FLAG_LIMITS.jsonItems) {
+    fail(path, `Expected at most ${FLAG_LIMITS.jsonItems} fields`, 'limit_exceeded');
+  }
+  if (fields.some(([field]) => UNSAFE_FIELDS.includes(field))) {
+    fail(path, `Expected no field with the name ${UNSAFE_FIELDS.join(', ')}`);
+  }
+  return Object.freeze(
+    Object.fromEntries(fields.map(([field, entry]) => [id(field, path), json(entry, path, depth - 1)]))
+  );
+};
+
+const jsonValue = (value: unknown, path: string): FlagObject => {
+  const checked = isRecord(value) ? jsonObject(value, path, FLAG_LIMITS.jsonDepth) : fail(path, 'Expected an object');
+  return bytesOf(JSON.stringify(checked)) > FLAG_LIMITS.jsonBytes
+    ? fail(path, `Expected at most ${FLAG_LIMITS.jsonBytes} bytes`, 'limit_exceeded')
+    : checked;
 };
 
 const unique = <T>(entries: readonly T[], path: string, field: string, identify: (entry: T) => string): void => {
@@ -278,7 +335,12 @@ const segment = (value: unknown, path: string): FlagSegment => {
 export const segmentKey = (reference: { id: string; version: number }): string =>
   `${reference.version}:${reference.id}`;
 
-const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSegment>): FlagDefinition => {
+const flag = (
+  value: unknown,
+  path: string,
+  version: FlagWireVersion,
+  segments: ReadonlyMap<string, FlagSegment>
+): FlagDefinition => {
   if (!isRecord(value)) return fail(path, 'Expected an object');
   const state = oneOf(own(value, 'state'), at(path, 'state'), ['on', 'off', 'archived']);
   if (state === 'archived') {
@@ -301,10 +363,14 @@ const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSe
     'rules',
     'rollout',
   ]);
-  const type = oneOf(input.type, at(path, 'type'), ['boolean', 'string']);
+  const type = oneOf(
+    input.type,
+    at(path, 'type'),
+    version === 1 ? ['boolean', 'string'] : ['boolean', 'string', 'number', 'json']
+  );
   const unit: FlagUnitKind = oneOf(input.unit, at(path, 'unit'), ['organization', 'user']);
 
-  const variationsOf = <T extends boolean | string>(
+  const variationsOf = <T extends FlagValue>(
     valueOf: (value: unknown, path: string) => T
   ): ReadonlyArray<FlagVariation<T>> => {
     const variations = list(
@@ -323,15 +389,27 @@ const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSe
     unique(variations, at(path, 'variations'), 'id', (entry) => entry.id);
     return variations;
   };
-  const typed =
-    type === 'boolean'
-      ? {
+  const typedVariations = () => {
+    switch (type) {
+      case 'boolean':
+        return {
           type,
           variations: variationsOf((entry, entryPath) =>
             typeof entry === 'boolean' ? entry : fail(entryPath, 'Expected a boolean')
           ),
-        }
-      : { type, variations: variationsOf((entry, entryPath) => text(entry, entryPath, FLAG_LIMITS.stringBytes)) };
+        };
+      case 'string':
+        return {
+          type,
+          variations: variationsOf((entry, entryPath) => text(entry, entryPath, FLAG_LIMITS.stringBytes)),
+        };
+      case 'number':
+        return { type, variations: variationsOf(finite) };
+      case 'json':
+        return { type, variations: variationsOf(jsonValue) };
+    }
+  };
+  const typed = typedVariations();
 
   const variationIds = new Set(typed.variations.map((entry) => entry.id));
   const variation = (entry: unknown, entryPath: string): string => {
@@ -430,21 +508,24 @@ const flag = (value: unknown, path: string, segments: ReadonlyMap<string, FlagSe
 
 const snapshot = (value: unknown): FlagSnapshot => {
   if (!isRecord(value)) return fail('', 'Expected an object');
-  const version = own(value, 'version');
-  if (version !== FLAG_WIRE_VERSION) {
-    return Number.isInteger(version)
-      ? fail('version', `Expected version ${FLAG_WIRE_VERSION}`, 'unsupported_version')
+  const named = own(value, 'version');
+  const version = FLAG_WIRE_VERSIONS.find((known) => known === named);
+  if (version === undefined) {
+    return Number.isInteger(named)
+      ? fail('version', `Expected version ${FLAG_WIRE_VERSIONS.join(' or ')}`, 'unsupported_version')
       : fail('version', 'Expected an integer');
   }
   const input = record(value, '', ['version', 'scope', 'epoch', 'revision', 'segments', 'flags']);
   const segments = list(input.segments, 'segments', FLAG_LIMITS.segments, segment);
   unique(segments, 'segments', 'id', segmentKey);
   const segmentsByKey = new Map(segments.map((entry) => [segmentKey(entry), entry]));
-  const flags = list(input.flags, 'flags', FLAG_LIMITS.flags, (entry, path) => flag(entry, path, segmentsByKey));
+  const flags = list(input.flags, 'flags', FLAG_LIMITS.flags, (entry, path) =>
+    flag(entry, path, version, segmentsByKey)
+  );
   unique(flags, 'flags', 'key', (entry) => entry.key);
   unique(flags, 'flags', 'id', (entry) => entry.id);
   return Object.freeze({
-    version: FLAG_WIRE_VERSION,
+    version,
     scope: id(input.scope, 'scope'),
     epoch: integer(input.epoch, 'epoch', 1),
     revision: integer(input.revision, 'revision', 1),
@@ -454,7 +535,7 @@ const snapshot = (value: unknown): FlagSnapshot => {
 };
 
 const isTooLarge = (json: string): boolean =>
-  json.length > FLAG_LIMITS.snapshotBytes || new TextEncoder().encode(json).length > FLAG_LIMITS.snapshotBytes;
+  json.length > FLAG_LIMITS.snapshotBytes || bytesOf(json) > FLAG_LIMITS.snapshotBytes;
 
 const tooLarge = (): FlagSnapshotResult => ({
   ok: false,
