@@ -455,6 +455,16 @@ flags.converted('order', { id: order.id, at: order.createdAt, units: { user: use
 
 Use opaque IDs here too. Names and email addresses do not belong in any field.
 
+### Health checks
+
+A health check compares the requests of those whom a percentage gave another variation with the requests of those who got the default. It can warn you when more of them fail or take long, and stop a [schedule](https://docs.gigadrive.de/network/feature-flags/health-checks) if you allow that. Tell it which request a decision was for:
+
+```ts
+const request = await flags.forRequest({ units: { user: user.id } }, { requestId: headers.get('x-request-id') });
+```
+
+Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process reports up to 100 requests of a flag in ten seconds, which is enough to compare them. The Functions of the environment need the permission to report. A flag key cannot report requests.
+
 ### OpenFeature
 
 If your code uses [OpenFeature](https://openfeature.dev), install its server SDK next to this package and pass your reader to the provider:

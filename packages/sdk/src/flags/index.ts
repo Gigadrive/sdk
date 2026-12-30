@@ -4,6 +4,7 @@ export {
   type FlagFreshness,
   type FlagReader,
   type FlagReporter,
+  type FlagRequestOptions,
   type FlagResult,
   type Flags,
   type FlagsOptions,

@@ -15,6 +15,14 @@ const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
 /** An event that could not be sent for this long is lost. */
 const GIVE_UP_MS = 10 * 60_000;
+/**
+ * Requests that a process reports for each flag in this time. The health checks compare shares, so the first ones are
+ * enough, and a busy process does not send all of its requests a second time.
+ */
+const REQUESTS_AT_ONCE = 100;
+const REQUESTS_MS = 10_000;
+/** Reports of requests never take the last places, which experiments need. */
+const MAX_QUEUED_REQUESTS = 500;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
 /** The same for one that the API left out, for example because the refusal after a withdrawal still held. */
@@ -72,12 +80,27 @@ export type FlagReport =
       readonly id: string;
       readonly metric: string;
       readonly units: { readonly [Kind in FlagUnitKind]?: string };
+    }
+  /** What a percentage gave a request, for the health checks of the flag. It names nobody. */
+  | {
+      readonly kind: 'request';
+      readonly at: number;
+      /** ID that Gigadrive gave the request, by which the API finds how it went. */
+      readonly id: string;
+      readonly flag: string;
+      readonly epoch: number;
+      readonly allocation: string;
+      readonly basisPoints: number;
+      readonly variation: string;
     };
+export type RequestReport = Extract<FlagReport, { kind: 'request' }>;
 
 /** What the API takes reports about at the moment. */
 export interface FlagReporting {
   readonly allocations: ReadonlySet<string>;
   readonly metrics: ReadonlySet<string>;
+  /** Keys of the flags with health checks. */
+  readonly requests: ReadonlySet<string>;
 }
 
 /** What the caller of a method passes on. */
@@ -125,23 +148,37 @@ interface Scheduled extends Pause {
 
 const remaining = ({ from, delayMs }: Pause): number => delayMs - (elapsedSince(from) ?? delayMs);
 
-const isListed = (report: FlagReport, { allocations, metrics }: FlagReporting): boolean =>
-  report.kind === 'exposure' ? allocations.has(report.allocation) : metrics.has(report.metric);
+const isListed = (report: FlagReport, { allocations, metrics, requests }: FlagReporting): boolean => {
+  switch (report.kind) {
+    case 'exposure':
+      return allocations.has(report.allocation);
+    case 'conversion':
+      return metrics.has(report.metric);
+    case 'request':
+      return requests.has(report.flag);
+  }
+};
 
-const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): boolean =>
-  report.kind === 'exposure'
-    ? units[report.unit.kind] === report.unit.id
-    : FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
+const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): boolean => {
+  switch (report.kind) {
+    case 'exposure':
+      return units[report.unit.kind] === report.unit.id;
+    case 'conversion':
+      return FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
+    case 'request':
+      return false;
+  }
+};
 
 /** An event as the API takes it. It knows the environment from the credential. */
 const sentPart = (report: FlagReport): object => {
-  if (report.kind === 'conversion') return report;
+  if (report.kind !== 'exposure') return report;
   const { kind, at, source, flag, unit, epoch, allocation, variation } = report;
   return { kind, at, source, flag, unit, epoch, allocation, variation };
 };
 
 /**
- * What makes two exposures the same. Null for a conversion, whose ID says it. One from a while ago is only the same as
+ * What makes two exposures the same. Null for the others, whose ID says it. One from a while ago is only the same as
  * another one at that time: it can be too old to count, and must not keep back one that does.
  */
 const knownKey = (report: FlagReport): string | null =>
@@ -174,6 +211,9 @@ export const isReportId = (value: unknown): value is string =>
 
 const isOneOf = <T extends string>(values: readonly T[], value: unknown): value is T =>
   values.some((other) => other === value);
+/** The ID that Gigadrive gives to a request. Another server or proxy can use the same header for something else. */
+export const isRequestId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 /** The keys that the API gives to flags. */
 const isFlagKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(value);
@@ -225,6 +265,8 @@ export class FlagReports {
   /** The request that is under way, and whether everything arrived. */
   private sending: Promise<boolean> | null = null;
   private failures = 0;
+  /** Requests that were reported lately, by flag. */
+  private readonly requests = new Map<string, { readonly from: Moment; count: number }>();
 
   constructor(private readonly sender: Sender) {}
 
@@ -235,6 +277,7 @@ export class FlagReports {
   add(report: FlagReport, handlers: ReportHandlers): void {
     const reporting = this.sender.freshReporting;
     if (reporting === null || (reporting && !isListed(report, reporting))) return;
+    if (report.kind === 'request' && !this.hasRoomFor(report)) return;
     const key = knownKey(report);
     if (key !== null && this.isKnown(key, report.at)) return;
     if (this.queue.length >= MAX_QUEUED) {
@@ -275,6 +318,25 @@ export class FlagReports {
     }
     const known = this.known.get(key);
     return known !== undefined && known.report.at <= at && (elapsedSince(known.since) ?? KNOWN_MS) < known.knownMs;
+  }
+
+  /** Whether a request of the flag is still one of the first ones. Those that are not are no loss. */
+  private hasRoomFor({ flag }: RequestReport): boolean {
+    if (this.queue.length >= MAX_QUEUED_REQUESTS) return false;
+    const known = this.requests.get(flag);
+    if (!known || (elapsedSince(known.from) ?? REQUESTS_MS) >= REQUESTS_MS) {
+      this.requests.set(flag, { from: moment(), count: 1 });
+      return true;
+    }
+    if (known.count >= REQUESTS_AT_ONCE) return false;
+    known.count++;
+    return true;
+  }
+
+  /** Gives events up. Only experiments have to know about it. */
+  private lose(isLost: (queued: Queued) => boolean): void {
+    this.lost += this.drop((queued) => queued.report.kind !== 'request' && isLost(queued));
+    this.drop(isLost);
   }
 
   /** Takes events away that were not reported, so that they can be reported later. */
@@ -358,7 +420,7 @@ export class FlagReports {
   private async sendAll(onResult: ReportHandlers['onResult']): Promise<number | null> {
     this.pause = null;
     for (let left = this.queue.length; left > 0; left -= MAX_BATCH) {
-      this.lost += this.drop(({ since }) => (elapsedSince(since) ?? GIVE_UP_MS) >= GIVE_UP_MS);
+      this.lose(({ since }) => (elapsedSince(since) ?? GIVE_UP_MS) >= GIVE_UP_MS);
       const failure = await this.sendBatch();
       onResult(failure?.error ?? null);
       if (failure) {
@@ -404,7 +466,7 @@ export class FlagReports {
       return null;
     }
     // The same events would be refused again.
-    this.lost += this.drop((queued) => batch.includes(queued));
+    this.lose((queued) => batch.includes(queued));
     return answer;
   }
 }

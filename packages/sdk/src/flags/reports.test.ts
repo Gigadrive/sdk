@@ -1070,3 +1070,112 @@ describe('withdraw', () => {
     await waiting;
   });
 });
+
+describe('requests', () => {
+  const REQUEST = '0190a5b2-0000-7000-8000-000000000001';
+  const requestId = (index: number) => `0190a5b2-0000-7000-8000-${String(index).padStart(12, '0')}`;
+  const watching = () => {
+    const api = createApi();
+    api.reporting = { allocations: [], metrics: [], requests: ['layout'] };
+    return api;
+  };
+
+  it('are reported once with what a percentage gave them, also when it left them out', async () => {
+    const api = watching();
+    const { flags, errors } = withKey(api);
+    const given = new Map<string, unknown>();
+    for (let index = 0; index < 60; index++) {
+      const request = await flags.forRequest({ units: { user: `user-${index}` } }, { requestId: requestId(index) });
+      const { reason, variation } = await request.decide('layout', 'old');
+      expect(await request.string('layout', 'old')).toBeDefined();
+      await request.string('for-pro', 'old');
+      if (reason === 'default') expect(variation).toBe('control');
+      given.set(requestId(index), variation);
+    }
+    await flags.flush();
+    const events = api.taken();
+    expect(new Map(events.map(({ id, variation }) => [String(id), variation]))).toEqual(given);
+    expect(events).toHaveLength(60);
+    expect(events[0]).toEqual({
+      kind: 'request',
+      at: START,
+      id: requestId(0),
+      flag: 'layout',
+      epoch: 3,
+      allocation: 'allocation-1',
+      basisPoints: 9_000,
+      variation: given.get(requestId(0)),
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it.each([
+    ['a rule', { units: { user: 'ruled' } }, REQUEST],
+    ['a test grant', { units: { user: 'tester' } }, REQUEST],
+    ['nobody', {}, REQUEST],
+    ['no ID', ANN, null],
+    ['an ID of another server', ANN, 'req-1'],
+  ])('are not reported for %s', async (_, context, id) => {
+    const api = watching();
+    const { flags, errors } = withKey(api);
+    await (await flags.forRequest(context, { requestId: id })).decide('layout', 'old');
+    await flags.flush();
+    expect(api.batches).toEqual([]);
+    expect(errors).toEqual([]);
+  });
+
+  it.each([[undefined], [null], [{ allocations: [], metrics: [] }], [{ allocations: [], metrics: [], requests: [] }]])(
+    'are not reported when the API asks for %j',
+    async (reporting) => {
+      const api = createApi();
+      api.reporting = reporting;
+      const { flags } = withKey(api);
+      await (await flags.forRequest(ANN, { requestId: REQUEST })).decide('layout', 'old');
+      await pass(3 * SECOND);
+      expect(api.batches).toEqual([]);
+    }
+  );
+
+  it('are not reported with stale rules', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    const request = await flags.forRequest(ANN, { requestId: REQUEST });
+    vi.setSystemTime(Date.now() + MINUTE);
+    expect(await request.decide('layout', 'old')).toMatchObject({ freshness: 'stale' });
+    await flags.flush();
+    expect(api.batches).toEqual([]);
+  });
+
+  it('are only the first ones of a busy process, and leave room for experiments', async () => {
+    const api = createApi();
+    api.reporting = { allocations: ['allocation-1'], metrics: ['order'], requests: ['layout'] };
+    const { flags } = withKey(api);
+    const decide = async (index: number) => {
+      await (await flags.forRequest(ANN, { requestId: requestId(index) })).decide('layout', 'old');
+    };
+    for (let index = 0; index < 150; index++) await decide(index);
+    await flags.flush();
+    expect(api.taken()).toHaveLength(100);
+    // Later ones count again.
+    await pass(10 * SECOND);
+    await decide(200);
+    await flags.flush();
+    expect(api.taken()).toHaveLength(1);
+    expect(api.batches.every(({ dropped }) => dropped === 0)).toBe(true);
+  });
+
+  it('are no loss for experiments when they cannot be sent', async () => {
+    const api = createApi();
+    api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
+    const { flags } = withKey(api);
+    api.onPost = () => problem(403, 'reports_not_granted');
+    await (await flags.forRequest(ANN, { requestId: REQUEST })).decide('layout', 'old');
+    flags.converted('order', { id: 'order-1', units: { user: 'ann' } });
+    await flags.flush();
+    api.taken();
+    api.onPost = undefined;
+    flags.converted('order', { id: 'order-2', units: { user: 'ann' } });
+    await flags.flush();
+    expect(api.batches).toMatchObject([{ dropped: 1, events: [{ id: 'order-2' }] }]);
+  });
+});

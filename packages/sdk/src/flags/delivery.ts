@@ -179,7 +179,9 @@ const readReporting = (value: unknown): FlagReporting | null | undefined => {
   if (value === undefined) return undefined;
   if (!isRecord(value)) return null;
   const [allocations, metrics] = [readIds(value.allocations), readIds(value.metrics)];
-  return allocations && metrics ? { allocations, metrics } : null;
+  // An API from before health checks does not name any flags.
+  const requests = readIds(value.requests ?? []) ?? new Set<string>();
+  return allocations && metrics ? { allocations, metrics, requests } : null;
 };
 
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
