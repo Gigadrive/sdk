@@ -167,6 +167,21 @@ describe('receipts', () => {
 });
 
 describe('reports', () => {
+  it('have times in whole milliseconds, although the clock of the process counts in smaller steps', async () => {
+    const steady = performance.now.bind(performance);
+    let extra = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => steady() + (extra += 0.3));
+    const api = createApi();
+    const { flags } = withKey(api);
+    const request = await flags.forRequest(ANN);
+    request.exposed(await request.decide('layout', 'old'));
+    request.converted('order', { id: 'order-1' });
+    await flags.flush();
+    const [{ sentAt, events }] = api.batches;
+    expect(events).toHaveLength(2);
+    for (const time of [sentAt, ...events.map(({ at }) => at)]) expect(time).toSatisfy(Number.isInteger);
+  });
+
   it('go together after a moment, and an exposure goes once', async () => {
     const api = createApi();
     const { flags, errors } = withKey(api);

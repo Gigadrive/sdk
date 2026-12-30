@@ -224,7 +224,9 @@ export class FlagReports {
     if (batch.length === 0) return null;
     const { lost } = this;
     const events = batch.map(({ report }) => report);
-    const answer = await sender.post('/flags/events', JSON.stringify({ sentAt: sender.now(), dropped: lost, events }));
+    // The API takes whole milliseconds only.
+    const sentAt = Math.floor(sender.now());
+    const answer = await sender.post('/flags/events', JSON.stringify({ sentAt, dropped: lost, events }));
     if (answer.kind === 'failed') return answer;
     if (answer.kind === 'done') {
       this.lost -= lost;
