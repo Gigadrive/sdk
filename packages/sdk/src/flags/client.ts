@@ -210,8 +210,11 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   const background = (work: Promise<unknown>): boolean => {
     try {
       const waitUntil = options.waitUntil ?? platformWaitUntil();
-      waitUntil?.(work);
-      return waitUntil !== undefined;
+      if (!waitUntil) return false;
+      // An async function is accepted here too, and can reject.
+      const taken: unknown = waitUntil(work);
+      void Promise.resolve(taken).catch(() => undefined);
+      return true;
     } catch {
       // For example outside a request.
       return false;
@@ -250,8 +253,10 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
       const usable = rules && usableNow(rules);
       const decision =
         usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
-      // The access can end while a percentage is calculated.
-      if (!decision || !usableNow(rules)) {
+      // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
+      const after = rules && usableNow(rules);
+      const problem = rules ? rules.access.source.error : error;
+      if (!decision || !after) {
         return {
           value: fallback,
           reason: 'unavailable',
@@ -261,14 +266,14 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
           variantBucket: null,
           revision: null,
           freshness: 'none',
-          error: (error ?? rules?.access.source.error)?.code ?? null,
+          error: problem?.code ?? null,
         };
       }
       return {
         ...decision,
         revision: rules.revision,
-        freshness: usable.age < STALE_MS && error === null ? 'live' : 'stale',
-        error: error?.code ?? null,
+        freshness: after.age < STALE_MS && problem === null ? 'live' : 'stale',
+        error: problem?.code ?? null,
       };
     };
     return {
@@ -282,9 +287,8 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   return {
     ...readerOf(read),
     forRequest: async (context, callOptions) => {
-      const { rules, error } = await read(callOptions);
-      // The rules stay the same, but not what is known about them.
-      return readerOf(() => ({ rules, error: rules ? rules.access.source.error : error }), context);
+      const reading = await read(callOptions);
+      return readerOf(() => reading, context);
     },
   };
 };

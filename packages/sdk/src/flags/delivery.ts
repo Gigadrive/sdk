@@ -94,8 +94,9 @@ export interface DeliveredRules {
 
 /** What one request found out. */
 export type DeliveryAnswer =
-  | { readonly kind: 'rules'; readonly rules: DeliveredRules }
-  | { readonly kind: 'unchanged' }
+  | { readonly kind: 'rules'; readonly rules: DeliveredRules; readonly date: number | null }
+  /** `date` is the time of day by the API. */
+  | { readonly kind: 'unchanged'; readonly date: number | null }
   /** The credential has no access. The rules it was given must not be used any longer. */
   | { readonly kind: 'denied'; readonly error: FlagsError }
   /** The token was refused, which says nothing about the access. */
@@ -145,7 +146,11 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2
 /** Milliseconds, `null` for no end, or `NaN` for anything that the API does not send. */
 const readEnd = (value: unknown): number | null => {
   if (value === null) return null;
-  return typeof value === 'string' && DATE_TIME.test(value) ? Date.parse(value) : Number.NaN;
+  if (typeof value !== 'string' || !DATE_TIME.test(value)) return Number.NaN;
+  // `Date` takes February 30 for a day in March.
+  const day = value.slice(0, 10);
+  const start = Date.parse(day);
+  return !Number.isNaN(start) && new Date(start).toISOString().startsWith(day) ? Date.parse(value) : Number.NaN;
 };
 
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
@@ -204,12 +209,14 @@ export const requestRules = async (input: {
   });
   const { status } = response;
   const tag = strong(response.headers.get('etag'));
+  const sentAt = Date.parse(response.headers.get('date') ?? '');
+  const date = Number.isNaN(sentAt) ? null : sentAt;
   if (status === 304) {
     // Only an answer about the rules that the caller holds says that they still apply.
-    return etag !== null && tag === etag ? { kind: 'unchanged' } : failed('invalid_response', status);
+    return etag !== null && tag === etag ? { kind: 'unchanged', date } : failed('invalid_response', status);
   }
   const body = await response.text();
   if (status !== 200) return refusal(parse(body)?.code, status, retryAfterSeconds(response.headers));
   const rules = await readRules(body, tag);
-  return rules ? { kind: 'rules', rules } : failed('invalid_response', status);
+  return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
 };

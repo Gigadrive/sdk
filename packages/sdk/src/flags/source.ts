@@ -1,4 +1,5 @@
 import { OAuth2ClientCredentialProvider, type TokenResult } from '../auth/credential-provider';
+import { elapsedSince, moment, timeOfDay, type Moment } from './clock';
 import { FlagsError, requestRules, tokenFailure, type DeliveredRules, type DeliveryAnswer } from './delivery';
 
 /** Rules that were confirmed this recently are used without a request. */
@@ -14,28 +15,14 @@ const USABLE_MS = 24 * 60 * 60 * 1000;
 export const REQUEST_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
-/** Above any correction that a running clock gets. */
-const CLOCK_TOLERANCE_MS = 60_000;
+/** The clock of this process is wrong when it differs by more than this from the one of the API. */
+const MAX_SKEW_MS = 10_000;
 
 /** What to read flags with. A Function has a client, everything else has a key. */
 export type FlagCredential = { readonly key: string } | { readonly clientId: string; readonly clientSecret: string };
 
 /** Hands work to the platform, so that it continues after the response. */
 export type WaitUntil = (work: Promise<unknown>) => void;
-
-/** A time on both clocks. One can be corrected, and the other can stand still while the process is paused. */
-interface Moment {
-  readonly wall: number;
-  readonly steady: number;
-}
-const moment = (): Moment => ({ wall: Date.now(), steady: performance.now() });
-
-/** Milliseconds since then, or `null` when the clock was set back and nobody can tell. */
-const elapsedSince = (start: Moment, now = moment()): number | null => {
-  const steady = now.steady - start.steady;
-  const wall = now.wall - start.wall;
-  return wall < steady - CLOCK_TOLERANCE_MS ? null : Math.max(wall, steady);
-};
 
 /** Shared by all rules that a credential got while it had access, so that the end of it reaches every holder. */
 interface Access {
@@ -50,24 +37,13 @@ export interface HeldRules extends DeliveredRules {
   readonly access: Access;
   /** Start of the last request that confirmed them. */
   confirmedAt: Moment;
-  /** The highest age seen since then, and when. It only grows, also when the clock is set back. */
-  age: number;
-  seenAt: Moment;
 }
-
-const confirmed = (at: Moment) => ({ confirmedAt: at, age: 0, seenAt: at });
 
 /** How old rules are and what time it is, or `null` when they must not be used. */
 export const usableNow = (rules: HeldRules): { readonly age: number; readonly now: number } | null => {
-  const seenAt = moment();
-  const age = Math.max(
-    rules.age + seenAt.steady - rules.seenAt.steady,
-    elapsedSince(rules.confirmedAt, seenAt) ?? Infinity
-  );
-  Object.assign(rules, { age, seenAt });
-  if (rules.access.ended || age >= USABLE_MS) return null;
-  // Counted from the confirmation, so setting the clock back does not extend anything.
-  const now = rules.confirmedAt.wall + age;
+  const age = elapsedSince(rules.confirmedAt);
+  if (rules.access.ended || age === null || age >= USABLE_MS) return null;
+  const now = rules.access.source.now();
   return rules.access.expiresAt !== null && now >= rules.access.expiresAt ? null : { age, now };
 };
 
@@ -112,13 +88,14 @@ const waitFor = (work: Promise<void>, timeoutMs: number, signal?: AbortSignal): 
 /** The rules that one credential can read, and the requests for them. Everybody with the credential shares it. */
 export class FlagSource {
   private rules: HeldRules | null = null;
-  /** The newest rules ever received. They stay when the access ends, so that older ones are never accepted. */
-  private newest: DeliveredRules | null = null;
+  /** Which rules were the newest. It stays when the access ends, so that older ones are never accepted. */
+  private newest: Omit<DeliveredRules, 'snapshot' | 'etag' | 'expiresAt'> | null = null;
   private access: Access = { ended: false, expiresAt: null, source: this };
   private token: TokenResult | null = null;
   private flight: Flight | null = null;
   private failure: FlagsError | null = null;
   private failures = 0;
+  private skew = 0;
   private retry: { readonly from: Moment; readonly delayMs: number } | null = null;
   private readonly tokens: OAuth2ClientCredentialProvider | null;
 
@@ -141,6 +118,11 @@ export class FlagSource {
   /** What went wrong in the latest request, or `null` when nothing did. */
   get error(): FlagsError | null {
     return this.flight?.late ? this.flight.timeout : this.failure;
+  }
+
+  /** The time of day, by the API where the clock of this process is wrong. */
+  now(): number {
+    return timeOfDay() + this.skew;
   }
 
   /** The current rules. It asks the API when they are due, and never rejects. */
@@ -212,8 +194,12 @@ export class FlagSource {
       .then((answer) => {
         if (answer.kind === 'denied') {
           // The end of the access counts however late it comes, unless a newer request confirmed the access.
-          if (!over) settle(answer);
-          else if (this.rules?.confirmedAt === confirmedBefore) this.apply(answer, startedAt);
+          if (!over) return settle(answer);
+          if (this.rules?.confirmedAt !== confirmedBefore) return;
+          // The pause that a request after this one asked for stays.
+          const { retry } = this;
+          this.apply(answer, startedAt);
+          if (retry) this.retry = retry;
           return;
         }
         // The timer stands still with the process, so an answer can be hours old without being late for it.
@@ -253,9 +239,13 @@ export class FlagSource {
   private apply(answer: DeliveryAnswer, startedAt: Moment): void {
     switch (answer.kind) {
       case 'rules':
+        this.setTime(answer.date);
         return this.accept(answer.rules, startedAt);
       case 'unchanged':
-        if (this.rules) Object.assign(this.rules, confirmed(startedAt));
+        this.setTime(answer.date);
+        // The access ended during this request. The next one can read the whole rules at once.
+        if (!this.rules) return void (this.retry = null);
+        this.rules.confirmedAt = startedAt;
         return this.succeed(startedAt);
       case 'denied':
         this.end();
@@ -270,6 +260,12 @@ export class FlagSource {
         if (answer.error.status === 304 && this.rules) this.rules = { ...this.rules, etag: null };
         return this.fail(answer.error, startedAt, answer.retryAfterSeconds);
     }
+  }
+
+  private setTime(date: number | null): void {
+    if (date === null) return;
+    const skew = date - timeOfDay();
+    if (Math.abs(skew - this.skew) > MAX_SKEW_MS) this.skew = skew;
   }
 
   private accept(rules: DeliveredRules, startedAt: Moment): void {
@@ -288,9 +284,10 @@ export class FlagSource {
       // The application moved. The numbers start anew, and nobody keeps the rules of the former organization.
       this.end();
     }
-    this.newest = rules;
+    const { organizationId, environmentId, epoch, revision, digest } = rules;
+    this.newest = { organizationId, environmentId, epoch, revision, digest };
     this.access.expiresAt = rules.expiresAt;
-    this.rules = { ...rules, access: this.access, ...confirmed(startedAt) };
+    this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
     this.succeed(startedAt);
   }
 
@@ -303,8 +300,8 @@ export class FlagSource {
   }
 
   private succeed(startedAt: Moment): void {
-    // The clock of this process can be ahead of the API near the end of a key. Without a pause, every decision
-    // would ask again.
+    // The clock of this process can be a little ahead of the API near the end of a key. Without a pause, every
+    // decision would ask again.
     if (this.rules && !usableNow(this.rules)) return this.fail(new FlagsError('expired_key'), startedAt);
     this.failure = null;
     this.failures = 0;
@@ -319,7 +316,7 @@ export class FlagSource {
     const jitter = backoff / 2 + (Math.random() * backoff) / 2;
     // After a request that took too long, the wait began when it should have been over. A process that was paused
     // in between has waited already.
-    const deadline = { wall: startedAt.wall + REQUEST_MS, steady: startedAt.steady + REQUEST_MS };
+    const deadline = { ...startedAt, counted: startedAt.counted + REQUEST_MS };
     this.retry = {
       from: (elapsedSince(deadline) ?? 0) >= 0 ? deadline : moment(),
       delayMs: retryAfter > 0 ? Math.min(retryAfter, MAX_RETRY_AFTER_SECONDS) * 1_000 + jitter : jitter,

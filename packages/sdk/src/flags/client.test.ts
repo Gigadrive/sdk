@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FlagsError } from './delivery';
-import { createFlags, type FlagsOptions } from './index';
+import type * as FlagsModule from './index';
+import type { FlagsOptions } from './index';
 
 const SECOND = 1_000;
 const HOUR = 3_600 * SECOND;
@@ -136,8 +137,12 @@ const never = () => new Promise<Response>(() => undefined);
 const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms);
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-beforeEach(() => {
+let createFlags: typeof FlagsModule.createFlags;
+beforeEach(async () => {
   vi.useFakeTimers({ now: START });
+  // The clock of a process never starts anew, so each test is a process of its own.
+  vi.resetModules();
+  ({ createFlags } = await import('./index'));
   vi.spyOn(Math, 'random').mockReturnValue(1);
 });
 afterEach(() => {
@@ -164,6 +169,21 @@ describe('deciding', () => {
       reason: 'unavailable',
       error: 'revoked_key',
     });
+  });
+
+  it('knows about a refresh that failed during the decision', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.onRules = () => problem(503);
+    sleep(15 * SECOND);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...input) => {
+      await checkout();
+      return digest(...input);
+    });
+    const decision = await pinned.decide('beta', false);
+    expect(decision).toMatchObject({ revision: 1, freshness: 'stale', error: 'unavailable' });
   });
 
   it('returns typed values and says what decided', async () => {
@@ -389,13 +409,18 @@ describe('freshness', () => {
     }
   });
 
-  it('waits for the refresh when the platform takes no work', async () => {
+  it('is not disturbed by a waitUntil that rejects', async () => {
     const api = createApi();
-    const { checkout } = withKey(api, {
-      waitUntil: () => {
-        throw new Error('outside a request');
-      },
-    });
+    const { checkout } = withKey(api, { waitUntil: () => Promise.reject(new Error('outside a request')) });
+    expect(await checkout()).toMatchObject({ value: true });
+  });
+
+  it('waits for the refresh when the platform takes no work', async () => {
+    const waitUntil = () => {
+      throw new Error('outside a request');
+    };
+    const api = createApi();
+    const { checkout } = withKey(api, { waitUntil });
     await checkout();
     api.publish({ revision: 2 });
     sleep(20 * SECOND);
@@ -423,17 +448,21 @@ describe('freshness', () => {
     expect(api.taken()).toEqual(['check']);
   });
 
-  it('counts on from the highest age when the clock is set back', async () => {
+  it.each([
+    ['runs', pass],
+    ['sleeps', sleep],
+  ])('counts on when the clock is corrected and the process %s', async (_name, wait) => {
     const api = createApi();
     const { checkout } = withKey(api);
     await checkout();
     api.onRules = () => problem(503);
     sleep(23 * HOUR);
     expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
-    sleep(-2 * HOUR);
-    await pass(HOUR - SECOND);
+    sleep(-50 * SECOND);
     expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
-    await pass(SECOND);
+    await wait(HOUR - SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
+    await wait(SECOND);
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
   });
 
@@ -857,6 +886,39 @@ describe('when the access ends', () => {
     expect(await pinned.boolean('new-checkout', false)).toBe(false);
   });
 
+  it('never starts a test grant again when the clock is corrected', async () => {
+    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 10 * SECOND } });
+    const { checkout } = withKey(api);
+    expect(await checkout()).toMatchObject({ reason: 'test_grant' });
+    await pass(11 * SECOND);
+    expect(await checkout()).toMatchObject({ reason: 'default' });
+    await pass(5 * SECOND);
+    vi.setSystemTime(START + 8 * SECOND);
+    api.taken();
+    expect(await checkout()).toMatchObject({ reason: 'default', freshness: 'live' });
+    expect(api.taken()).toEqual(['check']);
+  });
+
+  it('goes by the time of the API where the clock is wrong', async () => {
+    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 40 * SECOND } });
+    const answer = api.serve;
+    let apiTime = START;
+    api.serve = (headers) => {
+      const response = answer(headers);
+      response.headers.set('date', new Date(apiTime).toUTCString());
+      return response;
+    };
+    const { checkout } = withKey(api);
+    vi.setSystemTime(START - 30 * 24 * HOUR);
+    expect(await checkout()).toMatchObject({ reason: 'test_grant' });
+    // It jumps ahead, and nobody can use the grant or the key before the API says what time it is.
+    vi.setSystemTime(START + 365 * 24 * HOUR);
+    apiTime += 30 * SECOND;
+    expect(await checkout()).toMatchObject({ reason: 'test_grant', freshness: 'live', error: null });
+    await pass(10 * SECOND);
+    expect(await checkout()).toMatchObject({ reason: 'default' });
+  });
+
   it('ends a test grant on time', async () => {
     const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 10 * SECOND } });
     const { checkout } = withKey(api);
@@ -887,6 +949,7 @@ describe('answers that do not fit', () => {
     ['another version', changed((body) => ({ ...body, version: 2 }))],
     ['a bad end', changed((body) => ({ ...body, expiresAt: 'soon' }))],
     ['an end without a time', changed((body) => ({ ...body, expiresAt: '2099' }))],
+    ['an end that is no day', changed((body) => ({ ...body, expiresAt: '2027-02-30T00:00:00.000Z' }))],
     ['a number as the end', changed((body) => ({ ...body, expiresAt: START + HOUR }))],
     ['no end', changed(({ expiresAt: _, ...body }) => body)],
     ['a key without an end', changed((body) => ({ ...body, expiresAt: null }))],
@@ -994,6 +1057,25 @@ describe('answers that do not fit', () => {
     expect(await checkout()).toMatchObject({ value: true, error: null });
     late[1](problem(401, 'revoked_key'));
     await pass(0);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+  });
+
+  it('lets a late revocation win over a 304 that is on its way, and asks again at once', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    const late: ((response: Response | undefined) => void)[] = [];
+    api.onRules = () => new Promise<Response | undefined>((resolve) => void late.push(resolve));
+    sleep(60 * SECOND);
+    void checkout();
+    await pass(7_000);
+    const waiting = checkout();
+    await pass(10);
+    late[0](problem(401, 'revoked_key'));
+    await pass(0);
+    late[1](undefined);
+    expect(await waiting).toMatchObject({ value: false, error: 'revoked_key' });
+    api.onRules = undefined;
     expect(await checkout()).toMatchObject({ value: true, error: null });
   });
 
