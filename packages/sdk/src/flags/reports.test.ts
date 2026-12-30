@@ -703,6 +703,21 @@ describe('reports', () => {
     expect(errors).toEqual([]);
   });
 
+  it('do not go to another environment either when they come while others are sent', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    for (let turns = 0; turns < 40; turns++) {
+      flags.exposed({ receipt: receipt(`here-${turns}`) });
+      const flushed = flags.flush();
+      for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+      flags.exposed({ receipt: { ...receipt(`elsewhere-${turns}`), environment: 'env-2' } });
+      await flushed;
+      await flags.flush();
+      expect(api.taken()).toMatchObject([{ unit: { id: `here-${turns}` } }]);
+    }
+  });
+
   it('leave out whoever withdraws while a new token is requested', async () => {
     vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
     vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-3');
@@ -1399,12 +1414,15 @@ describe('requests', () => {
         post,
       });
       const handlers = { background: () => false, onResult: () => {} };
+      // They say when a request began, so they have to stay the same while time goes on.
+      const ids = Array.from({ length: 100 }, (_, index) => requestId(index));
       let orders = 0;
       return {
+        ids,
         post,
         flush: () => reports.flush(handlers),
         decides: (index: number) => {
-          const id = requestId(index);
+          const id = ids[index];
           const what = { flag: 'layout', epoch: 1, allocation: 'layout-1', basisPoints: 5_000, variation: 'new' };
           const settle = reports.decides('layout', id, handlers);
           return settle && (() => settle({ kind: 'request', id, ...what }));
@@ -1430,7 +1448,7 @@ describe('requests', () => {
 
     // With 999, the queue is full only because of the slow one.
     it.each([1_000, 999])('make room together with those that are decided, for %i events', async (count) => {
-      const { decides, order, flush, arrived } = await setUp();
+      const { ids, decides, order, flush, arrived } = await setUp();
       const [fast, slow] = [decides(0), decides(1)];
       fast?.();
       order(count);
@@ -1439,12 +1457,11 @@ describe('requests', () => {
       for (let turn = 0; turn < 20; turn++) await flush();
       decides(2)?.();
       await flush();
-      expect(arrived()).toEqual({ requests: [requestId(2)], orders: count });
+      expect(arrived()).toEqual({ requests: [ids[2]], orders: count });
     });
 
     it('go with those that came at the same time, whatever each decision takes', async () => {
-      const { post, decides, order, flush, arrived } = await setUp();
-      const ids = Array.from({ length: 100 }, (_, index) => requestId(index));
+      const { ids, post, decides, order, flush, arrived } = await setUp();
       const settles = ids.map((_, index) => decides(index));
       // The batch is full, and all but one of it are decided.
       for (const settle of settles.slice(1)) settle?.();
@@ -1458,16 +1475,17 @@ describe('requests', () => {
     });
 
     it('are given up together when one is never decided, and keep nothing back', async () => {
-      const { decides, order, flush, arrived } = await setUp();
+      const { ids, decides, order, flush, arrived } = await setUp();
       const [fast] = [decides(0), decides(1)];
       fast?.();
       await pass(2 * SECOND);
       order(1);
       await pass(5 * SECOND);
       await flush();
+      expect(decides(1)).toBeNull();
       decides(2)?.();
       await flush();
-      expect(arrived()).toEqual({ requests: [requestId(2)], orders: 1 });
+      expect(arrived()).toEqual({ requests: [ids[2]], orders: 1 });
     });
   });
 

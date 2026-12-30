@@ -104,6 +104,12 @@ export interface FlagReporting {
   readonly requests: ReadonlySet<string>;
 }
 
+/** What the API takes for an environment. Null means nothing. */
+interface Taken {
+  readonly reporting: FlagReporting | null;
+  readonly environment: string;
+}
+
 /** What the caller of a method passes on. */
 export interface ReportHandlers {
   readonly background: ReadOptions['background'];
@@ -419,8 +425,13 @@ export class FlagReports {
     const kept = this.requests.filter((place) => taken.includes(place));
     if (kept.length === this.requests.length) return;
     this.requests = kept;
+    this.endDecisions(({ place }) => !place || !taken.includes(place));
+  }
+
+  /** Makes sure that nothing more is reported about these requests. */
+  private endDecisions(isEnded: (decisions: RequestDecisions) => boolean): void {
     for (const decisions of this.sampled.values()) {
-      if (decisions.place && taken.includes(decisions.place)) continue;
+      if (!isEnded(decisions)) continue;
       decisions.place = null;
       decisions.reports.length = 0;
       decisions.isDone = true;
@@ -578,8 +589,8 @@ export class FlagReports {
     return null;
   }
 
-  /** Asks what the API takes now, and forgets everything else. */
-  private async readReporting(): Promise<FlagReporting | null | ReportFailure> {
+  /** Asks what the API takes now, and for which environment. */
+  private async readReporting(): Promise<Taken | ReportFailure> {
     // A process that only reports has no rules yet, and an experiment can have started since the last decision.
     const { rules, error } = await this.sender.read({
       timeoutMs: REQUEST_MS,
@@ -589,11 +600,15 @@ export class FlagReports {
     if (rules === null || error) return { error: error ?? new FlagsError('unavailable') };
     const { reporting, snapshot } = rules;
     if (reporting === undefined) return { error: new FlagsError('unavailable') };
+    return { reporting, environment: snapshot.scope };
+  }
+
+  /** Forgets what the API does not take. Whoever chooses a batch does this right before, because more can have come. */
+  private dropOthers({ reporting, environment }: Taken): void {
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
-    const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
+    const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== environment;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
     this.requests = this.requests.filter(({ flag }) => reporting?.requests.has(flag));
-    return reporting;
   }
 
   /** Sends what `eventsOf` returns right before it, together with how many events are lost. */
@@ -614,8 +629,9 @@ export class FlagReports {
 
   /** Sends one batch for experiments. */
   private async sendEvents(): Promise<ReportFailure | null> {
-    const reporting = await this.readReporting();
-    if (reporting && 'error' in reporting) return reporting;
+    const taken = await this.readReporting();
+    if ('error' in taken) return taken;
+    this.dropOthers(taken);
     const batch = this.queue.slice(0, MAX_BATCH);
     if (batch.length === 0) return null;
     // Somebody can withdraw their consent until then.
@@ -641,9 +657,10 @@ export class FlagReports {
     try {
       const reports = await this.reportsOf(batch);
       if (reports.length > 0) {
-        const reporting = await this.readReporting();
-        if (reporting && 'error' in reporting) return reporting;
-        const answer = await this.post(() => reports.filter(({ flag }) => reporting?.requests.has(flag)));
+        const taken = await this.readReporting();
+        if ('error' in taken) return taken;
+        this.dropOthers(taken);
+        const answer = await this.post(() => reports.filter(({ flag }) => taken.reporting?.requests.has(flag)));
         if (answer.kind === 'failed') return answer;
         this.requests = this.requests.filter((place) => !batch.includes(place));
         // The same ones would be refused again. That is no loss for experiments.
@@ -660,7 +677,10 @@ export class FlagReports {
   private async reportsOf(batch: readonly RequestPlace[]): Promise<readonly RequestReport[]> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const tooLong = new Promise<readonly null[]>((resolve) => {
-      timer = setTimeout(() => resolve([]), REQUEST_MS);
+      timer = setTimeout(() => {
+        this.endDecisions(({ place }) => place !== null && batch.includes(place));
+        resolve([]);
+      }, REQUEST_MS);
     });
     const reports = await Promise.race([Promise.all(batch.map(({ report }) => report)), tooLong]);
     clearTimeout(timer);
