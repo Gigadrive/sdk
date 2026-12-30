@@ -7,6 +7,7 @@ import { ApiKeysResource } from './resources/api-keys';
 import type { ApplicationStorageResource } from './resources/application-storage';
 import { ApplicationsResource } from './resources/applications';
 import { DeploymentsResource } from './resources/deployments';
+import { FlagsResource } from './resources/flags';
 import { ImageOptimizationResource } from './resources/image-optimization';
 import { OrganizationsResource } from './resources/organizations';
 import { QueuesResource } from './resources/queues';
@@ -210,6 +211,12 @@ export class GigadriveClient {
    */
   readonly workflows: WorkflowsResource;
   /**
+   * Feature flags: define flags, publish rules, and manage segments,
+   * schedules and keys. To read flags in your application, use
+   * `createFlags()` from `@gigadrive/sdk/flags`.
+   */
+  readonly flags: FlagsResource;
+  /**
    * microVMs: isolated Linux machines to run commands in, move files to and
    * from, and expose ports from. This is the low-level REST surface; the
    * {@link MicroVM} class (`MicroVM.create({ client })`) is the friendlier API.
@@ -237,6 +244,7 @@ export class GigadriveClient {
     this.imageOptimization = new ImageOptimizationResource(httpClient);
     this.queues = new QueuesResource(httpClient, applicationId);
     this.workflows = new WorkflowsResource(httpClient, applicationId);
+    this.flags = new FlagsResource(httpClient, applicationId);
     this.microvms = new MicroVmsResource(httpClient, applicationId);
   }
 }

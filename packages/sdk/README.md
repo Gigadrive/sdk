@@ -393,6 +393,57 @@ In local development, workflows run inside your own process: as long as there ar
 
 ## Feature flags
 
+`@gigadrive/sdk/flags` reads the feature flags of an environment on your server and decides them in your process. Create it once, for example at the top of a module:
+
+```ts
+import { createFlags } from '@gigadrive/sdk/flags';
+
+export const flags = createFlags();
+
+const context = { units: { user: user.id }, attributes: { plan: 'pro' } };
+if (await flags.boolean('new-checkout', false, context)) {
+  // ...
+}
+const theme = await flags.string('theme', 'light', context);
+```
+
+In a Gigadrive Function it needs no options, once an owner or admin has allowed the Functions of the environment to read its flags. A server that runs elsewhere needs a flag key. Set `GIGADRIVE_FLAG_KEY`, or pass `createFlags({ key })`. API keys and other credentials of `GigadriveClient` cannot read flags.
+
+The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. `decide()` returns the value together with the reason:
+
+```ts
+const { value, reason, freshness, error } = await flags.decide('new-checkout', false, context);
+// true, 'rollout', 'live', null
+```
+
+- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. A decision waits for the API for at most two seconds (`timeoutMs`).
+- **Freshness.** `freshness` is `live` when the API confirmed the rules within the last minute, `stale` when they are older, and `none` when there are none. If the API cannot be reached, decisions use the last known rules for up to 24 hours, and your fallbacks after that. When the API refuses the credential, the rules are dropped at once.
+- **Problems.** `onError` is called for every failed attempt to read the rules. Without it, each problem is logged once.
+- **One request, one answer.** `await flags.forRequest(context)` returns a reader that keeps its rules, so that all decisions of a request agree even when somebody publishes meanwhile.
+- **After the response.** With `waitUntil`, a decision can use rules that are slightly too old and refresh them after the response. It is found by itself on Gigadrive and Vercel. In Next.js you can pass `after` from `next/server`.
+
+In Next.js, call `await connection()` before you decide a flag on a page that reads nothing else from the request, such as cookies. Without it, the page is built once with your fallbacks.
+
+A bundle for the browser contains only an error message, because the rules can name your users. Decide on the server and pass the values on. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+
+### Manage flags
+
+`client.flags` creates flags, publishes rules and manages segments, schedules and keys. It needs an API key or access token with the scope `network:flags:write`. A change names what it is based on, and fails with the status 409 when somebody else changed it meanwhile:
+
+```ts
+const where = { environmentId };
+const { generation, revision, rules } = await client.flags.getRules('new-checkout', where);
+if (rules) {
+  await client.flags.publish(
+    'new-checkout',
+    { generation, expectedRevision: revision, rules: { ...rules, state: 'off' }, comment: 'Checkout errors' },
+    where
+  );
+}
+```
+
+### Evaluate a snapshot yourself
+
 `@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in every runtime with Web Crypto: Node.js, edge runtimes and browsers. It needs no extra package.
 
 ```ts
@@ -415,7 +466,7 @@ decision.reason; // 'rule', 'rollout', 'default', ...
 
 A flag has boolean or string values. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type. A percentage rollout also needs SHA-256 from Web Crypto or Node.js. Without it, such as on a page served over plain HTTP, the reason is `hash_unavailable` and you get the fallback.
 
-A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser. Never use a flag for access control. Use opaque IDs in the context, not names or email addresses.
+A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser.
 
 The [wire format specification](https://github.com/Gigadrive/sdk/blob/main/packages/sdk/fixtures/flags/v1/README.md) describes snapshots, evaluation order and bucketing. The package includes its test fixtures, such as `@gigadrive/sdk/fixtures/flags/v1/decisions.json`, for implementations in other languages.
 

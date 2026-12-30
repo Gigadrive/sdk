@@ -1,0 +1,902 @@
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { FlagsError } from './delivery';
+import { createFlags, type FlagsOptions } from './index';
+
+const SECOND = 1_000;
+const HOUR = 3_600 * SECOND;
+const START = Date.parse('2027-01-04T08:00:00Z');
+const ANN = { units: { user: 'ann' } };
+const ORGANIZATION = 'org-1';
+const ENVIRONMENT = 'env-1';
+
+interface Rules {
+  revision?: number;
+  epoch?: number;
+  /** Users who get the flag. */
+  allow?: string[];
+  organizationId?: string;
+  environmentId?: string;
+  expiresAt?: number | null;
+  grant?: { unitId: string; expiresAt: number };
+}
+
+/** The JSON that the API sends for these rules. */
+const envelope = (rules: Rules = {}) => {
+  const { revision = 1, epoch = 1, allow = ['ann'], organizationId = ORGANIZATION, expiresAt = null, grant } = rules;
+  const environmentId = rules.environmentId ?? ENVIRONMENT;
+  const flag = {
+    key: 'new-checkout',
+    id: 'flag-1',
+    state: 'on',
+    type: 'boolean',
+    unit: 'user',
+    variations: [
+      { id: 'on', value: true },
+      { id: 'off', value: false },
+    ],
+    offVariation: 'off',
+    defaultVariation: 'off',
+    deny: [],
+    allow: [{ id: 'team', units: allow, variation: 'on' }],
+    testGrants: grant ? [{ id: 'grant-1', variation: 'on', ...grant }] : [],
+    rules: [],
+    rollout: null,
+  };
+  const theme = {
+    ...flag,
+    key: 'theme',
+    id: 'flag-2',
+    type: 'string',
+    variations: [
+      { id: 'on', value: 'dark' },
+      { id: 'off', value: 'light' },
+    ],
+  };
+  const snapshot = JSON.stringify({
+    version: 1,
+    scope: environmentId,
+    epoch,
+    revision: Math.max(revision, 1),
+    segments: [],
+    flags: revision === 0 ? [] : [flag, theme],
+  });
+  return {
+    version: 1,
+    organizationId,
+    applicationId: 'app-1',
+    environmentId,
+    epoch,
+    revision,
+    digest: createHash('sha256').update(snapshot).digest('hex'),
+    expiresAt: expiresAt === null ? null : new Date(expiresAt).toISOString(),
+    snapshot,
+  };
+};
+const tagOf = (body: ReturnType<typeof envelope>) => `"${body.digest}.${body.expiresAt ?? 'never'}"`;
+
+const problem = (status: number, code?: string, headers: Record<string, string> = {}) =>
+  Response.json({ error: 'No', code }, { status, headers });
+
+/** Stands in for the API: one environment, tokens that live for five minutes, and answers that a test can replace. */
+const createApi = (initial: Rules = {}) => {
+  let body = envelope(initial);
+  let tokens = 0;
+  const api = {
+    /** `fetch` of the client. */
+    fetch: vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      init?.signal?.throwIfAborted();
+      if (url.endsWith('/oauth2/token')) {
+        api.calls.push('token');
+        return api.onToken?.(headers) ?? Response.json({ access_token: `token-${++tokens}`, expires_in: 300 });
+      }
+      api.calls.push(headers.has('if-none-match') ? 'check' : 'rules');
+      const answer = await api.onRules?.(headers, init?.signal ?? undefined);
+      return answer ?? api.serve(headers);
+    }),
+    calls: new Array<'token' | 'rules' | 'check'>(),
+    onToken: undefined as undefined | ((headers: Headers) => Response | Promise<Response>),
+    onRules: undefined as
+      undefined | ((headers: Headers, signal?: AbortSignal) => Response | undefined | Promise<Response | undefined>),
+    serve: (headers: Headers) =>
+      headers.get('if-none-match') === tagOf(body)
+        ? new Response(null, { status: 304, headers: { etag: `W/${tagOf(body)}` } })
+        : Response.json(body, { headers: { etag: tagOf(body) } }),
+    publish: (rules: Rules) => {
+      body = envelope(rules);
+    },
+    /** How often the API was called since the last time. */
+    taken: () => api.calls.splice(0),
+  };
+  return api;
+};
+
+let secrets = 0;
+/** A client with its own credential, as a server with a flag key has it. */
+const withKey = (api: ReturnType<typeof createApi>, options: FlagsOptions = {}) => {
+  const errors: string[] = [];
+  const onError = vi.fn((error: FlagsError) => void errors.push(error.code));
+  const flags = createFlags({ key: `gdnet_flags_${++secrets}`, fetch: api.fetch, onError, ...options });
+  return { flags, errors, onError, checkout: () => flags.decide('new-checkout', false, ANN) };
+};
+
+const never = () => new Promise<Response>(() => undefined);
+/** The process was paused: time passed, and no timer noticed. */
+const sleep = (ms: number) => vi.setSystemTime(Date.now() + ms);
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: START });
+  vi.spyOn(Math, 'random').mockReturnValue(1);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('deciding', () => {
+  it('returns typed values and says what decided', async () => {
+    const api = createApi();
+    const { flags, checkout, errors } = withKey(api);
+    expect(api.calls).toEqual([]);
+    expect(await flags.boolean('new-checkout', false, ANN)).toBe(true);
+    expect(await flags.boolean('new-checkout', true, { units: { user: 'bob' } })).toBe(false);
+    expect(await flags.string('theme', 'light', ANN)).toBe('dark');
+    expect(await checkout()).toEqual({
+      value: true,
+      reason: 'allowed',
+      variation: 'on',
+      rule: 'team',
+      bucket: null,
+      variantBucket: null,
+      revision: 1,
+      freshness: 'live',
+      error: null,
+    });
+    expect(await flags.decide('theme', false, ANN)).toMatchObject({ value: false, reason: 'type_mismatch' });
+    expect(await flags.decide('missing', 'x')).toMatchObject({ value: 'x', reason: 'unknown_flag', revision: 1 });
+    expect(await flags.boolean('new-checkout', true)).toBe(false);
+    expect(api.taken()).toEqual(['rules']);
+    expect(errors).toEqual([]);
+  });
+
+  it('sends the key, and asks for the version that it can read', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api, { key: 'gdflag_mine', baseUrl: 'https://api.example.com/' });
+    await checkout();
+    const [url, init] = api.fetch.mock.calls[0];
+    expect(url).toBe('https://api.example.com/flags/snapshot?version=1');
+    expect(init).toMatchObject({ cache: 'no-store', headers: { Authorization: 'Bearer gdflag_mine' } });
+  });
+
+  it('works before the first publication', async () => {
+    const { checkout } = withKey(createApi({ revision: 0 }));
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unknown_flag', revision: 0, freshness: 'live' });
+  });
+});
+
+describe('credentials', () => {
+  const read = async (options: FlagsOptions = {}) => {
+    const api = createApi();
+    vi.stubGlobal('fetch', api.fetch);
+    const result = await createFlags({ onError: () => undefined, ...options }).decide('new-checkout', false, ANN);
+    const authorization = api.fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'));
+    return { result, authorization };
+  };
+  const basic = (id: string, secret: string) => `Basic ${btoa(`${id}:${secret}`)}`;
+
+  it('uses the ones of the Function without any option', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-1');
+    const { result, authorization } = await read();
+    expect(result).toMatchObject({ value: true, error: null });
+    expect(authorization).toEqual([basic('function-1', 'secret-1'), 'Bearer token-1']);
+  });
+
+  it('prefers a flag key from the environment, and options to both', async () => {
+    vi.stubEnv('GIGADRIVE_DEPLOYMENT_ID', 'deployment-1');
+    vi.stubEnv('GIGADRIVE_CLIENT_ID', 'function-2');
+    vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-2');
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdflag_env');
+    expect((await read()).authorization).toEqual(['Bearer gdflag_env']);
+    expect((await read({ key: 'gdflag_option' })).authorization).toEqual(['Bearer gdflag_option']);
+    expect((await read({ clientId: 'a', clientSecret: 'b' })).authorization).toEqual([
+      basic('a', 'b'),
+      'Bearer token-1',
+    ]);
+  });
+
+  it.each([
+    ['nothing', {}, {}],
+    ['a personal API key', { GIGADRIVE_CLIENT_ID: 'person', GIGADRIVE_CLIENT_SECRET: 'secret' }, {}],
+    ['a bearer token', { GIGADRIVE_BEARER_TOKEN: 'token', GIGADRIVE_DEPLOYMENT_ID: 'deployment-1' }, {}],
+    ['an option without a value', { GIGADRIVE_FLAG_KEY: 'gdflag_env' }, { key: undefined }],
+    ['an empty option', { GIGADRIVE_FLAG_KEY: 'gdflag_env' }, { key: '' }],
+    ['half of a client', { GIGADRIVE_FLAG_KEY: 'gdflag_env' }, { clientId: 'a' }],
+  ])('makes no request with %s', async (_name, env, options) => {
+    for (const [name, value] of Object.entries(env)) vi.stubEnv(name, value);
+    const { result, authorization } = await read(options);
+    expect(result).toMatchObject({ value: false, reason: 'unavailable', freshness: 'none', error: 'not_configured' });
+    expect(authorization).toEqual([]);
+  });
+
+  it('finds a credential that came after the module was loaded', async () => {
+    const api = createApi();
+    const flags = createFlags({ fetch: api.fetch, onError: () => undefined });
+    expect(await flags.boolean('new-checkout', false, ANN)).toBe(false);
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdflag_later');
+    expect(await flags.boolean('new-checkout', false, ANN)).toBe(true);
+  });
+
+  it('never shares rules between credentials', async () => {
+    const api = createApi();
+    const other = envelope({ environmentId: 'env-2', allow: ['bob'] });
+    api.onRules = (headers) => (headers.get('authorization') === 'Bearer gdflag_b' ? Response.json(other) : undefined);
+    const [a, b] = ['gdflag_a', 'gdflag_b'].map((key) => withKey(api, { key }));
+    const [first, second] = await Promise.all([a.checkout(), b.checkout()]);
+    expect([first.value, second.value]).toEqual([true, false]);
+    expect(await b.flags.boolean('new-checkout', false, { units: { user: 'bob' } })).toBe(true);
+    // The same key at another address is another credential, and so is a new secret.
+    api.taken();
+    await withKey(api, { key: 'gdflag_a', baseUrl: 'https://other.example.com' }).checkout();
+    expect(api.taken()).toEqual(['rules']);
+    await withKey(api, { key: 'gdflag_a' }).checkout();
+    expect(api.taken()).toEqual([]);
+  });
+
+  it('forgets the credential that was not used for the longest time', async () => {
+    const api = createApi();
+    await withKey(api, { key: 'gdflag_first' }).checkout();
+    for (let index = 0; index < 49; index++) await withKey(api).checkout();
+    api.taken();
+    await withKey(api, { key: 'gdflag_first' }).checkout();
+    expect(api.taken()).toEqual([]);
+    for (let index = 0; index < 50; index++) await withKey(api).checkout();
+    api.taken();
+    await withKey(api, { key: 'gdflag_first' }).checkout();
+    expect(api.taken()).toEqual(['rules']);
+  });
+
+  it('refuses options that cannot work', () => {
+    expect(() => createFlags({ key: 'a', clientId: 'b', clientSecret: 'c' })).toThrow(/not both/);
+    expect(() => createFlags({ timeoutMs: 0 })).toThrow(/timeoutMs/);
+    expect(() => createFlags({ timeoutMs: Number.NaN })).toThrow(/timeoutMs/);
+    expect(() => createFlags({ baseUrl: 'api.gigadrive.network' })).toThrow(/baseUrl/);
+  });
+});
+
+describe('freshness', () => {
+  it('asks again after 15 seconds, and only whether something changed', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    sleep(14.9 * SECOND);
+    await checkout();
+    expect(api.taken()).toEqual(['rules']);
+    sleep(0.1 * SECOND);
+    await checkout();
+    expect(api.taken()).toEqual(['check']);
+    // The check counts as a confirmation.
+    sleep(14.9 * SECOND);
+    await checkout();
+    expect(api.taken()).toEqual([]);
+    api.publish({ revision: 2, allow: [] });
+    sleep(SECOND);
+    expect(await checkout()).toMatchObject({ value: false, revision: 2 });
+  });
+
+  it('answers at once from 15 seconds on where the platform continues the refresh', async () => {
+    const api = createApi();
+    const work: Promise<unknown>[] = [];
+    const { checkout } = withKey(api, { waitUntil: (promise) => void work.push(promise) });
+    await checkout();
+    api.publish({ revision: 2, allow: [] });
+    sleep(20 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'live' });
+    expect(await checkout()).toMatchObject({ revision: 1 });
+    expect(work).toHaveLength(1);
+    await work[0];
+    expect(await checkout()).toMatchObject({ value: false, revision: 2 });
+
+    // From 60 seconds on, a decision waits.
+    api.publish({ revision: 3 });
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, revision: 3, freshness: 'live' });
+    expect(work).toHaveLength(1);
+  });
+
+  it.each(['@next/request-context', '@vercel/request-context'])('finds waitUntil in %s', async (name) => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    const waitUntil = vi.fn();
+    const key = Symbol.for(name);
+    Object.assign(globalThis, { [key]: { get: () => ({ waitUntil }) } });
+    try {
+      api.publish({ revision: 2 });
+      sleep(20 * SECOND);
+      expect(await checkout()).toMatchObject({ revision: 1 });
+      expect(waitUntil).toHaveBeenCalledOnce();
+    } finally {
+      Reflect.deleteProperty(globalThis, key);
+    }
+  });
+
+  it('waits for the refresh when the platform takes no work', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api, {
+      waitUntil: () => {
+        throw new Error('outside a request');
+      },
+    });
+    await checkout();
+    api.publish({ revision: 2 });
+    sleep(20 * SECOND);
+    expect(await checkout()).toMatchObject({ revision: 2, error: null });
+  });
+
+  it('refreshes after hours of sleep before it decides', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    api.publish({ revision: 2, allow: [] });
+    sleep(7 * HOUR);
+    expect(await checkout()).toMatchObject({ value: false, revision: 2, freshness: 'live' });
+  });
+
+  it('notices time that only the steady clock saw', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    api.taken();
+    await pass(30 * SECOND);
+    // Corrected by less than a minute.
+    vi.setSystemTime(START);
+    await checkout();
+    expect(api.taken()).toEqual(['check']);
+  });
+
+  it('uses rules of an unknown age only after the API confirmed them', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    vi.setSystemTime(START - HOUR);
+    api.onRules = () => Response.error();
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', freshness: 'none' });
+    api.onRules = undefined;
+    sleep(2 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+  });
+});
+
+describe('when the API cannot be reached', () => {
+  const outages: [string, (api: ReturnType<typeof createApi>) => void, string][] = [
+    [
+      'the network fails',
+      (api) => void (api.onRules = () => Promise.reject(new TypeError('fetch failed'))),
+      'network_error',
+    ],
+    [
+      'the API is overloaded',
+      (api) => void (api.onRules = () => problem(503, 'temporarily_unavailable')),
+      'unavailable',
+    ],
+    ['there are too many requests', (api) => void (api.onRules = () => problem(429, 'rate_limited')), 'rate_limited'],
+    ['a proxy answers 403', (api) => void (api.onRules = () => new Response('<html>', { status: 403 })), 'unavailable'],
+    ['a proxy answers 404', (api) => void (api.onRules = () => problem(404)), 'unavailable'],
+    ['a proxy answers 401', (api) => void (api.onRules = () => new Response('', { status: 401 })), 'unavailable'],
+    ['a code has the wrong status', (api) => void (api.onRules = () => problem(502, 'revoked_key')), 'unavailable'],
+    ['a login page answers 200', (api) => void (api.onRules = () => new Response('<html>')), 'invalid_response'],
+    [
+      'the SDK is too old',
+      (api) => void (api.onRules = () => problem(400, 'unsupported_version')),
+      'unsupported_version',
+    ],
+    [
+      'the key is refused as a token',
+      (api) => void (api.onRules = () => problem(401, 'invalid_token')),
+      'invalid_token',
+    ],
+  ];
+
+  it.each(outages)('keeps the rules for 24 hours when %s', async (_name, breakApi, code) => {
+    const api = createApi();
+    const { checkout, errors } = withKey(api);
+    await checkout();
+    breakApi(api);
+    sleep(30 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'live', error: code });
+    sleep(24 * HOUR - 31 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, revision: 1, freshness: 'stale', error: code });
+    // Failed attempts do not extend them.
+    sleep(SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', freshness: 'none', error: code });
+    expect(new Set(errors)).toEqual(new Set([code]));
+
+    api.onRules = undefined;
+    sleep(61 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+  });
+
+  it('returns the fallback after two seconds when it has no rules', async () => {
+    const api = createApi();
+    api.onRules = never;
+    const { flags, errors } = withKey(api);
+    const answer = vi.fn();
+    void flags.boolean('new-checkout', true, ANN).then(answer);
+    await pass(1_999);
+    expect(answer).not.toHaveBeenCalled();
+    await pass(1);
+    expect(answer).toHaveBeenCalledWith(true);
+    expect(errors).toEqual(['timeout']);
+  });
+
+  it('counts the token in the time that it waits, and cancels the request', async () => {
+    const api = createApi();
+    api.onToken = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return Response.json({ access_token: 'token', expires_in: 300 });
+    };
+    let signal: AbortSignal | undefined;
+    api.onRules = (_headers, given) => {
+      signal = given;
+      return never();
+    };
+    const client = createFlags({ clientId: 'slow', clientSecret: 's', fetch: api.fetch, onError: () => undefined });
+    const answer = vi.fn();
+    void client.decide('new-checkout', false, ANN).then(answer);
+    await pass(1_600);
+    expect(signal?.aborted).toBe(false);
+    await pass(400);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ error: 'timeout' }));
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('has a configurable limit', async () => {
+    const api = createApi();
+    api.onRules = never;
+    const { checkout } = withKey(api, { timeoutMs: 300 });
+    const answer = vi.fn();
+    void checkout().then(answer);
+    await pass(300);
+    expect(answer).toHaveBeenCalled();
+  });
+
+  it('makes one request for a burst, and waits longer after each failure', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    const { checkout, errors } = withKey(api);
+    const burst = () => Promise.all(Array.from({ length: 200 }, checkout));
+    await burst();
+    expect(api.taken()).toEqual(['rules']);
+    expect(errors).toHaveLength(1);
+    for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+      sleep(seconds * SECOND - 1);
+      await burst();
+      expect(api.taken()).toEqual([]);
+      sleep(1);
+      await burst();
+      expect(api.taken()).toEqual(['rules']);
+    }
+  });
+
+  it('spreads the attempts of many processes', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    vi.mocked(Math.random).mockReturnValue(0);
+    const { checkout } = withKey(api);
+    await checkout();
+    api.taken();
+    sleep(499);
+    await checkout();
+    expect(api.taken()).toEqual([]);
+    sleep(1);
+    await checkout();
+    expect(api.taken()).toEqual(['rules']);
+  });
+
+  it.each([
+    ['20', 21],
+    [new Date(START + 20 * SECOND).toUTCString(), 21],
+    ['86400', 301],
+    ['soon', 1],
+  ])('waits as long as Retry-After %s says, within limits', async (value, seconds) => {
+    const api = createApi();
+    api.onRules = () => problem(429, 'rate_limited', { 'retry-after': value });
+    const { checkout } = withKey(api);
+    await checkout();
+    api.taken();
+    sleep(seconds * SECOND - 1);
+    await checkout();
+    expect(api.taken()).toEqual([]);
+    sleep(1);
+    await checkout();
+    expect(api.taken()).toEqual(['rules']);
+  });
+
+  it('honors Retry-After of the token endpoint', async () => {
+    const api = createApi();
+    api.onToken = () => problem(429, undefined, { 'retry-after': '20' });
+    const flags = createFlags({ clientId: 'limited', clientSecret: 's', fetch: api.fetch, onError: () => undefined });
+    expect(await flags.decide('new-checkout', false, ANN)).toMatchObject({ error: 'rate_limited' });
+    sleep(20 * SECOND);
+    await flags.boolean('new-checkout', false, ANN);
+    expect(api.taken()).toEqual(['token']);
+    sleep(SECOND);
+    await flags.boolean('new-checkout', false, ANN);
+    expect(api.taken()).toEqual(['token']);
+  });
+
+  it('starts a new request when the process slept during the last one', async () => {
+    const api = createApi();
+    let answer: (response: Response) => void = () => undefined;
+    api.onRules = () => new Promise<Response>((resolve) => (answer = resolve));
+    const { checkout, errors } = withKey(api);
+    const before = checkout();
+    await pass(10);
+    sleep(HOUR);
+    api.onRules = undefined;
+    api.publish({ revision: 5 });
+    expect(await checkout()).toMatchObject({ value: true, revision: 5 });
+    // What was on its way is ignored, although it is the first answer to its request. Whoever waited for it
+    // has waited for longer than any call may, and has nothing to go by.
+    answer(Response.json(envelope({ revision: 9 })));
+    expect(await before).toMatchObject({ value: false, reason: 'unavailable' });
+    await pass(0);
+    expect(await checkout()).toMatchObject({ revision: 5 });
+    expect(errors).toEqual([]);
+  });
+
+  it('lets one caller give up without disturbing the others', async () => {
+    const api = createApi();
+    let answer: () => void = () => undefined;
+    api.onRules = () => new Promise<undefined>((resolve) => (answer = () => resolve(undefined)));
+    const { flags, checkout, errors } = withKey(api);
+    const controller = new AbortController();
+    const impatient = flags.decide('new-checkout', true, ANN, { signal: controller.signal });
+    const patient = checkout();
+    await pass(10);
+    controller.abort();
+    expect(await impatient).toMatchObject({ value: true, reason: 'unavailable', error: null });
+    answer();
+    expect(await patient).toMatchObject({ value: true, reason: 'allowed' });
+    expect(api.taken()).toEqual(['rules']);
+    expect(errors).toEqual([]);
+    // A caller that has given up already starts nothing.
+    sleep(HOUR);
+    expect(await flags.boolean('new-checkout', false, ANN, { signal: controller.signal })).toBe(true);
+    expect(api.taken()).toEqual([]);
+  });
+});
+
+describe('tokens of a Function', () => {
+  let count = 0;
+  const functionFlags = (api: ReturnType<typeof createApi>) => {
+    const flags = createFlags({
+      clientId: `function-${++count}`,
+      clientSecret: 'secret',
+      fetch: api.fetch,
+      onError: () => undefined,
+    });
+    return () => flags.decide('new-checkout', false, ANN);
+  };
+
+  it('are renewed when they end, and the rules stay', async () => {
+    const api = createApi();
+    const checkout = functionFlags(api);
+    await checkout();
+    expect(api.taken()).toEqual(['token', 'rules']);
+    sleep(60 * SECOND);
+    await checkout();
+    expect(api.taken()).toEqual(['check']);
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live' });
+    expect(api.taken()).toEqual(['token', 'check']);
+    api.onToken = () => problem(503);
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale', error: 'unavailable' });
+  });
+
+  it.each([
+    [401, 'expired_token'],
+    [401, 'invalid_token'],
+    [403, 'insufficient_scope'],
+  ])('are renewed once after %i %s', async (status, code) => {
+    const api = createApi();
+    const checkout = functionFlags(api);
+    api.onRules = (headers) => (headers.get('authorization') === 'Bearer token-1' ? problem(status, code) : undefined);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+    expect(api.taken()).toEqual(['token', 'rules', 'token', 'rules']);
+
+    // The API refuses every token. That is no proof that the access ended.
+    api.onRules = () => problem(status, code);
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale', error: code });
+    expect(api.taken()).toEqual(['check', 'token', 'check']);
+  });
+
+  it('end the access when the credential is refused, and only then', async () => {
+    const api = createApi();
+    const checkout = functionFlags(api);
+    await checkout();
+    api.onToken = () => new Response('unauthorized', { status: 401 });
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: true, error: 'unavailable' });
+    api.onToken = () => Response.json({ error: 'invalid_client' }, { status: 401 });
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', error: 'invalid_client' });
+  });
+
+  it('are not used when the answer has none', async () => {
+    const api = createApi();
+    api.onToken = () => Response.json({});
+    expect(await functionFlags(api)()).toMatchObject({ value: false, error: 'invalid_response' });
+  });
+});
+
+describe('when the access ends', () => {
+  it.each([
+    [401, 'invalid_key'],
+    [401, 'expired_key'],
+    [401, 'revoked_key'],
+    [403, 'access_not_granted'],
+    [403, 'forbidden'],
+    [404, 'environment_not_found'],
+  ])('drops the rules after %i %s, also the pinned ones', async (status, code) => {
+    const api = createApi();
+    const { flags, checkout, errors } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    expect(await pinned.boolean('new-checkout', false)).toBe(true);
+    api.onRules = () => problem(status, code);
+    sleep(15 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', revision: null, error: code });
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ value: false, reason: 'unavailable' });
+
+    // An outage does not bring them back.
+    api.onRules = () => problem(503);
+    sleep(2 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+    // The access can be given again without a deployment. The whole rules are needed then.
+    api.onRules = undefined;
+    api.taken();
+    sleep(5 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+    expect(api.taken()).toEqual(['rules']);
+    expect(errors).toEqual([code, 'unavailable']);
+  });
+
+  it('stops with the key, even when nobody can be asked', async () => {
+    const api = createApi({ expiresAt: START + HOUR });
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.onRules = () => problem(503);
+    sleep(HOUR - 1);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
+    sleep(1);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+    expect(await pinned.boolean('new-checkout', false)).toBe(false);
+    // Setting the clock back does not help.
+    vi.setSystemTime(START + 30 * SECOND);
+    await pass(HOUR);
+    vi.setSystemTime(START + HOUR - 30 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
+  it('follows an earlier end of the same key', async () => {
+    const api = createApi({ expiresAt: START + 10 * HOUR });
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.publish({ expiresAt: START + HOUR });
+    sleep(60 * SECOND);
+    await checkout();
+    expect(await pinned.boolean('new-checkout', false)).toBe(true);
+    api.onRules = () => problem(503);
+    sleep(HOUR);
+    expect(await pinned.boolean('new-checkout', false)).toBe(false);
+  });
+
+  it('ends a test grant on time', async () => {
+    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 10 * SECOND } });
+    const { checkout } = withKey(api);
+    sleep(9_999);
+    expect(await checkout()).toMatchObject({ value: true, reason: 'test_grant' });
+    sleep(1);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'default' });
+    expect(api.taken()).toEqual(['rules']);
+  });
+});
+
+describe('answers that do not fit', () => {
+  const changed = (change: (body: ReturnType<typeof envelope>) => object | string) => () =>
+    new Response(
+      ((value) => (typeof value === 'string' ? value : JSON.stringify(value)))(change(envelope({ revision: 2 }))),
+      {
+        headers: { etag: '"other"' },
+      }
+    );
+
+  it.each<[string, () => Response]>([
+    ['another digest', changed((body) => ({ ...body, digest: 'f'.repeat(64) }))],
+    ['a changed text', changed((body) => ({ ...body, snapshot: body.snapshot.replace('ann', 'bob') }))],
+    ['another revision than its text', changed((body) => ({ ...body, revision: 3 }))],
+    ['another epoch than its text', changed((body) => ({ ...body, epoch: 3 }))],
+    ['the text of another environment', changed((body) => ({ ...body, environmentId: 'env-2' }))],
+    ['another environment', changed(() => envelope({ revision: 2, environmentId: 'env-2' }))],
+    ['another version', changed((body) => ({ ...body, version: 2 }))],
+    ['a bad end', changed((body) => ({ ...body, expiresAt: 'soon' }))],
+    ['no end', changed(({ expiresAt: _, ...body }) => body)],
+    ['no organization', changed(({ organizationId: _, ...body }) => body)],
+    ['half of the text', changed((body) => JSON.stringify(body).slice(0, 200))],
+    ['a list', changed(() => [])],
+    [
+      'rules that cannot be read',
+      changed((body) => {
+        const snapshot = '{"version":1}';
+        return { ...body, snapshot, digest: createHash('sha256').update(snapshot).digest('hex') };
+      }),
+    ],
+    ['304 for other rules', () => new Response(null, { status: 304, headers: { etag: '"other"' } })],
+    ['304 without a tag', () => new Response(null, { status: 304 })],
+  ])('ignores %s', async (_name, answer) => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    api.onRules = answer;
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({
+      value: true,
+      revision: 1,
+      freshness: 'stale',
+      error: 'invalid_response',
+    });
+    api.onRules = undefined;
+    sleep(2 * SECOND);
+    expect(await checkout()).toMatchObject({ revision: 1, freshness: 'live', error: null });
+  });
+
+  it.each<[string, Rules]>([
+    ['a lower revision', { epoch: 2, revision: 4 }],
+    ['a lower epoch', { epoch: 1, revision: 9 }],
+    ['other rules with the same numbers', { epoch: 2, revision: 5, allow: ['bob'] }],
+  ])('ignores %s, also after the access ended', async (_name, older) => {
+    const api = createApi({ epoch: 2, revision: 5 });
+    const { checkout } = withKey(api);
+    await checkout();
+    api.publish(older);
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({
+      value: true,
+      revision: 5,
+      freshness: 'stale',
+      error: 'outdated_response',
+    });
+
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(2 * SECOND);
+    await checkout();
+    api.onRules = undefined;
+    sleep(5 * SECOND);
+    expect(await checkout()).toMatchObject({ reason: 'unavailable', error: 'outdated_response' });
+    api.publish({ epoch: 3, revision: 6 });
+    sleep(9 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, revision: 6, error: null });
+  });
+
+  it('takes the rules of a new organization, and ends the ones of the former', async () => {
+    const api = createApi({ epoch: 9, revision: 9 });
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.publish({ epoch: 1, revision: 1, organizationId: 'org-2', allow: [] });
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'default', revision: 1, error: null });
+    expect(await pinned.decide('new-checkout', false)).toMatchObject({ reason: 'unavailable' });
+  });
+
+  it('ignores a late 304 after a revocation', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    let late: () => void = () => undefined;
+    api.onRules = () => new Promise<undefined>((resolve) => (late = () => resolve(undefined)));
+    sleep(60 * SECOND);
+    const slow = checkout();
+    await pass(2_000);
+    expect(await slow).toMatchObject({ value: true, error: 'timeout' });
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(2 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, error: 'revoked_key' });
+    late();
+    await pass(0);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', error: 'revoked_key' });
+  });
+});
+
+describe('forRequest', () => {
+  it('keeps one revision for all decisions of a request', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api);
+    const request = await flags.forRequest(ANN);
+    api.publish({ revision: 2, allow: [] });
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, revision: 2 });
+    expect(await request.decide('new-checkout', false)).toMatchObject({ value: true, revision: 1, freshness: 'stale' });
+    expect(await request.string('theme', 'light')).toBe('dark');
+    // A context of its own replaces the one of the request.
+    expect(await request.boolean('new-checkout', true, { units: { user: 'bob' } })).toBe(false);
+    sleep(24 * HOUR);
+    expect(await request.decide('new-checkout', false)).toMatchObject({ reason: 'unavailable' });
+  });
+
+  it('stays with the fallbacks when there were no rules', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    const { flags, checkout } = withKey(api);
+    const request = await flags.forRequest(ANN);
+    api.onRules = undefined;
+    sleep(2 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true });
+    expect(await request.decide('new-checkout', false)).toMatchObject({ value: false, error: 'unavailable' });
+  });
+});
+
+describe('reporting', () => {
+  it('logs a problem once until it is over, without the credential', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const api = createApi();
+    const { checkout } = withKey(api, { key: 'gdflag_private', onError: undefined });
+    api.onRules = () => problem(503);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await checkout();
+      sleep(60 * SECOND);
+    }
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toMatch(/could not answer \(HTTP 503\)/);
+    expect(warn.mock.calls[0][0]).not.toContain('gdflag_private');
+    api.onRules = undefined;
+    await checkout();
+    api.onRules = () => problem(503);
+    sleep(60 * SECOND);
+    await checkout();
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      'throws',
+      () => {
+        throw new Error('mine');
+      },
+    ],
+    ['rejects', () => Promise.reject(new Error('mine'))],
+  ])('is not disturbed by a handler that %s', async (_name, onError) => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    const { checkout } = withKey(api, { onError: onError as () => void });
+    expect(await checkout()).toMatchObject({ value: false, error: 'unavailable' });
+  });
+
+  it('tells every client about a failure that they share', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    const [a, b] = [withKey(api, { key: 'gdflag_shared' }), withKey(api, { key: 'gdflag_shared' })];
+    await Promise.all([a.checkout(), a.checkout(), b.checkout()]);
+    expect([a.errors, b.errors]).toEqual([['unavailable'], ['unavailable']]);
+    expect(a.onError.mock.calls[0][0]).toMatchObject({ name: 'FlagsError', code: 'unavailable', status: 503 });
+  });
+});
+
+describe('in a browser', () => {
+  it('says that it does not work there', async () => {
+    const browser = await import('./browser');
+    expect(browser.createFlags).toThrow(/only on a server/);
+    vi.stubGlobal('document', {});
+    expect(() => createFlags()).not.toThrow();
+    vi.stubGlobal('process', undefined);
+    expect(() => createFlags()).toThrow(/only on a server/);
+  });
+});

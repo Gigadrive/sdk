@@ -6,14 +6,11 @@
 import { EdgeVM } from '@edge-runtime/vm';
 import { build } from 'esbuild';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { all, checkTypes, installPackedSdk, run } from './packed-sdk.mjs';
 
-const run = promisify(execFile);
-const root = path.resolve(import.meta.dirname, '..');
 const work = await mkdtemp(path.join(tmpdir(), 'flag-evaluator-'));
 
 // Runs in every runtime, so it can only use what all of them have.
@@ -85,12 +82,7 @@ export const decide = async (json: string): Promise<FlagDecision<boolean> | unde
 };
 
 try {
-  const installed = path.join(work, 'node_modules/@gigadrive/sdk');
-  await mkdir(installed, { recursive: true });
-  await run('pnpm', ['pack', '--pack-destination', work], { cwd: path.join(root, 'packages/sdk') });
-  const tarball = (await readdir(work)).find((name) => name.endsWith('.tgz'));
-  assert(tarball, 'pnpm pack wrote no tarball');
-  await run('tar', ['-xzf', path.join(work, tarball), '-C', installed, '--strip-components=1']);
+  const installed = await installPackedSdk(work);
   await Promise.all(Object.entries(consumers).map(([name, code]) => writeFile(path.join(work, name), code)));
 
   // Universal bundle: no static import, and the only Node.js built-in is behind the guarded import().
@@ -127,35 +119,14 @@ try {
     vm.evaluate(outputFiles[0].text);
     console.log(`edge runtime: ${await vm.context.result} fixtures passed`);
   };
-  const types = async (module, moduleResolution) => {
-    const flags = ['--noEmit', '--strict', '--target', 'es2022', '--lib', 'es2022'];
-    await run(
-      process.execPath,
-      [
-        path.join(root, 'node_modules/typescript/bin/tsc'),
-        ...flags,
-        '--module',
-        module,
-        '--moduleResolution',
-        moduleResolution,
-        'types.ts',
-      ],
-      { cwd: work }
-    );
-    console.log(`types with ${moduleResolution}: passed`);
-  };
-  // Wait for all of them, so that cleaning up does not disturb the others.
-  const results = await Promise.allSettled([
+  await all([
     node('consumer.mjs'),
     node('consumer.cjs'),
     node('consumer.mjs', '--require=./without-web-crypto.cjs'),
     node('consumer.cjs', '--require=./without-web-crypto.cjs'),
     edge(),
-    types('es2022', 'bundler'),
-    types('nodenext', 'nodenext'),
+    checkTypes(work, 'types.ts', 'es2022'),
   ]);
-  const failed = results.find((result) => result.status === 'rejected');
-  if (failed) throw failed.reason;
 } catch (error) {
   // tsc reports on stdout.
   if (error?.stdout) console.error(error.stdout);

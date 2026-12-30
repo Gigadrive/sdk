@@ -38,4 +38,13 @@ export default [
     // Bundlers for the web treat `node:crypto` as a Node.js built-in, but look for a package called `crypto`.
     removeNodeProtocol: false,
   },
+  // Reading flags needs a credential, so it is for servers. Bundles for the browser get the second file.
+  // Both stay apart from the evaluator, which has to work as a single file.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { 'flags/index': 'src/flags/index.ts', 'flags/browser': 'src/flags/browser.ts' },
+    removeNodeProtocol: false,
+  },
 ];

@@ -60,6 +60,7 @@ describe('public exports', () => {
       'DeploymentsResource',
       'AiGatewayResource',
       'StorageBucketsResource',
+      'FlagsResource',
       'StorageObjectsResource',
       'StorageTrashResource',
       'StorageUploadSessionsResource',

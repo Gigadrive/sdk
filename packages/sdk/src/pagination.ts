@@ -1,5 +1,3 @@
-import type { Paginated } from './http-client';
-
 /**
  * Lazily iterate every item across all pages of a cursor-paginated endpoint.
  * Pass a function that fetches one page for a given cursor; iteration stops when
@@ -18,7 +16,7 @@ import type { Paginated } from './http-client';
  * ```
  */
 export async function* paginate<T>(
-  fetchPage: (cursor: string | undefined) => Promise<Paginated<T>>
+  fetchPage: (cursor: string | undefined) => Promise<{ items: T[]; nextCursor?: string | null }>
 ): AsyncGenerator<T> {
   let cursor: string | undefined;
   do {
@@ -26,6 +24,6 @@ export async function* paginate<T>(
     for (const item of page.items) {
       yield item;
     }
-    cursor = page.nextCursor;
+    cursor = page.nextCursor ?? undefined;
   } while (cursor);
 }

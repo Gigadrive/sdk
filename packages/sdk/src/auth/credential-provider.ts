@@ -1,4 +1,5 @@
 import { AuthenticationError } from '../errors';
+import { retryAfterSeconds } from '../retry-after';
 
 const DEFAULT_SCOPE = 'offline_access openid profile email';
 const TOKEN_EXPIRY_MARGIN_SECONDS = 30;
@@ -48,9 +49,31 @@ const parseTokenResponse = (payload: unknown): RawTokenResponse => {
   };
 };
 
+/** The error of a token endpoint, with its OAuth error code when the body has one. */
+const tokenEndpointError = async (action: string, response: Response): Promise<AuthenticationError> => {
+  const body = await response.text().catch(() => '');
+  let code: string | undefined;
+  try {
+    const { error } = JSON.parse(body) as { error?: unknown };
+    if (typeof error === 'string') code = error;
+  } catch {
+    // Something between here and the token endpoint answered.
+  }
+  return new AuthenticationError(`${action} failed (${response.status}): ${body}`, response.status, {
+    code,
+    retryAfterSeconds: retryAfterSeconds(response.headers),
+  });
+};
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
+
+/** Options of {@link CredentialProvider.getToken}. */
+export interface GetTokenOptions {
+  /** Cancels the token request, for example at a deadline. A provider without requests can ignore it. */
+  signal?: AbortSignal;
+}
 
 /** The result of a credential provider's token fetch. */
 export interface TokenResult {
@@ -71,7 +94,7 @@ export interface CredentialProvider {
   /** A string identifying the provider type (e.g. `"oauth2-client-credentials"`, `"bearer"`). */
   readonly type: string;
   /** Fetch a new access token. May perform network requests (e.g. OAuth2 token exchange). */
-  getToken(): Promise<TokenResult>;
+  getToken(options?: GetTokenOptions): Promise<TokenResult>;
 }
 
 interface OidcDiscoveryDocument {
@@ -153,7 +176,7 @@ export class OAuth2ClientCredentialProvider implements CredentialProvider {
     private readonly fetchFn: typeof globalThis.fetch
   ) {}
 
-  async getToken(): Promise<TokenResult> {
+  async getToken({ signal }: GetTokenOptions = {}): Promise<TokenResult> {
     const credentials = btoa(`${this.clientId}:${this.clientSecret}`);
 
     const response = await this.fetchFn(this.tokenUrl, {
@@ -163,12 +186,10 @@ export class OAuth2ClientCredentialProvider implements CredentialProvider {
         Authorization: `Basic ${credentials}`,
       },
       body: new URLSearchParams({ grant_type: 'client_credentials' }).toString(),
+      signal,
     });
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`OAuth2 token request failed (${response.status}): ${body}`, response.status);
-    }
+    if (!response.ok) throw await tokenEndpointError('OAuth2 token request', response);
 
     const data = parseTokenResponse(await response.json());
 
@@ -284,10 +305,7 @@ export class OAuth2AuthorizationCodeProvider implements CredentialProvider {
       }).toString(),
     });
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`Token exchange failed (${response.status}): ${body}`, response.status);
-    }
+    if (!response.ok) throw await tokenEndpointError('Token exchange', response);
 
     const data = parseTokenResponse(await response.json());
 
@@ -320,8 +338,7 @@ export class OAuth2AuthorizationCodeProvider implements CredentialProvider {
       // A 4xx means the refresh token is invalid/expired — re-authenticate.
       if (response.status >= 400 && response.status < 500) return null;
       // Transient (network/5xx) failures surface instead of forcing a re-prompt.
-      const body = await response.text().catch(() => '');
-      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`, response.status);
+      throw await tokenEndpointError('Token refresh', response);
     }
 
     const data = parseTokenResponse(await response.json());
@@ -382,11 +399,15 @@ export class OAuth2RefreshTokenProvider implements CredentialProvider {
     });
 
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
+      const error = await tokenEndpointError('Token refresh', response);
       if (response.status === 400) {
-        throw new AuthenticationError('Refresh token is invalid or expired. Please re-authenticate.', response.status);
+        throw new AuthenticationError(
+          'Refresh token is invalid or expired. Please re-authenticate.',
+          response.status,
+          error
+        );
       }
-      throw new AuthenticationError(`Token refresh failed (${response.status}): ${body}`, response.status);
+      throw error;
     }
 
     const data = parseTokenResponse(await response.json());
