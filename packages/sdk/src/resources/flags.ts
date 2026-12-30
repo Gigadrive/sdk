@@ -361,6 +361,142 @@ export interface StartFlagScheduleInput extends FlagPublicationDetails {
   stages: FlagScheduleStage[];
 }
 
+/** What somebody decides before an experiment starts. */
+export interface FlagExperimentPlan {
+  /** What you expect, and why. Do not name users here or in the name, because an erasure does not look here. */
+  hypothesis: string;
+  /** The name that your code passes to `flags.converted()`. This one outcome decides. */
+  metric: string;
+  /** ID of the variation that the others are compared with. */
+  control: string;
+  /** `server` counts only what your own servers saw. `client` also counts what browsers and apps told them. */
+  source: 'server' | 'client';
+  /** For how long people can start to take part, 1 to 90 days. */
+  days: number;
+  /** How long after somebody first used their variation an outcome counts, 60 minutes to 30 days. */
+  windowMinutes: number;
+  /** How many users or organizations every variation needs before you rely on the result, 20 to 1,000,000. */
+  minimumUnits: number;
+}
+
+/** One start of an experiment. */
+export interface FlagExperimentStart {
+  /** Counts the starts of the experiment from 1. */
+  version: number;
+  startedAt: string;
+  /** Until when people can start to take part, or when it ended early. */
+  endsAt: string;
+  /** Why it ended before its plan was fulfilled, for example `person` or `turned_off`. New ones may be added. */
+  endReason: string | null;
+  /** When no outcome can count or arrive any more. */
+  settledAt: string;
+}
+
+/** An experiment without its result. */
+export interface FlagExperimentSummary {
+  id: string;
+  /** Changes with everything that somebody does with the experiment. Name the one that you loaded with every change. */
+  changeId: string;
+  name: string;
+  /** The plan of the next start. The result has the plan that it was started with. */
+  plan: FlagExperimentPlan;
+  /** `collecting` when nobody new takes part and outcomes still count or arrive. */
+  status: 'draft' | 'running' | 'collecting' | 'finished' | 'stopped' | 'archived';
+  /** Until when this experiment keeps the rules of the flag as they are. `null` when it does not. */
+  lockedUntil: string | null;
+  /** The newest start. `null` when it never started. */
+  latest: FlagExperimentStart | null;
+  createdAt: string;
+  updatedAt: string;
+  archivedAt: string | null;
+}
+
+/** The ends of a range that probably has the true value. */
+export interface FlagExperimentInterval {
+  low: number;
+  high: number;
+}
+
+/** What one start of an experiment found so far. */
+export interface FlagExperimentResult extends FlagExperimentStart {
+  plan: FlagExperimentPlan;
+  unit: FlagUnitKind;
+  /** Revision of the flag that it started with. */
+  revision: number;
+  allocationId: string;
+  /** Share of those whom the percentage of the flag is for, in hundredths of a percent. */
+  basisPoints: number;
+  split: { variation: string; weight: number }[];
+  arms: {
+    variation: string;
+    /** Users or organizations that used the variation. Each counts once. */
+    units: number;
+    /** Those of them that had the outcome in time. `null` until the experiment is over. */
+    converted: number | null;
+    /** `converted` divided by `units`. */
+    rate: number | null;
+    /** 95 % interval of the rate. */
+    rateInterval: FlagExperimentInterval | null;
+  }[];
+  /**
+   * Every other variation that somebody used, against the control. Empty until the experiment is over, and when nobody
+   * used the control.
+   */
+  comparisons: {
+    variation: string;
+    /** Rate of the variation minus the rate of the control. 0.02 for 12 % against 10 %. */
+    difference: number;
+    /** Made so that all intervals of the result together miss a true difference in about 5 % of experiments. */
+    differenceInterval: FlagExperimentInterval;
+    /** The difference as a share of the rate of the control. */
+    relative: number | null;
+    relativeInterval: FlagExperimentInterval | null;
+    /** Whether `differenceInterval` leaves out 0. It only means something while `obstacles` is empty. */
+    isClear: boolean;
+  }[];
+  /**
+   * Why you cannot rely on the comparisons, for example `not_over`, `ended_early`, `split`, `incomplete`,
+   * `no_control` or `too_few`. New ones may be added, so rely on the comparisons only when it is empty.
+   */
+  obstacles: string[];
+  /** How likely chance divides the units at least as unevenly. */
+  splitProbability: number | null;
+  /**
+   * Units that had the outcome only before they used their variation or too late after it. `null` until the experiment is
+   * over, like the next two.
+   */
+  outside: number | null;
+  /** Units that had the outcome, but of which nobody reported that they used their variation. */
+  unexposed: number | null;
+  latestReportAt: string | null;
+}
+
+/** An experiment with the result of one of its starts. */
+export interface FlagExperiment extends FlagExperimentSummary {
+  /** Every start, newest first. */
+  versions: FlagExperimentStart[];
+  /** `null` when it never started. */
+  result: FlagExperimentResult | null;
+}
+
+/** The experiment to plan. */
+export interface CreateFlagExperimentInput {
+  name: string;
+  plan: FlagExperimentPlan;
+}
+
+/** The name and the whole plan of the next start. */
+export interface UpdateFlagExperimentInput extends CreateFlagExperimentInput {
+  /** The `changeId` that you loaded. */
+  changeId: string;
+}
+
+/** The experiment to start, and the rules that it starts with. */
+export interface LaunchFlagExperimentInput extends FlagPublicationDetails {
+  /** The `changeId` that you loaded. */
+  changeId: string;
+}
+
 /** A group that several flags of an environment use, without its conditions. */
 export interface FlagSegmentSummary {
   id: string;
@@ -450,13 +586,13 @@ const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): 
 
 /**
  * Feature flags over REST: define flags, publish rules, and manage segments,
- * schedules and keys.
+ * schedules, experiments and keys.
  *
  * This is for scripts and tools. To read flags in your application, use
  * `createFlags()` from `@gigadrive/sdk/flags`.
  *
- * Changes to flags, rules, schedules and segments name what they are based on,
- * such as `expectedRevision`. If somebody else changed it in the meantime, the
+ * Changes to flags, rules, schedules, experiments and segments name what they are
+ * based on, such as `expectedRevision`. If somebody else changed it in the meantime, the
  * call throws an `ApiError` with the status `409` and nothing changes. Changes
  * to keys and to the access of Functions do not check a version. A key can be
  * replaced only once, and another `rotateKey` fails with the status `409`.
@@ -648,6 +784,86 @@ export class FlagsResource extends BaseResource {
     options: FlagEnvironmentOptions
   ): Promise<FlagSchedule | null> {
     return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/end`, step));
+  }
+
+  private experiment(key: string, experimentId: string, options: FlagEnvironmentOptions): string {
+    return `${this.rules(key, options)}/experiments/${encodeURIComponent(experimentId)}`;
+  }
+
+  /** Lists the experiments of a flag in one environment, newest first. */
+  async listExperiments(key: string, options: FlagEnvironmentOptions): Promise<{ items: FlagExperimentSummary[] }> {
+    return this.httpClient.get(`${this.rules(key, options)}/experiments`);
+  }
+
+  /** Fetches an experiment with the result of its newest start, or of the one that `version` names. */
+  async getExperiment(
+    key: string,
+    experimentId: string,
+    query: { version?: number },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.get(this.experiment(key, experimentId, options), { query: { ...query } });
+  }
+
+  /** Saves the plan of an experiment. Nothing changes for your users until you launch it. */
+  async createExperiment(
+    key: string,
+    input: CreateFlagExperimentInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.post(`${this.rules(key, options)}/experiments`, input);
+  }
+
+  /** Replaces the name and the plan of the next start. Fails with a `409` while `lockedUntil` is set. */
+  async updateExperiment(
+    key: string,
+    experimentId: string,
+    input: UpdateFlagExperimentInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.patch(this.experiment(key, experimentId, options), input);
+  }
+
+  /**
+   * Starts the experiment with the live percentage and draws everybody anew, so
+   * people can get another variation than before. Until the last outcome can
+   * count, other rules of the flag are refused. Turning it off still works, and
+   * ends the experiment.
+   */
+  async launchExperiment(
+    key: string,
+    experimentId: string,
+    input: LaunchFlagExperimentInput,
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.post(`${this.experiment(key, experimentId, options)}/launch`, input);
+  }
+
+  /**
+   * Ends the experiment before its plan is fulfilled. The rules stay as they
+   * are, and can change again. Fails with a `409` when `lockedUntil` is `null`.
+   */
+  async stopExperiment(
+    key: string,
+    experimentId: string,
+    experiment: { changeId: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.post(`${this.experiment(key, experimentId, options)}/stop`, experiment);
+  }
+
+  /**
+   * Puts an experiment away with its results. It cannot start again. Fails with
+   * a `409` while `lockedUntil` is set. A flag keeps the 100 experiments in an
+   * environment that were archived last.
+   */
+  async archiveExperiment(
+    key: string,
+    experimentId: string,
+    experiment: { changeId: string },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagExperiment> {
+    return this.httpClient.post(`${this.experiment(key, experimentId, options)}/archive`, experiment);
   }
 
   /** Lists the newest version of every segment, with the flags that use one. */

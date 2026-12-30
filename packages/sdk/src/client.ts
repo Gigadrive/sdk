@@ -212,7 +212,7 @@ export class GigadriveClient {
   readonly workflows: WorkflowsResource;
   /**
    * Feature flags: define flags, publish rules, and manage segments,
-   * schedules and keys. To read flags in your application, use
+   * schedules, experiments and keys. To read flags in your application, use
    * `createFlags()` from `@gigadrive/sdk/flags`.
    */
   readonly flags: FlagsResource;
