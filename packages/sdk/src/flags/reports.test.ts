@@ -787,6 +787,19 @@ describe('reports', () => {
     }
   });
 
+  it('have the first exposure, also when it is reported after a later one', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    const seen = (at: number) => flags.exposed({ receipt: receipt('ann') }, { at });
+    seen(START - MINUTE);
+    await flags.flush();
+    seen(START - 5 * MINUTE);
+    seen(START - 5 * MINUTE);
+    seen(START - 2 * MINUTE);
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ at: START - MINUTE }, { at: START - 5 * MINUTE }]);
+  });
+
   it('take the time and the source of an event also from a class', async () => {
     const api = createApi();
     const { flags } = withKey(api);
