@@ -709,8 +709,8 @@ export class FlagsResource extends BaseResource {
   /**
    * Allows the Functions of an environment to read its flags, or stops it. They
    * need no key and no new deployment. `reports` also allows them to report
-   * exposures and conversions, and stays as it is when it is left out. Only
-   * owners and admins can do this.
+   * exposures and conversions. Left out, it stays as it is while they may read.
+   * Stopping them to read ends both. Only owners and admins can do this.
    */
   async setAccess(
     access: { functions: boolean; reports?: boolean },
