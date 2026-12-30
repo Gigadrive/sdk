@@ -428,6 +428,14 @@ export class FlagReports {
     this.endDecisions(({ place }) => !place || !taken.includes(place));
   }
 
+  /** Takes requests out of the queue, also those that are still being decided. */
+  private removeRequests(isRemoved: (place: RequestPlace) => boolean): void {
+    const removed = this.requests.filter(isRemoved);
+    if (removed.length === 0) return;
+    this.requests = this.requests.filter((place) => !removed.includes(place));
+    this.endDecisions(({ place }) => place !== null && removed.includes(place));
+  }
+
   /** Makes sure that nothing more is reported about these requests. */
   private endDecisions(isEnded: (decisions: RequestDecisions) => boolean): void {
     for (const decisions of this.sampled.values()) {
@@ -574,7 +582,7 @@ export class FlagReports {
     ];
     for (const sendBatch of batches) {
       this.lose(({ since }) => isOver(since, GIVE_UP_MS));
-      this.requests = this.requests.filter(({ since }) => !isOver(since, GIVE_UP_REQUEST_MS));
+      this.removeRequests(({ since }) => isOver(since, GIVE_UP_REQUEST_MS));
       const failure = await sendBatch();
       onResult(failure?.error ?? null);
       if (failure) {
@@ -608,7 +616,7 @@ export class FlagReports {
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
     const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== environment;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
-    this.requests = this.requests.filter(({ flag }) => reporting?.requests.has(flag));
+    this.removeRequests(({ flag }) => !reporting?.requests.has(flag));
   }
 
   /** Sends what `eventsOf` returns right before it, together with how many events are lost. */
