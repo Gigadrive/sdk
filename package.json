@@ -22,12 +22,14 @@
     "lint:fix": "eslint --cache --fix --ext .ts,.tsx,.js,.jsx .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:flag-evaluator-package": "node scripts/verify-flag-evaluator-package.mjs",
     "test:nextjs-canary-image": "node scripts/generate-nextjs-canary-image.mjs --check",
     "test:watch": "vitest",
     "typecheck": "turbo run typecheck"
   },
   "devDependencies": {
     "@changesets/cli": "^2.30.0",
+    "@edge-runtime/vm": "^5.0.0",
     "@eslint/eslintrc": "^3.3.5",
     "@eslint/js": "^9.39.4",
     "@local/tsup": "workspace:*",

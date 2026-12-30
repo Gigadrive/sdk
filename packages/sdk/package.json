@@ -19,6 +19,12 @@
       "require": "./dist/database.js",
       "import": "./dist/database.mjs"
     },
+    "./flags/evaluator": {
+      "types": "./dist/flags/evaluator.d.ts",
+      "require": "./dist/flags/evaluator.js",
+      "import": "./dist/flags/evaluator.mjs"
+    },
+    "./fixtures/flags/v1/*.json": "./fixtures/flags/v1/*.json",
     "./workflows": {
       "types": "./dist/workflows.d.ts",
       "require": "./dist/workflows.js",
@@ -29,7 +35,8 @@
   "module": "dist/index.mjs",
   "types": "dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "fixtures"
   ],
   "scripts": {
     "build": "rm -rf dist && tsup",

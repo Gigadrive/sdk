@@ -1,0 +1,2250 @@
+{
+  "version": 1,
+  "snapshot": {
+    "version": 1,
+    "scope": "scope-test",
+    "epoch": 1,
+    "revision": 42,
+    "segments": [
+      {
+        "id": "beta",
+        "version": 1,
+        "unit": "organization",
+        "conditions": [
+          {
+            "op": "unit_in",
+            "values": ["org-beta", "org-both"]
+          }
+        ]
+      },
+      {
+        "id": "beta",
+        "version": 2,
+        "unit": "organization",
+        "conditions": [
+          {
+            "op": "unit_in",
+            "values": ["org-beta-2"]
+          }
+        ]
+      },
+      {
+        "id": "big-pro",
+        "version": 1,
+        "unit": "organization",
+        "conditions": [
+          {
+            "op": "equals",
+            "attribute": "plan",
+            "value": "pro"
+          },
+          {
+            "op": "gte",
+            "attribute": "seats",
+            "value": 50
+          }
+        ]
+      }
+    ],
+    "flags": [
+      {
+        "key": "off-flag",
+        "id": "id-off-flag",
+        "state": "off",
+        "type": "boolean",
+        "unit": "organization",
+        "variations": [
+          {
+            "id": "on",
+            "value": true
+          },
+          {
+            "id": "off",
+            "value": false
+          }
+        ],
+        "offVariation": "off",
+        "defaultVariation": "on",
+        "deny": ["org-denied"],
+        "allow": [
+          {
+            "id": "allow",
+            "units": ["org-1"],
+            "variation": "on"
+          }
+        ],
+        "testGrants": [
+          {
+            "id": "grant",
+            "unitId": "org-1",
+            "variation": "on",
+            "expiresAt": 1800000000001
+          }
+        ],
+        "rules": [
+          {
+            "id": "rule",
+            "conditions": [
+              {
+                "op": "unit_in",
+                "values": ["org-1"]
+              }
+            ],
+            "variation": "on"
+          }
+        ],
+        "rollout": null
+      },
+      {
+        "key": "dashboard",
+        "id": "id-dashboard",
+        "state": "on",
+        "type": "boolean",
+        "unit": "organization",
+        "variations": [
+          {
+            "id": "on",
+            "value": true
+          },
+          {
+            "id": "off",
+            "value": false
+          }
+        ],
+        "offVariation": "off",
+        "defaultVariation": "off",
+        "deny": ["org-denied", "org-both"],
+        "allow": [
+          {
+            "id": "allow-1",
+            "units": ["org-allowed", "org-denied"],
+            "variation": "on"
+          },
+          {
+            "id": "allow-2",
+            "units": ["org-allowed"],
+            "variation": "off"
+          }
+        ],
+        "testGrants": [
+          {
+            "id": "grant-expired",
+            "unitId": "org-test",
+            "variation": "off",
+            "expiresAt": 1799999999999
+          },
+          {
+            "id": "grant-live",
+            "unitId": "org-test",
+            "variation": "on",
+            "expiresAt": 1800000001000
+          },
+          {
+            "id": "grant-denied",
+            "unitId": "org-denied",
+            "variation": "on",
+            "expiresAt": 1800000001000
+          },
+          {
+            "id": "grant-allowed",
+            "unitId": "org-allowed",
+            "variation": "off",
+            "expiresAt": 1800000001000
+          }
+        ],
+        "rules": [
+          {
+            "id": "beta",
+            "conditions": [
+              {
+                "op": "segment",
+                "id": "beta",
+                "version": 1
+              }
+            ],
+            "variation": "on"
+          },
+          {
+            "id": "beta-2",
+            "conditions": [
+              {
+                "op": "segment",
+                "id": "beta",
+                "version": 2
+              }
+            ],
+            "variation": "on"
+          },
+          {
+            "id": "big-pro",
+            "conditions": [
+              {
+                "op": "segment",
+                "id": "big-pro",
+                "version": 1
+              }
+            ],
+            "variation": "on"
+          }
+        ],
+        "rollout": null
+      },
+      {
+        "key": "attributes",
+        "id": "id-attributes",
+        "state": "on",
+        "type": "string",
+        "unit": "organization",
+        "variations": [
+          {
+            "id": "none",
+            "value": "none"
+          },
+          {
+            "id": "text",
+            "value": "text"
+          },
+          {
+            "id": "number",
+            "value": "number"
+          },
+          {
+            "id": "flag",
+            "value": "flag"
+          },
+          {
+            "id": "list",
+            "value": "list"
+          },
+          {
+            "id": "lt",
+            "value": "lt"
+          },
+          {
+            "id": "lte",
+            "value": "lte"
+          },
+          {
+            "id": "gt",
+            "value": "gt"
+          }
+        ],
+        "offVariation": "none",
+        "defaultVariation": "none",
+        "deny": [],
+        "allow": [],
+        "testGrants": [],
+        "rules": [
+          {
+            "id": "text",
+            "conditions": [
+              {
+                "op": "equals",
+                "attribute": "plan",
+                "value": "1"
+              }
+            ],
+            "variation": "text"
+          },
+          {
+            "id": "number",
+            "conditions": [
+              {
+                "op": "equals",
+                "attribute": "plan",
+                "value": 1
+              }
+            ],
+            "variation": "number"
+          },
+          {
+            "id": "flag",
+            "conditions": [
+              {
+                "op": "equals",
+                "attribute": "plan",
+                "value": true
+              }
+            ],
+            "variation": "flag"
+          },
+          {
+            "id": "list",
+            "conditions": [
+              {
+                "op": "in",
+                "attribute": "country",
+                "values": ["DE", "caf\u00e9", 7, false]
+              }
+            ],
+            "variation": "list"
+          },
+          {
+            "id": "lt",
+            "conditions": [
+              {
+                "op": "lt",
+                "attribute": "age",
+                "value": 10
+              }
+            ],
+            "variation": "lt"
+          },
+          {
+            "id": "lte",
+            "conditions": [
+              {
+                "op": "lte",
+                "attribute": "age",
+                "value": 10
+              }
+            ],
+            "variation": "lte"
+          },
+          {
+            "id": "gt",
+            "conditions": [
+              {
+                "op": "gt",
+                "attribute": "age",
+                "value": 99.5
+              }
+            ],
+            "variation": "gt"
+          },
+          {
+            "id": "inherited",
+            "conditions": [
+              {
+                "op": "equals",
+                "attribute": "constructor",
+                "value": "x"
+              }
+            ],
+            "variation": "text"
+          }
+        ],
+        "rollout": null
+      },
+      {
+        "key": "rollout",
+        "id": "flag-rollout",
+        "state": "on",
+        "type": "boolean",
+        "unit": "organization",
+        "variations": [
+          {
+            "id": "on",
+            "value": true
+          },
+          {
+            "id": "off",
+            "value": false
+          }
+        ],
+        "offVariation": "off",
+        "defaultVariation": "off",
+        "deny": [],
+        "allow": [],
+        "testGrants": [],
+        "rules": [],
+        "rollout": {
+          "id": "ramp",
+          "allocationId": "alloc-1",
+          "conditions": [],
+          "basisPoints": 1000,
+          "split": [
+            {
+              "variation": "on",
+              "weight": 10000
+            }
+          ]
+        }
+      },
+      {
+        "key": "experiment",
+        "id": "flag-rollout-2",
+        "state": "on",
+        "type": "string",
+        "unit": "organization",
+        "variations": [
+          {
+            "id": "control",
+            "value": "old"
+          },
+          {
+            "id": "a",
+            "value": "new-a"
+          },
+          {
+            "id": "b",
+            "value": "new-b"
+          }
+        ],
+        "offVariation": "control",
+        "defaultVariation": "control",
+        "deny": [],
+        "allow": [],
+        "testGrants": [],
+        "rules": [],
+        "rollout": {
+          "id": "exp",
+          "allocationId": "alloc-1",
+          "conditions": [
+            {
+              "op": "equals",
+              "attribute": "plan",
+              "value": "pro"
+            }
+          ],
+          "basisPoints": 10000,
+          "split": [
+            {
+              "variation": "a",
+              "weight": 5000
+            },
+            {
+              "variation": "b",
+              "weight": 5000
+            }
+          ]
+        }
+      },
+      {
+        "key": "per-user",
+        "id": "id-per-user",
+        "state": "on",
+        "type": "boolean",
+        "unit": "user",
+        "variations": [
+          {
+            "id": "on",
+            "value": true
+          },
+          {
+            "id": "off",
+            "value": false
+          }
+        ],
+        "offVariation": "off",
+        "defaultVariation": "on",
+        "deny": [],
+        "allow": [],
+        "testGrants": [],
+        "rules": [
+          {
+            "id": "me",
+            "conditions": [
+              {
+                "op": "unit_in",
+                "values": ["user-1"]
+              }
+            ],
+            "variation": "off"
+          }
+        ],
+        "rollout": null
+      },
+      {
+        "key": "retired",
+        "id": "id-retired",
+        "state": "archived"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "off wins over allow, grant and rule",
+      "edits": [],
+      "key": "off-flag",
+      "fallback": true,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "off",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "off wins over a missing unit",
+      "edits": [],
+      "key": "off-flag",
+      "fallback": true,
+      "context": {
+        "units": {},
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "off",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "missing unit gets the default, not the fallback",
+      "edits": [{ "path": ["flags", 1, "defaultVariation"], "value": "on" }],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {},
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "missing_unit",
+        "variation": "on",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a unit of another kind is a missing unit",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "user": "org-allowed"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "missing_unit",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an empty unit is a missing unit",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": ""
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "missing_unit",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a unit above 256 bytes is a missing unit",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "missing_unit",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "deny wins over allow and a live grant",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": true,
+      "context": {
+        "units": {
+          "organization": "org-denied"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "denied",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "deny wins over the beta segment",
+      "edits": [{ "path": ["flags", 1, "defaultVariation"], "value": "on" }],
+      "key": "dashboard",
+      "fallback": true,
+      "context": {
+        "units": {
+          "organization": "org-both"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "denied",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the first allow entry wins, also over a live grant",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-allowed"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "allowed",
+        "variation": "on",
+        "rule": "allow-1",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an expired grant is skipped for a live one",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-test"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "test_grant",
+        "variation": "on",
+        "rule": "grant-live",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a grant still applies one millisecond before it expires",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-test"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000999,
+      "expected": {
+        "value": true,
+        "reason": "test_grant",
+        "variation": "on",
+        "rule": "grant-live",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a grant is expired at its expiry",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-test"
+        },
+        "attributes": {}
+      },
+      "now": 1800000001000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a negative time expires every grant",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-test"
+        },
+        "attributes": {}
+      },
+      "now": -1,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a segment matches by unit",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-beta"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rule",
+        "variation": "on",
+        "rule": "beta",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a rule uses the segment version it names",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-beta-2"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rule",
+        "variation": "on",
+        "rule": "beta-2",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "all conditions of a segment have to match",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "pro",
+          "seats": 50
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rule",
+        "variation": "on",
+        "rule": "big-pro",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "one failing condition rejects the segment",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "pro",
+          "seats": 49
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a missing attribute does not match",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the string 1 equals only the string",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "1"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "text",
+        "reason": "rule",
+        "variation": "text",
+        "rule": "text",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the number 1 equals only the number",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": 1
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "number",
+        "reason": "rule",
+        "variation": "number",
+        "rule": "number",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "true equals only the boolean",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": true
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "flag",
+        "reason": "rule",
+        "variation": "flag",
+        "rule": "flag",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "equality is case-sensitive and does not trim",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "1 "
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership matches a string",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": "DE"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "list",
+        "reason": "rule",
+        "variation": "list",
+        "rule": "list",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership is case-sensitive",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": "de"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership matches composed Unicode",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": "caf\u00e9"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "list",
+        "reason": "rule",
+        "variation": "list",
+        "rule": "list",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership does not normalize Unicode",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": "cafe\u0301"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership matches a number",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": 7
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "list",
+        "reason": "rule",
+        "variation": "list",
+        "rule": "list",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership does not coerce",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": "7"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "membership matches false",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": false
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "list",
+        "reason": "rule",
+        "variation": "list",
+        "rule": "list",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "zero is not false",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": 0
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "less than",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": 9.99
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "lt",
+        "reason": "rule",
+        "variation": "lt",
+        "rule": "lt",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the first matching rule wins",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": 10
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "lte",
+        "reason": "rule",
+        "variation": "lte",
+        "rule": "lte",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "greater than excludes the bound",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": 99.5
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "greater than",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": 99.6
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "gt",
+        "reason": "rule",
+        "variation": "gt",
+        "rule": "gt",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a numeric string is not ordered",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": "5"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a boolean is not ordered",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "age": false
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a wrong type, as a list, never matches",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "country": ["DE"]
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "null never matches",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": null
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an inherited property is not an attribute",
+      "edits": [],
+      "key": "attributes",
+      "fallback": "fallback",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "none",
+        "reason": "default",
+        "variation": "none",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "0 basis points, bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 0
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-408"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": 0,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "1 basis points, bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 1
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-408"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 0,
+        "variantBucket": 933,
+        "revision": 42
+      }
+    },
+    {
+      "name": "1 basis points, bucket 1",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 1
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1956"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": 1,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "1000 basis points, bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 1000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-408"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 0,
+        "variantBucket": 933,
+        "revision": 42
+      }
+    },
+    {
+      "name": "1000 basis points, bucket 999",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 1000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-22016"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 999,
+        "variantBucket": 6749,
+        "revision": 42
+      }
+    },
+    {
+      "name": "1000 basis points, bucket 1000",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 1000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-5954"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": 1000,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "2000 basis points, bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 2000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-408"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 0,
+        "variantBucket": 933,
+        "revision": 42
+      }
+    },
+    {
+      "name": "2000 basis points, bucket 999",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 2000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-22016"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 999,
+        "variantBucket": 6749,
+        "revision": 42
+      }
+    },
+    {
+      "name": "2000 basis points, bucket 1000",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 2000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-5954"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 1000,
+        "variantBucket": 1220,
+        "revision": 42
+      }
+    },
+    {
+      "name": "2000 basis points, bucket 1999",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 2000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-940"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 1999,
+        "variantBucket": 748,
+        "revision": 42
+      }
+    },
+    {
+      "name": "2000 basis points, bucket 2000",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 2000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-14001"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": 2000,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "9999 basis points, bucket 9998",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 9999
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-18365"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 9998,
+        "variantBucket": 9633,
+        "revision": 42
+      }
+    },
+    {
+      "name": "9999 basis points, bucket 9999",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 9999
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-4064"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": 9999,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "10000 basis points, bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 10000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-408"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 0,
+        "variantBucket": 933,
+        "revision": 42
+      }
+    },
+    {
+      "name": "10000 basis points, bucket 9999",
+      "edits": [
+        {
+          "path": ["flags", 3, "rollout", "basisPoints"],
+          "value": 10000
+        }
+      ],
+      "key": "rollout",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-4064"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "rollout",
+        "variation": "on",
+        "rule": "ramp",
+        "bucket": 9999,
+        "variantBucket": 6375,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an ineligible unit is not bucketed",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "free"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "old",
+        "reason": "default",
+        "variation": "control",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the variant bucket splits enrolled units: org-1",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 239,
+        "variantBucket": 3442,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the variant bucket splits enrolled units: org-2",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-2"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 695,
+        "variantBucket": 6039,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the variant bucket splits enrolled units: org-3",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-3"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 595,
+        "variantBucket": 9449,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the variant bucket splits enrolled units: \u7528\u6237",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "\u7528\u6237"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 5438,
+        "variantBucket": 1752,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a user flag targets the user, not the organization",
+      "edits": [],
+      "key": "per-user",
+      "fallback": false,
+      "context": {
+        "units": {
+          "user": "user-1",
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "rule",
+        "variation": "off",
+        "rule": "me",
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a configured default can be on",
+      "edits": [],
+      "key": "per-user",
+      "fallback": false,
+      "context": {
+        "units": {
+          "user": "user-2"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "default",
+        "variation": "on",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an unknown key returns the fallback",
+      "edits": [],
+      "key": "nope",
+      "fallback": true,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "unknown_flag",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a prototype key is unknown",
+      "edits": [],
+      "key": "__proto__",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "unknown_flag",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "an archived flag returns the fallback",
+      "edits": [],
+      "key": "retired",
+      "fallback": true,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": true,
+        "reason": "archived_flag",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a string fallback does not read a boolean flag",
+      "edits": [],
+      "key": "dashboard",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-allowed"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "x",
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a boolean fallback does not read a string flag",
+      "edits": [],
+      "key": "experiment",
+      "fallback": false,
+      "context": {
+        "units": {
+          "organization": "org-1"
+        },
+        "attributes": {}
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "type_mismatch",
+        "variation": null,
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    },
+    {
+      "name": "even split, variant bucket 4999",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-6848"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 4509,
+        "variantBucket": 4999,
+        "revision": 42
+      }
+    },
+    {
+      "name": "even split, variant bucket 5000",
+      "edits": [],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-7942"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 3538,
+        "variantBucket": 5000,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a zero weight gets nobody, variant bucket 0",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-8557"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-a",
+        "reason": "rollout",
+        "variation": "a",
+        "rule": "exp",
+        "bucket": 8614,
+        "variantBucket": 0,
+        "revision": 42
+      }
+    },
+    {
+      "name": "a zero weight between two entries gets nobody, variant bucket 1",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-374"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 8184,
+        "variantBucket": 1,
+        "revision": 42
+      }
+    },
+    {
+      "name": "the last entry gets variant bucket 9999",
+      "edits": [
+        {
+          "path": ["flags", 4, "rollout", "split"],
+          "value": [
+            {
+              "variation": "b",
+              "weight": 0
+            },
+            {
+              "variation": "a",
+              "weight": 1
+            },
+            {
+              "variation": "control",
+              "weight": 0
+            },
+            {
+              "variation": "b",
+              "weight": 9999
+            }
+          ]
+        }
+      ],
+      "key": "experiment",
+      "fallback": "x",
+      "context": {
+        "units": {
+          "organization": "org-6923"
+        },
+        "attributes": {
+          "plan": "pro"
+        }
+      },
+      "now": 1800000000000,
+      "expected": {
+        "value": "new-b",
+        "reason": "rollout",
+        "variation": "b",
+        "rule": "exp",
+        "bucket": 9306,
+        "variantBucket": 9999,
+        "revision": 42
+      }
+    },
+    {
+      "name": "attributes that are a list count as empty",
+      "edits": [
+        {
+          "path": ["flags", 1, "rules"],
+          "value": [
+            { "id": "first", "conditions": [{ "op": "equals", "attribute": "0", "value": "pro" }], "variation": "on" }
+          ]
+        },
+        { "path": ["flags", 1, "rollout"], "value": null }
+      ],
+      "key": "dashboard",
+      "fallback": true,
+      "context": { "units": { "organization": "org-408" }, "attributes": ["pro"] },
+      "now": 1800000000000,
+      "expected": {
+        "value": false,
+        "reason": "default",
+        "variation": "off",
+        "rule": null,
+        "bucket": null,
+        "variantBucket": null,
+        "revision": 42
+      }
+    }
+  ]
+}
