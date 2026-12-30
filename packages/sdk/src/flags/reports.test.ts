@@ -1322,6 +1322,24 @@ describe('requests', () => {
     expect(api.taken()).toMatchObject([{ id }]);
   });
 
+  it('are not taken twice when so many are known that the first ones are forgotten', async () => {
+    vi.resetModules();
+    const { FlagReports } = await import('./reports');
+    const reports = new FlagReports({
+      read: () => Promise.reject(new Error('Not needed')),
+      freshReporting: undefined,
+      post: () => Promise.reject(new Error('Not needed')),
+    });
+    const handlers = { background: () => false, onResult: () => {} };
+    const first = requestId(0);
+    for (let index = 0; index <= 10_000; index++) {
+      reports.decides(`flag-${Math.floor(index / 100)}`, requestId(index))?.(null, handlers);
+    }
+    await pass(10 * SECOND);
+    expect(reports.decides('flag-0', first)).toBeNull();
+    expect(reports.decides('flag-0', requestId(0))).not.toBeNull();
+  });
+
   it('have their chance whatever the clock of the process says', async () => {
     const api = watching();
     const { flags } = withKey(api);
@@ -1452,7 +1470,25 @@ describe('requests', () => {
       expect(reported).toContain(last);
     });
 
-    it('give their places back when a decision throws', async () => {
+    it('stay in the sample until a decision can be reported', async () => {
+      const api = watchingObjects();
+      const { flags } = withKey(api);
+      const context = await controlUser(flags);
+      for (let index = 0; index < 99; index++) {
+        await (await flags.forRequest(context, { requestId: requestId(index) })).decide('layout', { size: 0 });
+      }
+      const last = requestId(99);
+      await (await flags.forRequest(context, { requestId: last })).decide('layout', { title: '' });
+      await (await flags.forRequest(context, { requestId: requestId(100) })).decide('layout', { size: 0 });
+      // With the other variation, the layout would have been enough.
+      await (await flags.forRequest(context, { requestId: last })).decide('layout', { size: 0 });
+      await flags.flush();
+      const reported = api.taken().map((event) => event.id);
+      expect(reported).toHaveLength(100);
+      expect(reported).toContain(last);
+    });
+
+    it('give their places in the queue back when a decision throws', async () => {
       const api = watchingObjects();
       const { flags } = withKey(api);
       const context = await controlUser(flags);
@@ -1464,6 +1500,7 @@ describe('requests', () => {
       for (let index = 0; index < 600; index++) {
         const request = await flags.forRequest(context, { requestId: requestId(index) });
         await expect(request.decide('layout', broken)).rejects.toThrow('Not now');
+        if (index % 100 === 99) await pass(10 * SECOND);
       }
       await (await flags.forRequest(context, { requestId: REQUEST })).decide('layout', { size: 0 });
       await flags.flush();

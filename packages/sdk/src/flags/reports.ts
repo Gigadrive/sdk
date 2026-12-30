@@ -129,7 +129,7 @@ interface Queued {
   knownMs: number;
 }
 
-/** How many requests of a flag have a place, since when. */
+/** How many requests of a flag were taken since when. */
 interface Sample {
   readonly from: Moment;
   size: number;
@@ -138,11 +138,12 @@ interface Sample {
 /** The decisions about one request and flag. */
 interface RequestDecisions {
   readonly since: Moment;
-  readonly sample: Sample;
-  /** What each one has to report, in the order in which they began, and `undefined` for one that is being made. */
+  /**
+   * What each one has to report, in the order in which they began, and `undefined` for one that is being made. It is
+   * empty when none is.
+   */
   readonly reports: (RequestReport | null | undefined)[];
-  /** Until one is reported, or none can be. */
-  isOpen: boolean;
+  isReported: boolean;
 }
 
 const isOver = (from: Moment, ms: number): boolean => (elapsedSince(from) ?? ms) >= ms;
@@ -299,9 +300,9 @@ export class FlagReports {
   private failures = 0;
   /** The running sample of each flag. */
   private readonly samples = new Map<string, Sample>();
-  /** The requests with a place, for as long as the API takes reports about them, in the order in which they came. */
-  private readonly decided = new Map<string, RequestDecisions>();
-  /** When the latest request without a place began, by flag, and when it asked. */
+  /** The requests in the samples, for as long as the API takes reports about them, in the order in which they came. */
+  private readonly sampled = new Map<string, RequestDecisions>();
+  /** When the latest request that was left out began, by flag, and when it asked. */
   private readonly refused = new Map<string, { readonly start: number; readonly at: Moment }>();
   /** Places in the queue for requests that are being decided. */
   private reserved = 0;
@@ -362,58 +363,62 @@ export class FlagReports {
   }
 
   /**
-   * Hears that a percentage is about to decide for a request, and keeps a place for its report while it is one of the
-   * first ones. The place is taken before the decision, because one for the default takes less time than the others and
-   * would come first. Returns what takes the report, or null for a decision that turned out to have none. Returns null
-   * when the request is reported already, or without a place, which is no loss.
+   * Hears that a percentage is about to decide for a request, and takes the request into the sample while it is one of
+   * the first ones. That happens before the decision and whatever comes of it, because otherwise requests with one
+   * variation would be in the sample more often. Returns what takes the report, or null for a decision that turned out
+   * to have none. Returns null when the request is reported already, or is not in the sample, which is no loss.
    */
   decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
-    const key = id + flag;
     // Several readers can be about the same request, for example of a layout and a page.
-    const decisions = this.decided.get(key) ?? this.place(flag, id);
-    if (!decisions?.isOpen) return null;
-    const { reports, sample } = decisions;
+    const decisions = this.sampled.get(id + flag) ?? this.sample(flag, id);
+    if (!decisions || decisions.isReported) return null;
+    const { reports } = decisions;
+    if (reports.length === 0) this.reserved++;
     const index = reports.push(undefined) - 1;
     return (report, handlers) => {
+      if (decisions.isReported) return;
       reports[index] = report;
       // A request can be in one group only, so the first decision counts, unless it turns out to have no report.
       const first = reports.find((one) => one !== null);
-      if (!decisions.isOpen || (!first && reports.includes(undefined))) return;
-      decisions.isOpen = false;
+      if (!first && reports.includes(undefined)) return;
       this.reserved--;
-      if (first) return this.add(first, handlers);
-      sample.size--;
-      if (this.decided.get(key) === decisions) this.decided.delete(key);
+      // Another decision can still follow, for example one of the page with a fallback that fits.
+      reports.length = 0;
+      if (!first) return;
+      decisions.isReported = true;
+      this.add(first, handlers);
     };
   }
 
-  /** Takes a place for a request that nothing was decided for yet. */
-  private place(flag: string, id: string): RequestDecisions | null {
+  /** Takes a request into the sample that nothing was decided for yet, or returns null. */
+  private sample(flag: string, id: string): RequestDecisions | null {
     const start = startOf(id);
     const refused = this.refused.get(flag);
-    // One that began before the last one without a place gets none, also when it asks for the first time. Otherwise those
-    // that take longer would have more chances, for example when a layout and a page ask one after the other. Only IDs
-    // are compared, because the clock here can be another one than the clock of whoever gave them.
+    // One that began before the last one that was left out is left out too, also when it asks for the first time.
+    // Otherwise those that take longer would have more chances, for example when a layout and a page ask one after the
+    // other. Only IDs are compared, because the clock here can be another one than the clock of whoever gave them.
     if (refused && start <= refused.start && !isOver(refused.at, GIVE_UP_REQUEST_MS)) return null;
     for (const [known, { from }] of this.samples) if (isOver(from, REQUESTS_MS)) this.samples.delete(known);
-    const sample = this.samples.get(flag) ?? { from: moment(), size: 0 };
-    if (sample.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) {
+    const running = this.samples.get(flag) ?? { from: moment(), size: 0 };
+    if (running.size >= REQUESTS_AT_ONCE || this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS) {
       this.refuse(flag, start);
       return null;
     }
-    this.samples.set(flag, sample);
-    sample.size++;
-    this.reserved++;
-    for (const [known, { since }] of this.decided) {
-      if (this.decided.size < MAX_KNOWN && !isOver(since, GIVE_UP_REQUEST_MS)) break;
-      this.decided.delete(known);
+    this.samples.set(flag, running);
+    running.size++;
+    for (const [known, { since }] of this.sampled) {
+      const isOld = isOver(since, GIVE_UP_REQUEST_MS);
+      if (!isOld && this.sampled.size < MAX_KNOWN) break;
+      // Nobody knows any more whether it is reported.
+      if (!isOld) this.refuse(known.slice(id.length), startOf(known));
+      this.sampled.delete(known);
     }
-    const decisions: RequestDecisions = { since: moment(), sample, reports: [], isOpen: true };
-    this.decided.set(id + flag, decisions);
+    const decisions: RequestDecisions = { since: moment(), reports: [], isReported: false };
+    this.sampled.set(id + flag, decisions);
     return decisions;
   }
 
-  /** Remembers the latest request without a place, for as long as the API takes reports about it. */
+  /** Remembers the latest request that was left out, for as long as the API takes reports about it. */
   private refuse(flag: string, start: number): void {
     for (const [known, { at }] of this.refused) {
       if (isOver(at, GIVE_UP_REQUEST_MS)) this.refused.delete(known);
