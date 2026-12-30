@@ -191,6 +191,7 @@ export type {
 export { FlagsResource } from './flags';
 export type {
   ArchiveFlagInput,
+  CreateFlagExperimentInput,
   CreateFlagInput,
   CreateFlagSegmentInput,
   Flag,
@@ -200,6 +201,12 @@ export type {
   FlagEnvironment,
   FlagEnvironmentOptions,
   FlagEnvironmentRules,
+  FlagExperiment,
+  FlagExperimentInterval,
+  FlagExperimentPlan,
+  FlagExperimentResult,
+  FlagExperimentStart,
+  FlagExperimentSummary,
   FlagKey,
   FlagKeyWithSecret,
   FlagPage,
@@ -219,6 +226,7 @@ export type {
   FlagServing,
   FlagType,
   FlagVariation,
+  LaunchFlagExperimentInput,
   ListFlagsQuery,
   PreviewFlagInput,
   PublishFlagDraftInput,
@@ -227,6 +235,7 @@ export type {
   SaveFlagDraftInput,
   SaveFlagSegmentInput,
   StartFlagScheduleInput,
+  UpdateFlagExperimentInput,
   UpdateFlagInput,
 } from './flags';
 

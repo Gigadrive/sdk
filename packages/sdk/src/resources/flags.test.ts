@@ -214,6 +214,40 @@ describe('FlagsResource', () => {
     ]);
   });
 
+  it('plans, launches and ends experiments', async () => {
+    const plan = {
+      hypothesis: 'More people order.',
+      metric: 'order',
+      control: 'off',
+      source: 'server',
+      days: 14,
+      windowMinutes: 1440,
+      minimumUnits: 4000,
+    } as const;
+    const experiment = { id: 'e 1', changeId: 'c1', status: 'draft' };
+    const seen = { changeId: 'c1' };
+    http.get.mockResolvedValue(experiment);
+    http.post.mockResolvedValue(experiment);
+    await flags.listExperiments('new-checkout', where);
+    await expect(flags.getExperiment('new-checkout', 'e 1', { version: 2 }, where)).resolves.toEqual(experiment);
+    await expect(flags.createExperiment('new-checkout', { name: 'Checkout', plan }, where)).resolves.toEqual(
+      experiment
+    );
+    await flags.updateExperiment('new-checkout', 'e 1', { ...seen, name: 'Checkout', plan }, where);
+    await flags.launchExperiment('new-checkout', 'e 1', { ...base, ...seen, idempotencyKey: 'once' }, where);
+    await flags.stopExperiment('new-checkout', 'e 1', seen, where);
+    await flags.archiveExperiment('new-checkout', 'e 1', seen, where);
+    const one = `${RULES}/experiments/e%201`;
+    expect(http.get.mock.calls).toEqual([[`${RULES}/experiments`], [one, { query: { version: 2 } }]]);
+    expect(http.patch.mock.calls).toEqual([[one, { ...seen, name: 'Checkout', plan }]]);
+    expect(http.post.mock.calls).toEqual([
+      [`${RULES}/experiments`, { name: 'Checkout', plan }],
+      [`${one}/launch`, { ...base, ...seen, idempotencyKey: 'once' }],
+      [`${one}/stop`, seen],
+      [`${one}/archive`, seen],
+    ]);
+  });
+
   it('goes through all pages, also when the last one names no cursor with null', async () => {
     http.get
       .mockResolvedValueOnce({ items: [{ key: 'a' }], nextCursor: 'a' })
