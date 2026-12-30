@@ -1,7 +1,7 @@
 /** Above any correction that a running clock gets. */
 const TOLERANCE_MS = 60_000;
-/** The clocks drift apart by less than this between two looks at them, unless something happened to one. */
-const DRIFT_MS = 1_000;
+/** Reading both clocks is no more exact than this. A larger difference means that something happened to one. */
+const PRECISION_MS = 10;
 
 /** A time that only this module can compare. */
 export interface Moment {
@@ -33,7 +33,7 @@ export const moment = (): Moment => {
     breaks++;
   }
   // From here on, a pause counts from now, whatever happened to the clock before.
-  if (Math.abs(byWall - bySteady) > DRIFT_MS || bySteady < 0) anchor = { wall, steady, counted };
+  if (Math.abs(byWall - bySteady) > PRECISION_MS || bySteady < 0) anchor = { wall, steady, counted };
   return { counted, breaks };
 };
 

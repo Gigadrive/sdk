@@ -347,6 +347,13 @@ interface Sources {
   readonly released: Map<string, WeakRef<FlagSource>>;
 }
 
+/** Forgets a credential once nobody holds its rules, unless somebody uses it again. */
+const unused = new FinalizationRegistry<{ readonly released: Sources['released']; readonly id: string }>(
+  ({ released, id }) => {
+    if (!released.get(id)?.deref()) released.delete(id);
+  }
+);
+
 /** Asks through the current global `fetch`, because frameworks replace it. */
 const globalFetch: typeof globalThis.fetch = (input, init) => globalThis.fetch(input, init);
 const sources = new WeakMap<typeof globalThis.fetch, Sources>();
@@ -378,18 +385,21 @@ export const flagSource = (
   let known = sources.get(fetch);
   if (!known) sources.set(fetch, (known = { kept: new Map(), released: new Map() }));
   const { kept, released } = known;
+  // The API reads client IDs in any case.
   const id = JSON.stringify(
-    'key' in credential ? [baseUrl, credential.key] : [baseUrl, credential.clientId, credential.clientSecret]
+    'key' in credential
+      ? [baseUrl, credential.key]
+      : [baseUrl, credential.clientId.toLowerCase(), credential.clientSecret]
   );
   const source = kept.get(id) ?? released.get(id)?.deref() ?? new FlagSource(baseUrl, credential, uncached(fetch));
   released.delete(id);
   kept.delete(id);
   kept.set(id, source);
   if (kept.size > MAX_SOURCES) {
-    for (const [unused, reference] of released) if (!reference.deref()) released.delete(unused);
     const [oldest, least] = [...kept][0];
     kept.delete(oldest);
     released.set(oldest, new WeakRef(least));
+    unused.register(least, { released, id: oldest });
   }
   return source;
 };

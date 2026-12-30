@@ -307,6 +307,18 @@ describe('credentials', () => {
     expect(await pinned.boolean('new-checkout', false)).toBe(false);
   });
 
+  it('ends the access of a Function for every spelling of its client ID', async () => {
+    const api = createApi({ expiresAt: null });
+    const functionOf = (clientId: string) =>
+      createFlags({ clientId, clientSecret: 's', fetch: api.fetch, onError: () => undefined });
+    const pinned = await functionOf('0190a5b2-0000-7000-9000-00000000000a').forRequest(ANN);
+    expect(await pinned.boolean('new-checkout', false)).toBe(true);
+    api.onRules = () => problem(403, 'access_not_granted');
+    sleep(15 * SECOND);
+    await functionOf('0190A5B2-0000-7000-9000-00000000000A').boolean('new-checkout', false, ANN);
+    expect(await pinned.boolean('new-checkout', false)).toBe(false);
+  });
+
   it('returns fallbacks when the address in the environment cannot work', async () => {
     vi.stubEnv('GIGADRIVE_API_BASE_URL', 'https://a b');
     vi.stubGlobal('fetch', async (input: string) => new Request(input) && Response.json({}));
@@ -482,6 +494,18 @@ describe('freshness', () => {
     await wait(HOUR - SECOND);
     expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
     await wait(SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
+  it('counts a small correction before a sleep in full', async () => {
+    const api = createApi();
+    const { checkout } = withKey(api);
+    await checkout();
+    api.onRules = () => problem(503);
+    await pass(23 * HOUR);
+    sleep(-900);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'stale' });
+    sleep(HOUR);
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
   });
 
