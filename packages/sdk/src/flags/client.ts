@@ -4,7 +4,7 @@ import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './clie
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   copyContext,
-  evaluateFlag,
+  evaluateWithUnit,
   type FlagContext,
   type FlagDecision,
   type FlagDecisionReason,
@@ -256,18 +256,20 @@ const readClientFlags = (clientFlags: FlagsOptions['clientFlags'] = {}): Readonl
     );
   });
 
+/** Which credential decided what a receipt is about. Its environment may not be the one of the next credential. */
+const origins = new WeakMap<FlagReceipt, NonNullable<ReturnType<typeof flagSource>>>();
+
 /** Who has to be exposed for an experiment to count a decision, and to what. */
 const receiptOf = (
   { flags, epoch }: DecodedFlagSnapshot,
   key: string,
   { reason, variation }: FlagDecision<FlagValue>,
-  units: FlagContext['units']
+  unitId: string | null
 ): FlagReceipt | null => {
-  if (reason !== 'rollout' || variation === null) return null;
+  if (reason !== 'rollout' || variation === null || unitId === null) return null;
   const flag = flags.find((entry) => entry.key === key);
-  const id = flag && flag.state !== 'archived' ? units?.[flag.unit] : undefined;
-  if (!flag || flag.state !== 'on' || !flag.rollout || id === undefined) return null;
-  return { flag: key, unit: { kind: flag.unit, id }, epoch, allocation: flag.rollout.allocationId, variation };
+  if (flag?.state !== 'on' || !flag.rollout) return null;
+  return { flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation: flag.rollout.allocationId, variation };
 };
 
 /** Logs a problem once, and again after it was over. */
@@ -394,14 +396,12 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
-      // Somebody can change the context while the percentage is calculated.
-      const asked = copyContext(context);
-      const decision =
-        usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context: asked, now: usable.now }));
+      const decided =
+        usable && (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
-      if (!decision || !after) {
+      if (!decided || !after) {
         return {
           value: fallback,
           reason: 'unavailable',
@@ -416,13 +416,10 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         };
       }
       const freshness = after.age < STALE_MS && problem === null ? 'live' : 'stale';
-      return {
-        ...decision,
-        revision: rules.revision,
-        freshness,
-        error: problem?.code ?? null,
-        receipt: freshness === 'live' ? receiptOf(rules.snapshot, key, decision, asked.units) : null,
-      };
+      const { decision, unitId } = decided;
+      const receipt = freshness === 'live' ? receiptOf(rules.snapshot, key, decision, unitId) : null;
+      if (receipt) origins.set(receipt, rules.access.source);
+      return { ...decision, revision: rules.revision, freshness, error: problem?.code ?? null, receipt };
     };
     return {
       // The evaluator returns a value of the type that the fallback has.
@@ -451,7 +448,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     defaultUnits: FlagContext['units'] = {}
   ): FlagReporter => {
     /** Adds what `make` returns, or tells that it is not valid when that is null. `undefined` is nothing to report. */
-    const add = (make: () => FlagReport | null | undefined) => {
+    const add = (make: () => FlagReport | null | undefined, sourceOf: () => ReturnType<typeof find> = find) => {
       let event: ReturnType<typeof make> = null;
       try {
         event = make();
@@ -459,21 +456,27 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         // Code without types can pass anything, and a report must never end what it reports about.
       }
       if (event === undefined) return;
-      const from = find();
+      const from = sourceOf();
       if (!from) return report(missing);
       if (!event) return tell(new FlagsError('invalid_report'), reportLogger);
       from.reports.add(event, handlers);
       for (const reports of reportsOf(from)) waiting.add(reports);
     };
     return {
-      exposed: (result, options = {}) =>
-        add(() => {
-          const { receipt } = result;
-          // Whoever lost the receipt has to know, so `undefined` is not the same.
-          if (receipt === null) return undefined;
-          const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
-          return origin && exposure && { kind: 'exposure', ...origin, ...exposure };
-        }),
+      exposed: (result, options = {}) => {
+        let decidedBy: ReturnType<typeof find> | undefined;
+        add(
+          () => {
+            const { receipt } = result;
+            // Whoever lost the receipt has to know, so `undefined` is not the same.
+            if (receipt === null) return undefined;
+            decidedBy = origins.get(receipt);
+            const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
+            return origin && exposure && { kind: 'exposure', ...origin, ...exposure };
+          },
+          () => decidedBy ?? find()
+        );
+      },
       converted: (metric, event) =>
         add(() => {
           const { id, units: { user, organization } = defaultUnits } = event;

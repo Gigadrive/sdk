@@ -35,7 +35,7 @@ export interface FlagReceipt {
 
 /**
  * Who saw that something happened: `server` for your own code, and `client` for what a browser or an app told it, which
- * anybody can make up. An experiment counts only the one that it was started with.
+ * anybody can make up. An experiment counts only `server`, unless it was started for `client`. Then it counts both.
  */
 export type FlagReportSource = 'server' | 'client';
 
@@ -127,7 +127,7 @@ const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): 
 /** What makes two exposures the same. Null for a conversion, whose ID says it. */
 const knownKey = (report: FlagReport): string | null =>
   report.kind === 'exposure'
-    ? JSON.stringify([report.epoch, report.allocation, report.unit.kind, report.unit.id, report.source])
+    ? JSON.stringify([report.flag, report.epoch, report.allocation, report.unit.kind, report.unit.id, report.source])
     : null;
 
 /** Whether it can be an ID in a report. */

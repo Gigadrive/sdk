@@ -113,19 +113,40 @@ const contextField = (context: unknown, field: keyof FlagContext): Record<string
   return isRecord(value) ? value : {};
 };
 
-/** A context of its own, with IDs that were read once. A getter could give another one to whoever reads it again. */
+/** What `read` returns, or undefined when it throws. The getter of a context can do anything. */
+const attempt = (read: () => unknown): unknown => {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+};
+
+/** A context of its own, with IDs that were read once. What cannot be read is left out, so only flags that need it notice. */
 export const copyContext = (context: unknown): FlagContext => {
-  const given = contextField(context, 'units');
-  const units = FLAG_UNIT_KINDS.filter((kind) => Object.hasOwn(given, kind)).map((kind) => [kind, given[kind]]);
-  return {
-    units: Object.fromEntries(units),
-    attributes: contextField(context, 'attributes') as FlagContext['attributes'],
-  };
+  const [given, attributes] = (['units', 'attributes'] as const).map((field) =>
+    attempt(() => contextField(context, field))
+  );
+  const units = FLAG_UNIT_KINDS.filter((kind) => isRecord(given) && Object.hasOwn(given, kind)).map((kind) => [
+    kind,
+    attempt(() => (given as Record<string, unknown>)[kind]),
+  ]);
+  return { units: Object.fromEntries(units), attributes: attributes as FlagContext['attributes'] };
+};
+
+/** The ID that a flag is decided for. Null when it needs none or gets none that is valid. */
+const unitIdOf = (flag: Live, context: unknown): string | null => {
+  if (flag.state === 'off') return null;
+  const units = contextField(context, 'units');
+  const unitId = Object.hasOwn(units, flag.unit) ? units[flag.unit] : undefined;
+  const isValid = typeof unitId === 'string' && unitId !== '' && isEncodable(unitId, FLAG_LIMITS.idBytes);
+  return isValid ? unitId : null;
 };
 
 /** Decides a live flag, or returns `null` when the runtime cannot hash. */
 const decide = async (
   flag: Live,
+  unitId: string | null,
   { snapshot, context, now }: Pick<EvaluateFlagInput<boolean>, 'snapshot' | 'context' | 'now'>
 ): Promise<Outcome | null> => {
   const outcome = (reason: FlagDecisionReason, variation: string, rule: string | null = null): Outcome => ({
@@ -137,12 +158,7 @@ const decide = async (
   });
 
   if (flag.state === 'off') return outcome('off', flag.offVariation);
-
-  const units = contextField(context, 'units');
-  const unitId = Object.hasOwn(units, flag.unit) ? units[flag.unit] : undefined;
-  if (typeof unitId !== 'string' || unitId === '' || !isEncodable(unitId, FLAG_LIMITS.idBytes)) {
-    return outcome('missing_unit', flag.defaultVariation);
-  }
+  if (unitId === null) return outcome('missing_unit', flag.defaultVariation);
   if (flag.deny.includes(unitId)) return outcome('denied', flag.offVariation);
 
   const allow = flag.allow.find((entry) => entry.units.includes(unitId));
@@ -198,6 +214,40 @@ const decide = async (
   return { ...outcome('rollout', share?.variation ?? flag.defaultVariation, rollout.id), bucket, variantBucket };
 };
 
+/** The same as `evaluateFlag`, with the ID that it used. Whoever reads the context again can get another one. */
+export const evaluateWithUnit = async (
+  input: EvaluateFlagInput<FlagValue>
+): Promise<{ readonly decision: FlagDecision<FlagValue>; readonly unitId: string | null }> => {
+  const { snapshot, key, fallback } = input;
+  const fallBack = (reason: FlagFallbackReason) => ({
+    decision: {
+      value: fallback,
+      reason,
+      variation: null,
+      rule: null,
+      bucket: null,
+      variantBucket: null,
+      revision: snapshot.revision,
+    },
+    unitId: null,
+  });
+
+  const flag = snapshot.flags.find((entry) => entry.key === key);
+  if (!flag) return fallBack('unknown_flag');
+  if (flag.state === 'archived') return fallBack('archived_flag');
+  if (flag.type !== (isRecord(fallback) ? 'json' : typeof fallback)) return fallBack('type_mismatch');
+
+  const unitId = unitIdOf(flag, input.context);
+  const outcome = await decide(flag, unitId, input);
+  if (!outcome) return fallBack('hash_unavailable');
+  const served = (flag.variations as ReadonlyArray<{ id: string; value: FlagValue }>).find(
+    (entry) => entry.id === outcome.variation
+  );
+  const value = served?.value ?? fallback;
+  if (!fits(value, fallback)) return fallBack('type_mismatch');
+  return { decision: { value, ...outcome, revision: snapshot.revision }, unitId };
+};
+
 /**
  * Decides one flag. The answer depends only on the input: the function has no state, reads no clock
  * or environment and makes no request. It checks, in this order: off, missing unit, denied, allowed,
@@ -222,28 +272,5 @@ export async function evaluateFlag(input: EvaluateFlagInput<number>): Promise<Fl
 export async function evaluateFlag(input: EvaluateFlagInput<FlagObject>): Promise<FlagDecision<FlagObject>>;
 export async function evaluateFlag(input: EvaluateFlagInput<FlagValue>): Promise<FlagDecision<FlagValue>>;
 export async function evaluateFlag(input: EvaluateFlagInput<FlagValue>): Promise<FlagDecision<FlagValue>> {
-  const { snapshot, key, fallback } = input;
-  const fallBack = (reason: FlagFallbackReason): FlagDecision<FlagValue> => ({
-    value: fallback,
-    reason,
-    variation: null,
-    rule: null,
-    bucket: null,
-    variantBucket: null,
-    revision: snapshot.revision,
-  });
-
-  const flag = snapshot.flags.find((entry) => entry.key === key);
-  if (!flag) return fallBack('unknown_flag');
-  if (flag.state === 'archived') return fallBack('archived_flag');
-  if (flag.type !== (isRecord(fallback) ? 'json' : typeof fallback)) return fallBack('type_mismatch');
-
-  const outcome = await decide(flag, input);
-  if (!outcome) return fallBack('hash_unavailable');
-  const served = (flag.variations as ReadonlyArray<{ id: string; value: FlagValue }>).find(
-    (entry) => entry.id === outcome.variation
-  );
-  const value = served?.value ?? fallback;
-  if (!fits(value, fallback)) return fallBack('type_mismatch');
-  return { value, ...outcome, revision: snapshot.revision };
+  return (await evaluateWithUnit(input)).decision;
 }

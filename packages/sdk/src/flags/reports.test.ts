@@ -566,6 +566,46 @@ describe('reports', () => {
     expect(first.taken()).toMatchObject([{ id: '1' }]);
   });
 
+  it('go to the environment that decided, also when the credential changes before somebody sees it', async () => {
+    const [first, second] = [createApi(), createApi()];
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      const isFirst = new Headers(init?.headers).get('authorization')?.endsWith('first');
+      return (isFirst ? first : second).fetch(input, init);
+    });
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdnet_flags_first');
+    const flags = createFlags();
+    const decision = await flags.decide('layout', 'old', ANN);
+    vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdnet_flags_second');
+    flags.exposed(decision);
+    // Nobody knows any more who decided one that was stored.
+    flags.exposed({ receipt: receipt('bob') });
+    await flags.flush();
+    expect(first.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
+    expect(second.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
+  });
+
+  it('count for each flag, also when two have a percentage with the same ID', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    for (const flag of ['layout', 'checkout']) flags.exposed({ receipt: { ...receipt('ann'), flag } });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ flag: 'layout' }, { flag: 'checkout' }]);
+  });
+
+  it('do not need what a flag does not use', async () => {
+    const { flags } = withKey(createApi());
+    const units = {
+      user: 'ann',
+      get organization(): string {
+        throw new Error('Nobody is signed in');
+      },
+    };
+    const request = await flags.forRequest({ units });
+    for (const decision of [await flags.decide('layout', 'old', { units }), await request.decide('layout', 'old')]) {
+      expect(decision).toMatchObject({ reason: 'rollout', receipt: { unit: { id: 'ann' } } });
+    }
+  });
+
   it('do not count what a context inherits', async () => {
     const { flags, errors } = withKey(createApi());
     const inherited = [Object.create(ANN) as typeof ANN, { units: Object.create(ANN.units) as { user: string } }];
