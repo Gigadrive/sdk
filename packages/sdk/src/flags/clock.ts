@@ -45,4 +45,8 @@ export const elapsedSince = (start: Moment): number | null => {
 };
 
 /** The time of day by this process, in Unix milliseconds. It goes back only when the time was lost. */
-export const timeOfDay = (): number => origin + moment().counted;
+export const timeOfDay = (): number => {
+  // First, because it can change the origin.
+  const now = moment();
+  return origin + now.counted;
+};

@@ -15,7 +15,10 @@ const USABLE_MS = 24 * 60 * 60 * 1000;
 export const REQUEST_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
-/** The clock of this process is wrong when it differs by more than this from the one of the API. */
+/**
+ * How far the clock of this process can be ahead of the last answer before it is wrong. The time in an answer has no
+ * fractions of a second, and the answer was on its way for a while.
+ */
 const MAX_SKEW_MS = 10_000;
 
 /** What to read flags with. A Function has a client, everything else has a key. */
@@ -239,13 +242,12 @@ export class FlagSource {
   private apply(answer: DeliveryAnswer, startedAt: Moment): void {
     switch (answer.kind) {
       case 'rules':
-        this.setTime(answer.date);
-        return this.accept(answer.rules, startedAt);
+        return this.accept(answer.rules, answer.date, startedAt);
       case 'unchanged':
-        this.setTime(answer.date);
         // The access ended during this request. The next one can read the whole rules at once.
         if (!this.rules) return void (this.retry = null);
         this.rules.confirmedAt = startedAt;
+        this.setTime(answer.date);
         return this.succeed(startedAt);
       case 'denied':
         this.end();
@@ -262,13 +264,14 @@ export class FlagSource {
     }
   }
 
+  /** Only for answers that were accepted. Others can be old, and must not bring back what has ended. */
   private setTime(date: number | null): void {
     if (date === null) return;
     const skew = date - timeOfDay();
-    if (Math.abs(skew - this.skew) > MAX_SKEW_MS) this.skew = skew;
+    if (skew > this.skew || skew < this.skew - MAX_SKEW_MS) this.skew = skew;
   }
 
-  private accept(rules: DeliveredRules, startedAt: Moment): void {
+  private accept(rules: DeliveredRules, date: number | null, startedAt: Moment): void {
     const { newest } = this;
     // Every flag key ends some day. An answer without the day would keep the rules beyond it.
     const endless = 'key' in this.credential && rules.expiresAt === null;
@@ -288,6 +291,7 @@ export class FlagSource {
     this.newest = { organizationId, environmentId, epoch, revision, digest };
     this.access.expiresAt = rules.expiresAt;
     this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
+    this.setTime(date);
     this.succeed(startedAt);
   }
 

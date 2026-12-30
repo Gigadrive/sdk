@@ -416,7 +416,7 @@ const { value, reason, freshness, error } = await flags.decide('new-checkout', f
 // true, 'rollout', 'live', null
 ```
 
-- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds (`timeoutMs`). An answer that comes later still counts for the next decision.
+- **Requests.** Nothing is requested before the first decision, and there is no timer in the background. The rules stay in memory and are checked again when they are 15 seconds old. Every loaded copy of the package keeps its own, for example when one module imports it and another one requires it. A decision waits for the API for at most two seconds. `timeoutMs` changes that, up to 5000. An answer that comes later still counts for the next decision.
 - **Freshness.** `freshness` is `live` when the API confirmed the rules within the last minute, `stale` when they are older or the latest attempt to confirm them failed, and `none` when there are none. If the API cannot be reached, decisions use the last known rules for up to 24 hours, and your fallbacks after that. When the API refuses the credential, the rules are dropped at once.
 - **Problems.** `onError` is called when an attempt to read the rules fails. Without it, each problem is logged once.
 - **One request, one answer.** `await flags.forRequest(context)` returns a reader that keeps its rules, so that all decisions of a request agree even when somebody publishes meanwhile.

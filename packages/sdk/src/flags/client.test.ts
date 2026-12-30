@@ -899,21 +899,50 @@ describe('when the access ends', () => {
     expect(api.taken()).toEqual(['check']);
   });
 
-  it('goes by the time of the API where the clock is wrong', async () => {
-    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 40 * SECOND } });
+  /** Answers with a time of its own. */
+  const withTime = (api: ReturnType<typeof createApi>) => {
     const answer = api.serve;
-    let apiTime = START;
+    const clock = { now: START };
     api.serve = (headers) => {
       const response = answer(headers);
-      response.headers.set('date', new Date(apiTime).toUTCString());
+      response.headers.set('date', new Date(clock.now).toUTCString());
       return response;
     };
+    return clock;
+  };
+
+  it('ends a key on time when the clock is a little slow', async () => {
+    const api = createApi({ expiresAt: START + 5 * SECOND });
+    withTime(api);
+    const { checkout } = withKey(api);
+    vi.setSystemTime(START - 8 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true });
+    sleep(4_999);
+    expect(await checkout()).toMatchObject({ value: true });
+    sleep(1);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
+  it('takes no time from an answer that it refuses', async () => {
+    const api = createApi({ revision: 5, expiresAt: START + 60 * SECOND });
+    withTime(api);
+    const { flags, checkout } = withKey(api);
+    const pinned = await flags.forRequest(ANN);
+    api.publish({ revision: 4, expiresAt: START + 60 * SECOND });
+    sleep(120 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', error: 'outdated_response' });
+    expect(await pinned.boolean('new-checkout', false)).toBe(false);
+  });
+
+  it('goes by the time of the API where the clock is wrong', async () => {
+    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 40 * SECOND } });
+    const time = withTime(api);
     const { checkout } = withKey(api);
     vi.setSystemTime(START - 30 * 24 * HOUR);
     expect(await checkout()).toMatchObject({ reason: 'test_grant' });
     // It jumps ahead, and nobody can use the grant or the key before the API says what time it is.
     vi.setSystemTime(START + 365 * 24 * HOUR);
-    apiTime += 30 * SECOND;
+    time.now += 30 * SECOND;
     expect(await checkout()).toMatchObject({ reason: 'test_grant', freshness: 'live', error: null });
     await pass(10 * SECOND);
     expect(await checkout()).toMatchObject({ reason: 'default' });
