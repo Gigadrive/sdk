@@ -82,20 +82,19 @@ export type FlagReport =
       readonly id: string;
       readonly metric: string;
       readonly units: { readonly [Kind in FlagUnitKind]?: string };
-    }
-  /** What a percentage gave a request, for the health checks of the flag. It names nobody. */
-  | {
-      readonly kind: 'request';
-      readonly at: number;
-      /** ID that Gigadrive gave the request, by which the API finds how it went. */
-      readonly id: string;
-      readonly flag: string;
-      readonly epoch: number;
-      readonly allocation: string;
-      readonly basisPoints: number;
-      readonly variation: string;
     };
-export type RequestReport = Extract<FlagReport, { kind: 'request' }>;
+
+/** What a percentage gave a request, for the health checks of the flag. It names nobody. */
+export interface RequestReport {
+  readonly kind: 'request';
+  /** ID that Gigadrive gave the request, by which the API finds how it went. */
+  readonly id: string;
+  readonly flag: string;
+  readonly epoch: number;
+  readonly allocation: string;
+  readonly basisPoints: number;
+  readonly variation: string;
+}
 
 /** What the API takes reports about at the moment. */
 export interface FlagReporting {
@@ -135,9 +134,24 @@ interface Sample {
   size: number;
 }
 
+/**
+ * The place of a request in the queue. It has one before anything is decided, and everything that can happen to its
+ * report depends on the place alone. A default is decided faster than another variation. If the report came to the queue
+ * after the decision, one of the two would be left out, sent or given up more often than the other.
+ */
+interface RequestPlace {
+  readonly since: Moment;
+  readonly flag: string;
+  /** Null when the decision turned out to have nothing to report. */
+  readonly report: Promise<RequestReport | null>;
+  readonly settle: (report: RequestReport | null) => void;
+}
+
 /** The decisions about one request and flag. */
 interface RequestDecisions {
   readonly since: Moment;
+  /** The place that the decisions which are being made have together. */
+  place: RequestPlace | null;
   /**
    * What each one has to report, in the order in which they began, and `undefined` for one that is being made. It is
    * empty when none is.
@@ -149,8 +163,13 @@ interface RequestDecisions {
 
 const isOver = (from: Moment, ms: number): boolean => (elapsedSince(from) ?? ms) >= ms;
 
-const isRequest = ({ report }: Queued): boolean => report.kind === 'request';
-const isForExperiment = (queued: Queued): boolean => !isRequest(queued);
+const placeOf = (flag: string): RequestPlace => {
+  let settle: RequestPlace['settle'] = () => {};
+  const report = new Promise<RequestReport | null>((resolve) => {
+    settle = resolve;
+  });
+  return { since: moment(), flag, report, settle };
+};
 
 interface Pause {
   readonly from: Moment;
@@ -173,34 +192,16 @@ interface Scheduled extends Pause {
 
 const remaining = ({ from, delayMs }: Pause): number => delayMs - (elapsedSince(from) ?? delayMs);
 
-const isListed = (report: FlagReport, { allocations, metrics, requests }: FlagReporting): boolean => {
-  switch (report.kind) {
-    case 'exposure':
-      return allocations.has(report.allocation);
-    case 'conversion':
-      return metrics.has(report.metric);
-    case 'request':
-      return requests.has(report.flag);
-  }
-};
+const isListed = (report: FlagReport, { allocations, metrics }: FlagReporting): boolean =>
+  report.kind === 'exposure' ? allocations.has(report.allocation) : metrics.has(report.metric);
 
-const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): boolean => {
-  switch (report.kind) {
-    case 'exposure':
-      return units[report.unit.kind] === report.unit.id;
-    case 'conversion':
-      return FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
-    case 'request':
-      return false;
-  }
-};
+const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): boolean =>
+  report.kind === 'exposure'
+    ? units[report.unit.kind] === report.unit.id
+    : FLAG_UNIT_KINDS.some((kind) => units[kind] !== undefined && units[kind] === report.units[kind]);
 
-/** An event as the API takes it. It knows the environment from the credential, and when it answered a request. */
+/** An event as the API takes it. It knows the environment from the credential. */
 const sentPart = (report: FlagReport): object => {
-  if (report.kind === 'request') {
-    const { kind, id, flag, epoch, allocation, basisPoints, variation } = report;
-    return { kind, id, flag, epoch, allocation, basisPoints, variation };
-  }
   if (report.kind === 'conversion') return report;
   const { kind, at, source, flag, unit, epoch, allocation, variation } = report;
   return { kind, at, source, flag, unit, epoch, allocation, variation };
@@ -289,7 +290,12 @@ export const readReceipt = ({
  * rejects. What cannot be sent is tried again for some minutes and then counted as lost.
  */
 export class FlagReports {
+  /** What waits for experiments. */
   private queue: readonly Queued[] = [];
+  /** What waits for the health checks, in the order in which the decisions began. */
+  private requests: readonly RequestPlace[] = [];
+  /** Those of them that are being sent. */
+  private taken: readonly RequestPlace[] = [];
   private lost = 0;
   /** The earliest exposures that were reported lately, in the order in which they came. */
   private readonly known = new Map<string, Queued>();
@@ -305,13 +311,16 @@ export class FlagReports {
   private readonly sampled = new Map<string, RequestDecisions>();
   /** When the latest request that was left out began, by flag, and when it asked. */
   private readonly refused = new Map<string, { readonly start: number; readonly at: Moment }>();
-  /** Places in the queue for requests that are being decided. */
-  private reserved = 0;
 
   constructor(private readonly sender: Sender) {}
 
   get isEmpty(): boolean {
-    return this.queue.length === 0;
+    return this.queue.length === 0 && this.requests.length === 0;
+  }
+
+  /** Whether there is enough for a full request. */
+  private get isBatchFull(): boolean {
+    return this.queue.length >= MAX_BATCH || this.requests.length >= MAX_BATCH;
   }
 
   add(report: FlagReport, handlers: ReportHandlers): void {
@@ -320,13 +329,10 @@ export class FlagReports {
     const key = knownKey(report);
     if (key !== null && this.isKnown(key, report.at)) return;
     if (this.queue.length >= MAX_QUEUED) {
-      if (report.kind === 'request') return;
-      if (!this.queue.some(isRequest)) {
-        this.lost++;
-        return;
-      }
-      this.dropRequests();
+      this.lost++;
+      return;
     }
+    if (this.queue.length + this.requests.length >= MAX_QUEUED) this.dropRequests();
     const queued = { report, since: moment(), key, knownMs: KNOWN_MS };
     if (key !== null) {
       // Setting it alone would leave it at the place of the one before.
@@ -334,9 +340,13 @@ export class FlagReports {
       this.known.set(key, queued);
     }
     this.queue = [...this.queue, queued];
+    this.sendSoon(handlers);
+  }
+
+  private sendSoon(handlers: ReportHandlers): void {
     this.schedule(DELAY_MS, handlers);
     // There is nothing to wait for with a full request, unless the last one failed.
-    if (this.queue.length >= MAX_BATCH && this.failures === 0 && this.sending === null) void this.send(handlers);
+    if (this.isBatchFull && this.failures === 0 && this.sending === null) void this.send(handlers);
   }
 
   /** Sends what waits now. It tries once, and not while the API wants no request. */
@@ -367,44 +377,51 @@ export class FlagReports {
    * Hears that a percentage is about to decide for a request, and takes the request into the sample while it is one of
    * the first ones. That happens before the decision and whatever comes of it, because otherwise requests with one
    * variation would be in the sample more often. Returns what takes the report, or null for a decision that turned out
-   * to have none. Returns null when the request is reported already, is not in the sample, or found no place in the queue.
+   * to have none. Returns null itself when the request is reported already, is not in the sample, or found no place in the queue.
    * That is no loss.
    */
-  decides(flag: string, id: string): ((report: RequestReport | null, handlers: ReportHandlers) => void) | null {
+  decides(flag: string, id: string, handlers: ReportHandlers): ((report: RequestReport | null) => void) | null {
     // Several readers can be about the same request, for example of a layout and a page.
     const decisions = this.sampled.get(id + flag) ?? this.sample(flag, id);
     if (!decisions || decisions.isDone) return null;
-    const { reports } = decisions;
-    if (reports.length === 0) {
+    if (!decisions.place && this.isFull) {
       // Asking again must not help either, because not every variation is decided equally fast.
-      if (this.isFull) decisions.isDone = true;
-      if (decisions.isDone) return null;
-      this.reserved++;
+      decisions.isDone = true;
+      return null;
     }
+    const { reports } = decisions;
     const index = reports.push(undefined) - 1;
-    return (report, handlers) => {
+    if (!decisions.place) {
+      decisions.place = placeOf(flag);
+      this.requests = [...this.requests, decisions.place];
+      this.sendSoon(handlers);
+    }
+    return (report) => {
       if (decisions.isDone) return;
       reports[index] = report;
       // A request can be in one group only, so the first decision counts, unless it turns out to have no report.
       const first = reports.find((one) => one !== null);
       if (!first && reports.includes(undefined)) return;
-      this.reserved--;
-      // Another decision can still follow, for example one of the page with a fallback that fits.
+      decisions.place?.settle(first ?? null);
+      // Without a report, another decision can still follow, for example one of the page with a fallback that fits.
+      decisions.place = null;
+      decisions.isDone = first !== undefined;
       reports.length = 0;
-      if (!first) return;
-      decisions.isDone = true;
-      this.add(first, handlers);
     };
   }
 
   /**
-   * Makes room for experiments. All requests go, also those that are being decided: one with the default is decided
-   * faster than the others, so the first ones of the queue would mostly be of one variation.
+   * Makes room for experiments. All requests go at once, and none of them comes back. Only those stay that are being
+   * sent.
    */
   private dropRequests(): void {
-    this.drop(isRequest);
+    const { taken } = this;
+    const kept = this.requests.filter((place) => taken.includes(place));
+    if (kept.length === this.requests.length) return;
+    this.requests = kept;
     for (const decisions of this.sampled.values()) {
-      if (decisions.reports.length > 0) this.reserved--;
+      if (decisions.place && taken.includes(decisions.place)) continue;
+      decisions.place = null;
       decisions.reports.length = 0;
       decisions.isDone = true;
     }
@@ -412,7 +429,7 @@ export class FlagReports {
 
   /** Whether the queue has no place for another request. */
   private get isFull(): boolean {
-    return this.queue.length + this.reserved >= MAX_QUEUED_REQUESTS;
+    return this.queue.length + this.requests.length >= MAX_QUEUED_REQUESTS;
   }
 
   /** Takes a request into the sample that nothing was decided for yet, or returns null. */
@@ -438,7 +455,7 @@ export class FlagReports {
       if (!isOld) this.refuse(known.slice(id.length), startOf(known));
       this.sampled.delete(known);
     }
-    const decisions: RequestDecisions = { since: moment(), reports: [], isDone: false };
+    const decisions: RequestDecisions = { since: moment(), place: null, reports: [], isDone: false };
     this.sampled.set(id + flag, decisions);
     return decisions;
   }
@@ -451,9 +468,9 @@ export class FlagReports {
     this.refused.set(flag, { start: Math.max(start, this.refused.get(flag)?.start ?? 0), at: moment() });
   }
 
-  /** Gives events up. Only experiments have to know about it. */
+  /** Gives events up. */
   private lose(isLost: (queued: Queued) => boolean): void {
-    this.lost += this.drop(isLost).filter(isForExperiment).length;
+    this.lost += this.drop(isLost).length;
   }
 
   /** Takes events away that were not reported, so that they can be reported later. */
@@ -516,7 +533,7 @@ export class FlagReports {
 
   /** Plans the request after one that is over, for what failed or came meanwhile. */
   private goOn(retryMs: number | null, handlers: ReportHandlers): void {
-    const isFull = this.queue.length >= MAX_BATCH;
+    const isFull = this.isBatchFull;
     // An event that came during the request has planned the next one, which can be too soon or too late now.
     const isInTime = this.next !== null && !this.next.isDue && !isFull && retryMs === null;
     if (isInTime && !this.isEmpty) return;
@@ -538,14 +555,16 @@ export class FlagReports {
     this.pause = null;
     // Experiments go first and alone, so that a refused report of a request does not take their events with it. How
     // many batches there are is fixed here. Otherwise requests would never get their turn while new events come.
-    const batchesOf = (isOne: (queued: Queued) => boolean) =>
-      Array.from({ length: Math.ceil(this.queue.filter(isOne).length / MAX_BATCH) }, () => isOne);
-    for (const isOne of [...batchesOf(isForExperiment), ...batchesOf(isRequest)]) {
-      this.lose((queued) => {
-        const giveUpMs = isRequest(queued) ? GIVE_UP_REQUEST_MS : GIVE_UP_MS;
-        return (elapsedSince(queued.since) ?? giveUpMs) >= giveUpMs;
-      });
-      const failure = await this.sendBatch(isOne);
+    const batchesOf = ({ length }: readonly unknown[], send: () => Promise<ReportFailure | null>) =>
+      Array.from({ length: Math.ceil(length / MAX_BATCH) }, () => send);
+    const batches = [
+      ...batchesOf(this.queue, () => this.sendEvents()),
+      ...batchesOf(this.requests, () => this.sendRequests()),
+    ];
+    for (const sendBatch of batches) {
+      this.lose(({ since }) => isOver(since, GIVE_UP_MS));
+      this.requests = this.requests.filter(({ since }) => !isOver(since, GIVE_UP_REQUEST_MS));
+      const failure = await sendBatch();
       onResult(failure?.error ?? null);
       if (failure) {
         const backoff = Math.min(DELAY_MS * 2 ** ++this.failures, MAX_RETRY_MS);
@@ -559,31 +578,52 @@ export class FlagReports {
     return null;
   }
 
-  private async sendBatch(isOne: (queued: Queued) => boolean): Promise<ReportFailure | null> {
-    const { sender } = this;
+  /** Asks what the API takes now, and forgets everything else. */
+  private async readReporting(): Promise<FlagReporting | null | ReportFailure> {
     // A process that only reports has no rules yet, and an experiment can have started since the last decision.
-    const { rules, error } = await sender.read({ timeoutMs: REQUEST_MS, background: () => false, isFreshNeeded: true });
+    const { rules, error } = await this.sender.read({
+      timeoutMs: REQUEST_MS,
+      background: () => false,
+      isFreshNeeded: true,
+    });
     if (rules === null || error) return { error: error ?? new FlagsError('unavailable') };
     const { reporting, snapshot } = rules;
     if (reporting === undefined) return { error: new FlagsError('unavailable') };
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
     const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
-    const batch = this.queue.filter(isOne).slice(0, MAX_BATCH);
-    if (batch.length === 0) return null;
+    this.requests = this.requests.filter(({ flag }) => reporting?.requests.has(flag));
+    return reporting;
+  }
+
+  /** Sends what `eventsOf` returns right before it, together with how many events are lost. */
+  private async post(eventsOf: () => readonly object[]): Promise<ReportAnswer> {
     const { lost } = this;
-    let events: readonly object[] = [];
-    const answer = await sender.post('/flags/events', () => {
-      // Somebody can withdraw their consent until then.
-      events = batch.filter((queued) => this.queue.includes(queued)).map(({ report }) => sentPart(report));
+    let isSent = false;
+    const answer = await this.sender.post('/flags/events', () => {
+      const events = eventsOf();
+      isSent = events.length > 0;
       // The API takes whole milliseconds only.
       const sentAt = Math.floor(timeOfDay());
-      return events.length > 0 ? JSON.stringify({ sentAt, dropped: lost, events }) : null;
+      return isSent ? JSON.stringify({ sentAt, dropped: lost, events }) : null;
     });
+    // Without an event there was no request that said how many are lost.
+    if (answer.kind === 'done' && isSent) this.lost -= lost;
+    return answer;
+  }
+
+  /** Sends one batch for experiments. */
+  private async sendEvents(): Promise<ReportFailure | null> {
+    const reporting = await this.readReporting();
+    if (reporting && 'error' in reporting) return reporting;
+    const batch = this.queue.slice(0, MAX_BATCH);
+    if (batch.length === 0) return null;
+    // Somebody can withdraw their consent until then.
+    const answer = await this.post(() =>
+      batch.filter((queued) => this.queue.includes(queued)).map(({ report }) => sentPart(report))
+    );
     if (answer.kind === 'failed') return answer;
     if (answer.kind === 'done') {
-      // Without an event there was no request that said how many are lost.
-      if (events.length > 0) this.lost -= lost;
       this.queue = this.queue.filter((queued) => !batch.includes(queued));
       // It does not say which events it left out.
       if (answer.isRepeatable) for (const queued of batch) queued.knownMs = LEFT_OUT_MS;
@@ -592,5 +632,38 @@ export class FlagReports {
     // The same events would be refused again.
     this.lose((queued) => batch.includes(queued));
     return answer;
+  }
+
+  /** Sends one batch for the health checks. It is chosen by the places, and then waits until all of it is decided. */
+  private async sendRequests(): Promise<ReportFailure | null> {
+    const batch = this.requests.slice(0, MAX_BATCH);
+    this.taken = batch;
+    try {
+      const reports = await this.reportsOf(batch);
+      if (reports.length > 0) {
+        const reporting = await this.readReporting();
+        if (reporting && 'error' in reporting) return reporting;
+        const answer = await this.post(() => reports.filter(({ flag }) => reporting?.requests.has(flag)));
+        if (answer.kind === 'failed') return answer;
+        this.requests = this.requests.filter((place) => !batch.includes(place));
+        // The same ones would be refused again. That is no loss for experiments.
+        return answer.kind === 'done' ? null : answer;
+      }
+      this.requests = this.requests.filter((place) => !batch.includes(place));
+      return null;
+    } finally {
+      this.taken = [];
+    }
+  }
+
+  /** What these requests have to report, or nothing when one of them is never decided. The others must not wait for it. */
+  private async reportsOf(batch: readonly RequestPlace[]): Promise<readonly RequestReport[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLong = new Promise<readonly null[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), REQUEST_MS);
+    });
+    const reports = await Promise.race([Promise.all(batch.map(({ report }) => report)), tooLong]);
+    clearTimeout(timer);
+    return reports.filter((report): report is RequestReport => report !== null);
   }
 }

@@ -1,7 +1,6 @@
 import { readEnv } from '../auth/credential-provider';
 import { ConfigurationError } from '../errors';
 import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
-import { timeOfDay } from './clock';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   copyContext,
@@ -300,8 +299,7 @@ const requestReportOf = (
   const flag = flags.find((entry) => entry.key === key);
   if (flag?.state !== 'on' || !flag.rollout) return null;
   const { allocationId: allocation, basisPoints } = flag.rollout;
-  const at = Math.floor(timeOfDay());
-  return { kind: 'request', at, id, flag: key, epoch, allocation, basisPoints, variation };
+  return { kind: 'request', id, flag: key, epoch, allocation, basisPoints, variation };
 };
 
 /** Logs a problem once, and again after it was over. */
@@ -572,12 +570,11 @@ export function createFlags(options: FlagsOptions = {}): Flags {
         asked,
         (key, { snapshot, reporting, access: { source } }) => {
           if (!isRequestId(requestId) || !reporting?.requests.has(key)) return;
-          const settle = source.reports.decides(key, requestId);
-          if (!settle) return;
-          return (decision) => {
-            settle(decision && requestReportOf(snapshot, key, decision, requestId), handlers);
-            for (const reports of reportsOf(source)) waiting.add(reports);
-          };
+          const settle = source.reports.decides(key, requestId, handlers);
+          for (const reports of reportsOf(source)) waiting.add(reports);
+          return settle
+            ? (decision) => settle(decision && requestReportOf(snapshot, key, decision, requestId))
+            : undefined;
         }
       );
       const forClient = async () => {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlagsError } from './delivery';
+import type { FlagsError, ReportAnswer } from './delivery';
 import type * as FlagsModule from './index';
 import type { FlagContext, FlagReceipt, FlagsOptions } from './index';
 import type { HeldRules } from './source';
@@ -1273,8 +1273,8 @@ describe('requests', () => {
     }
     const arrived = new Set(sent.flatMap(({ events }) => events).map(({ id }) => id));
     expect(Array.from({ length: 950 }, (_, index) => String(index)).every((id) => arrived.has(id))).toBe(true);
-    // All requests go at once. Those with the default are decided first, so the last ones would have the other variation.
-    expect(arrived.size).toBe(950);
+    // The first batch of requests was being sent, so all of it stays until it arrives.
+    expect(arrived.size).toBe(1_050);
 
     api.batches.splice(0);
     api.onPost = () => problem(503);
@@ -1335,11 +1335,12 @@ describe('requests', () => {
     const handlers = { background: () => false, onResult: () => {} };
     const first = requestId(0);
     for (let index = 0; index <= 10_000; index++) {
-      reports.decides(`flag-${Math.floor(index / 100)}`, requestId(index))?.(null, handlers);
+      reports.decides(`flag-${Math.floor(index / 100)}`, requestId(index), handlers)?.(null);
+      if (index % 100 === 99) await reports.flush(handlers);
     }
     await pass(10 * SECOND);
-    expect(reports.decides('flag-0', first)).toBeNull();
-    expect(reports.decides('flag-0', requestId(0))).not.toBeNull();
+    expect(reports.decides('flag-0', first, handlers)).toBeNull();
+    expect(reports.decides('flag-0', requestId(0), handlers)).not.toBeNull();
   });
 
   it('have their chance whatever the clock of the process says', async () => {
@@ -1380,45 +1381,94 @@ describe('requests', () => {
     expect(api.batches.at(-1)?.dropped).toBe(0);
   });
 
-  it('make room also while they are being decided', async () => {
-    vi.resetModules();
-    const { FlagReports } = await import('./reports');
-    const batches = new Array<Batch>();
-    const reporting = { allocations: new Set(), metrics: new Set(['order']), requests: new Set(['layout']) };
-    const held = { reporting, snapshot: { scope: 'env-1' } } as unknown as HeldRules;
-    const reports = new FlagReports({
-      read: () => Promise.resolve({ rules: held, error: null }),
-      freshReporting: held.reporting,
-      post: (_, bodyOf) => {
+  describe('that are being decided', () => {
+    const setUp = async () => {
+      vi.resetModules();
+      const { FlagReports } = await import('./reports');
+      const batches = new Array<Batch>();
+      const reporting = { allocations: new Set(), metrics: new Set(['order']), requests: new Set(['layout']) };
+      const held = { reporting, snapshot: { scope: 'env-1' } } as unknown as HeldRules;
+      const post = vi.fn((_: unknown, bodyOf: () => string | null): Promise<ReportAnswer> => {
         const body = bodyOf();
         if (body) batches.push(JSON.parse(body) as Batch);
         return Promise.resolve({ kind: 'done', isRepeatable: false });
-      },
-    });
-    const handlers = { background: () => false, onResult: () => {} };
-    const report = (id: string) => {
-      const what = { flag: 'layout', epoch: 1, allocation: 'layout-1', basisPoints: 5_000, variation: 'new' };
-      return { kind: 'request', at: Date.now(), id, ...what } as const;
+      });
+      const reports = new FlagReports({
+        read: () => Promise.resolve({ rules: held, error: null }),
+        freshReporting: held.reporting,
+        post,
+      });
+      const handlers = { background: () => false, onResult: () => {} };
+      let orders = 0;
+      return {
+        post,
+        flush: () => reports.flush(handlers),
+        decides: (index: number) => {
+          const id = requestId(index);
+          const what = { flag: 'layout', epoch: 1, allocation: 'layout-1', basisPoints: 5_000, variation: 'new' };
+          const settle = reports.decides('layout', id, handlers);
+          return settle && (() => settle({ kind: 'request', id, ...what }));
+        },
+        order: (count: number) => {
+          for (let index = 0; index < count; index++) {
+            const about = { id: `order-${orders++}`, metric: 'order', units: { user: 'ann' } };
+            reports.add({ kind: 'conversion', at: Date.now(), source: 'server', ...about }, handlers);
+          }
+        },
+        /** The IDs of the requests that arrived, and how many events of experiments did. */
+        arrived: () => {
+          expect(batches.every(({ dropped }) => dropped === 0)).toBe(true);
+          const events = batches.flatMap((batch) => batch.events);
+          const isRequest = ({ kind }: Record<string, unknown>) => kind === 'request';
+          return {
+            requests: events.filter(isRequest).map(({ id }) => id),
+            orders: events.filter((event) => !isRequest(event)).length,
+          };
+        },
+      };
     };
-    const [fast, slow, next] = [requestId(0), requestId(1), requestId(2)];
-    const [settleFast, settleSlow] = [reports.decides('layout', fast), reports.decides('layout', slow)];
-    settleFast?.(report(fast), handlers);
-    for (let index = 0; index < 1_000; index++) {
-      const units = { user: 'ann' };
-      reports.add(
-        { kind: 'conversion', at: Date.now(), source: 'server', id: `order-${index}`, metric: 'order', units },
-        handlers
-      );
-    }
-    settleSlow?.(report(slow), handlers);
-    expect(reports.decides('layout', slow)).toBeNull();
-    for (let turn = 0; turn < 20; turn++) await reports.flush(handlers);
-    reports.decides('layout', next)?.(report(next), handlers);
-    await reports.flush(handlers);
-    expect(batches.every(({ dropped }) => dropped === 0)).toBe(true);
-    const events = batches.flatMap((batch) => batch.events);
-    expect(events.filter(({ kind }) => kind === 'conversion')).toHaveLength(1_000);
-    expect(events.filter(({ kind }) => kind === 'request')).toMatchObject([{ id: next }]);
+
+    // With 999, the queue is full only because of the slow one.
+    it.each([1_000, 999])('make room together with those that are decided, for %i events', async (count) => {
+      const { decides, order, flush, arrived } = await setUp();
+      const [fast, slow] = [decides(0), decides(1)];
+      fast?.();
+      order(count);
+      slow?.();
+      expect(decides(1)).toBeNull();
+      for (let turn = 0; turn < 20; turn++) await flush();
+      decides(2)?.();
+      await flush();
+      expect(arrived()).toEqual({ requests: [requestId(2)], orders: count });
+    });
+
+    it('go with those that came at the same time, whatever each decision takes', async () => {
+      const { post, decides, order, flush, arrived } = await setUp();
+      const ids = Array.from({ length: 100 }, (_, index) => requestId(index));
+      const settles = ids.map((_, index) => decides(index));
+      // The batch is full, and all but one of it are decided.
+      for (const settle of settles.slice(1)) settle?.();
+      await pass(SECOND);
+      expect(post).not.toHaveBeenCalled();
+      // It was chosen before, so the events do not take its place.
+      order(1_000);
+      settles[0]?.();
+      for (let turn = 0; turn < 20; turn++) await flush();
+      expect(arrived()).toEqual({ requests: ids, orders: 1_000 });
+    });
+
+    it('are given up together when one is never decided, and keep nothing back', async () => {
+      const { decides, order, flush, arrived } = await setUp();
+      const [fast] = [decides(0), decides(1)];
+      fast?.();
+      await pass(2 * SECOND);
+      order(1);
+      await pass(5 * SECOND);
+      await flush();
+      decides(2)?.();
+      await flush();
+      expect(arrived()).toEqual({ requests: [requestId(2)], orders: 1 });
+    });
   });
 
   it('get their turn while new events of experiments come', async () => {
