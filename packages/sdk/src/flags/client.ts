@@ -3,6 +3,7 @@ import { ConfigurationError } from '../errors';
 import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
+  contextField,
   evaluateFlag,
   type FlagContext,
   type FlagDecision,
@@ -363,8 +364,10 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     return credential && flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, fetch);
   };
 
-  const read = async ({ signal }: FlagCallOptions = {}): Promise<FlagReading> => {
-    const source = findSource();
+  const readFrom = async (
+    source: ReturnType<typeof findSource>,
+    { signal }: FlagCallOptions = {}
+  ): Promise<FlagReading> => {
     if (!source) {
       report(missing);
       return { rules: null, error: missing };
@@ -392,7 +395,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
       // Somebody can change the context while the percentage is calculated.
-      const units = { ...context?.units };
+      const units = { ...contextField(context, 'units') };
       const decision =
         usable && (await evaluateFlag({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
@@ -447,29 +450,30 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     find: () => ReturnType<typeof findSource>,
     defaultUnits: FlagContext['units'] = {}
   ): FlagReporter => {
-    /** Adds what `make` returns, or tells that it is not valid when that is null. */
-    const add = (make: () => FlagReport | null) => {
-      const from = find();
-      if (!from) return report(missing);
-      let event: FlagReport | null = null;
+    /** Adds what `make` returns, or tells that it is not valid when that is null. `undefined` is nothing to report. */
+    const add = (make: () => FlagReport | null | undefined) => {
+      let event: ReturnType<typeof make> = null;
       try {
         event = make();
       } catch {
         // Code without types can pass anything, and a report must never end what it reports about.
       }
+      if (event === undefined) return;
+      const from = find();
+      if (!from) return report(missing);
       if (!event) return tell(new FlagsError('invalid_report'), reportLogger);
       from.reports.add(event, handlers);
       for (const reports of reportsOf(from)) waiting.add(reports);
     };
     return {
-      exposed: (result, options = {}) => {
-        // Not `undefined`: whoever lost the receipt has to know.
-        if (result?.receipt === null) return;
+      exposed: (result, options = {}) =>
         add(() => {
-          const [origin, exposure] = [reportOrigin(options), readReceipt(result.receipt as FlagReceipt)];
+          const { receipt } = result;
+          // Whoever lost the receipt has to know, so `undefined` is not the same.
+          if (receipt === null) return undefined;
+          const [origin, exposure] = [reportOrigin(options), readReceipt(receipt)];
           return origin && exposure && { kind: 'exposure', ...origin, ...exposure };
-        });
-      },
+        }),
       converted: (metric, event) =>
         add(() => {
           const { id, units: { user, organization } = defaultUnits, ...options } = event;
@@ -483,7 +487,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   };
 
   return {
-    ...readerOf(read),
+    ...readerOf((callOptions) => readFrom(findSource(), callOptions)),
     ...reporterOf(findSource),
     withdraw: async ({ user, organization }) => {
       const units = { ...(user !== undefined && { user }), ...(organization !== undefined && { organization }) };
@@ -502,8 +506,8 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       // Reports belong to the environment that decided, also when the credential changes during the request.
       const source = findSource();
       // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
-      const units = { ...context?.units };
-      const reading = await read(callOptions);
+      const units: FlagContext['units'] = { ...contextField(context, 'units') };
+      const reading = await readFrom(source, callOptions);
       const reader = readerOf(() => reading, { ...context, units });
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {

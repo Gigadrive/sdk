@@ -545,6 +545,39 @@ describe('reports', () => {
     expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }, { units: { user: 'ann' } }]);
   });
 
+  it('go to the environment that decided, also when each question about the key has another answer', async () => {
+    const [first, second] = [createApi(), createApi()];
+    vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
+      const isFirst = new Headers(init?.headers).get('authorization')?.endsWith('first');
+      return (isFirst ? first : second).fetch(input, init);
+    });
+    const keys = ['gdnet_flags_first', 'gdnet_flags_second'];
+    const options = {
+      get key() {
+        return keys.shift() ?? 'gdnet_flags_second';
+      },
+    };
+    const flags = createFlags(options);
+    keys.splice(0, 2, 'gdnet_flags_first', 'gdnet_flags_second');
+    const request = await flags.forRequest(ANN);
+    request.converted('order', { id: '1' });
+    await flags.flush();
+    expect([first, second].map(({ rules }) => rules > 0)).toEqual([true, false]);
+    expect(first.taken()).toMatchObject([{ id: '1' }]);
+  });
+
+  it('do not count what a context inherits', async () => {
+    const { flags, errors } = withKey(createApi());
+    const inherited = [Object.create(ANN) as typeof ANN, { units: Object.create(ANN.units) as { user: string } }];
+    for (const context of inherited) {
+      const request = await flags.forRequest(context);
+      expect(await request.decide('layout', 'old')).toMatchObject({ reason: 'missing_unit', receipt: null });
+      request.converted('order', { id: '1' });
+    }
+    await pass(1);
+    expect(errors).toEqual(['invalid_report', 'invalid_report']);
+  });
+
   it('keep a platform awake until an event is sent that came during a slow request', async () => {
     const api = createApi();
     const key = `gdnet_flags_${++secrets}`;
@@ -602,6 +635,12 @@ describe('reports', () => {
     const broken = [
       () => exposed(undefined),
       () => exposed({}),
+      () =>
+        exposed({
+          get receipt() {
+            throw new Error('Gone');
+          },
+        }),
       () => exposed({ receipt: 'x' }),
       () => exposed({ receipt: receipt('ann') }, null),
       () => exposed({ receipt: receipt('ann') }, { at: Symbol('now') }),

@@ -107,7 +107,7 @@ const matches = (
 };
 
 /** An own object field of the context. Anything else counts as empty, so a prototype or a list cannot add a target. */
-const contextField = (context: unknown, field: keyof FlagContext): Record<string, unknown> => {
+export const contextField = (context: unknown, field: keyof FlagContext): Record<string, unknown> => {
   const value = isRecord(context) && Object.hasOwn(context, field) ? context[field] : undefined;
   return isRecord(value) ? value : {};
 };
