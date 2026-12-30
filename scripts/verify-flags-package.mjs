@@ -236,6 +236,8 @@ export const render = async () => {
   void ('color' in payload);
   void same;
   // A component of the app that takes the values of any flags.
+  const unsure: { limit: unknown; rows: { label?: string }[] } = { limit: 10, rows: [] };
+  FlagsProvider({ values: await (await createFlags({ clientFlags: { search: unsure } }).forRequest()).forClient() });
   const Shell = (props: { values: ClientFlagValues }) => FlagsProvider({ values: props.values });
   void Shell({ values });
   void tag;

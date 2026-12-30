@@ -10,12 +10,19 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
-import { fits, type FlagValue, type ServedValue } from './json';
+import { fits, type FlagJson, type ServedValue } from './json';
 
 export type { ClientFlagValues } from './client-values';
 
-/** Everything that `forClient()` can return. */
-type ClientValues = Readonly<Record<string, FlagValue | undefined>>;
+/** Everything that `forClient()` can return. A field is `undefined` when the type of its fallback allows that. */
+type ClientValues = Readonly<Record<string, ClientValue>>;
+type ClientValue =
+  | FlagJson
+  | undefined
+  | readonly ClientValue[]
+  | {
+      readonly [field: string]: ClientValue;
+    };
 
 /** `null` while the values are on their way, and `undefined` without a provider. */
 type Values = ClientValues | null | undefined;

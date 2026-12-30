@@ -79,7 +79,7 @@ const isPlain = (value: Record<string, unknown>): boolean => {
   const prototype: unknown = Object.getPrototypeOf(value);
   // The `Object` of another realm, such as a test runner, is as good.
   const isObject = prototype === null || Object.getPrototypeOf(prototype) === null;
-  return isObject && Object.getOwnPropertyNames(value).length === Object.keys(value).length;
+  return isObject && Reflect.ownKeys(value).length === Object.keys(value).length;
 };
 
 /**
