@@ -28,6 +28,8 @@ type JsonObject = { [field: string]: Json };
 | Fields of one object, and entries of one list                   | 500          |
 | A field name                                                    | 256 bytes    |
 
+A string inside a JSON value has no limit of its own. The 1,024 bytes of version 1 are for the value of a string flag, and for the values of attributes and conditions.
+
 A problem anywhere in a JSON value is reported at the `value` of the variation, because the names of its fields belong to the publisher. Exceeding a limit has the code `limit_exceeded`, everything else `malformed`. `unsupported_version` now means an integer other than 1 and 2.
 
 ## Evaluation

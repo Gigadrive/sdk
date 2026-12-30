@@ -59,10 +59,12 @@ type AcceptsPrimitive<Value> = string extends Value
 
 /**
  * Of several types of objects, only one whose fields all others have too. The value was checked for one of them, and
- * can have a field of another one with any type.
+ * can have a field of another one with any type. The same goes for lists, whose entries can be such objects.
  */
 type OneObject<All, One = All> = One extends readonly unknown[]
-  ? One
+  ? [Extract<All, readonly unknown[]>] extends [One]
+    ? One
+    : readonly FlagJson[]
   : One extends object
     ? [Exclude<Extract<All, object>, readonly unknown[]>] extends [One]
       ? One
@@ -101,7 +103,9 @@ export const fits = (value: unknown, fallback: unknown): boolean => {
     return fallback.length === 0 || value.every((entry) => fallback.some((example) => fits(entry, example)));
   }
   if (!isRecord(fallback)) return typeof value === typeof fallback;
+  // What a class adds, such as a getter, is part of the type, but nothing here could ask the value for it.
   return (
+    isPlain(fallback) &&
     isRecord(value) &&
     Object.entries(fallback).every(
       ([field, example]) =>

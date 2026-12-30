@@ -426,16 +426,21 @@ export interface FlagKeyWithSecret extends FlagKey {
  * turn some mistakes, such as `NaN`, into a value that the API has to believe, so they end here.
  */
 const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): Input => {
-  const variations = input.variations?.map((variation) => {
-    try {
-      return { ...variation, value: jsonCopy(variation.value) as FlagValue };
-    } catch {
-      throw new ConfigurationError(
-        `The value of the variation "${variation.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
-      );
-    }
-  });
-  return { ...input, ...(variations && { variations }) };
+  // Copied before anything is looked at, because a getter could answer differently the next time.
+  const copy = { ...input };
+  if (copy.variations) {
+    copy.variations = copy.variations.map((original) => {
+      const variation = { ...original };
+      try {
+        return { ...variation, value: jsonCopy(variation.value) as FlagValue };
+      } catch {
+        throw new ConfigurationError(
+          `The value of the variation "${variation.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+        );
+      }
+    });
+  }
+  return copy;
 };
 
 /**

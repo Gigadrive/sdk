@@ -214,6 +214,18 @@ export const render = async () => {
   const [item] = mixed.items;
   // @ts-expect-error An entry that fits the second example can have a label of any type.
   if ('label' in item) item.label.trim();
+  const nested = await request.json('search', { rows: [[{ label: '' }], [{ limit: 0 }]] });
+  const [[cell]] = nested.rows;
+  // @ts-expect-error The same for the lists of a list.
+  if ('label' in cell) cell.label.trim();
+  const lists = {} as { search: { label: string }; theme: string } | { search: { limit: number } };
+  const listed = await (await createFlags({ clientFlags: lists }).forRequest()).forClient();
+  // @ts-expect-error The value was checked for one of the two examples.
+  if ('label' in listed.search) listed.search.label.trim();
+  // @ts-expect-error Only one of the two lists has this flag.
+  listed.theme.trim();
+  const listedTheme: string | undefined = listed.theme;
+  void listedTheme;
   const wide: { payload: {} } = { payload: 'light' };
   const { payload } = await request.json('search', wide);
   // @ts-expect-error This type also takes a text.

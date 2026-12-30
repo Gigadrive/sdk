@@ -1167,6 +1167,13 @@ describe('numbers and JSON', () => {
     const { flags, errors } = withKey(api);
     expect(await flags.number('page-size', 0, ANN)).toBe(250);
     expect(await flags.json('search', { limit: 1 }, ANN)).toEqual(search);
+    class Defaults {
+      get limit() {
+        return 1;
+      }
+    }
+    const defaults = new Defaults();
+    expect(await flags.json('search', defaults, ANN)).toBe(defaults);
     expect(await flags.decide('search', { limit: '1' }, ANN)).toMatchObject({
       value: { limit: '1' },
       reason: 'type_mismatch',
