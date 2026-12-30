@@ -92,9 +92,8 @@ export interface FlagCallOptions {
 export interface FlagRequestOptions extends FlagCallOptions {
   /**
    * The header `x-request-id` of the request that a Gigadrive Function answers. With it, the health checks of a flag can
-   * tell whether requests fail more often or take longer with another variation. Only this ID and the variation are
-   * reported, never the user or the organization. Without the header, or with an ID that is not from Gigadrive, nothing
-   * is.
+   * tell whether requests fail more often or take longer with another variation. Only this ID, the flag, its
+   * percentage and the variation are reported, never the user or the organization. Without the header, or with an ID in another format, nothing is.
    */
   readonly requestId?: string | null;
 }
@@ -429,8 +428,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   const readerOf = (
     current: (options?: FlagCallOptions) => FlagReading | Promise<FlagReading>,
     defaultContext: FlagContext = {},
-    /** Gets each decision with live rules. */
-    onLive: (key: string, decision: FlagDecision<FlagValue>, rules: HeldRules) => void = () => undefined
+    /** Hears of each decision before it is made, and then what it was, or null when there was none with live rules. */
+    observe: (key: string, rules: HeldRules) => ((decision: FlagDecision<FlagValue> | null) => void) | undefined = () =>
+      undefined
   ): FlagReader => {
     const decide = async (
       key: string,
@@ -440,12 +440,20 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
+      const settle = usable ? observe(key, rules) : undefined;
       const decided =
-        usable && (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
+        usable &&
+        (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }).catch(
+          (problem: unknown) => {
+            settle?.(null);
+            throw problem;
+          }
+        ));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
       if (!decided || !after) {
+        settle?.(null);
         return {
           value: fallback,
           reason: 'unavailable',
@@ -463,7 +471,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const { decision, unitId } = decided;
       const receipt = freshness === 'live' ? receiptOf(rules.snapshot, key, decision, unitId) : null;
       if (receipt) origins.set(receipt, rules.access.source);
-      if (freshness === 'live') onLive(key, decision, rules);
+      settle?.(freshness === 'live' ? decision : null);
       return { ...decision, revision: rules.revision, freshness, error: problem?.code ?? null, receipt };
     };
     return {
@@ -556,21 +564,28 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const source = findSource();
       // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
       const asked = copyContext(context);
-      const reading = await readFrom(source, callOptions);
       const requestId = callOptions?.requestId;
+      const reading = await readFrom(source, callOptions);
       const told = new Set<string>();
       const reader = readerOf(
         () => reading,
         asked,
-        (key, decision, { snapshot, reporting, access }) => {
+        (key, { snapshot, reporting, access: { source } }) => {
           // A request can be in one group only, so the first decision counts.
           if (!isRequestId(requestId) || !reporting?.requests.has(key) || told.has(key)) return;
-          const event = requestReportOf(snapshot, key, decision, requestId);
-          if (!event) return;
+          // Before the decision, because one for the default takes less time than the others and would come first.
+          const release = source.reports.reserve(key, requestId);
+          if (!release) return;
           told.add(key);
-          const { reports } = access.source;
-          reports.add(event, handlers);
-          waiting.add(reports);
+          return (decision) => {
+            const event = decision && requestReportOf(snapshot, key, decision, requestId);
+            if (!event) {
+              told.delete(key);
+              return release();
+            }
+            source.reports.add(event, handlers);
+            for (const reports of reportsOf(source)) waiting.add(reports);
+          };
         }
       );
       const forClient = async () => {

@@ -694,7 +694,7 @@ const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): 
  * This is for scripts and tools. To read flags in your application, use
  * `createFlags()` from `@gigadrive/sdk/flags`.
  *
- * Changes to flags, rules, schedules, experiments and segments name what they are
+ * Changes to flags, rules, schedules, experiments, health checks and segments name what they are
  * based on, such as `expectedRevision`. If somebody else changed it in the meantime, the
  * call throws an `ApiError` with the status `409` and nothing changes. Changes
  * to keys and to the access of Functions do not check a version. A key can be

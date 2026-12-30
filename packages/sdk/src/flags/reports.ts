@@ -15,13 +15,15 @@ const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
 /** An event that could not be sent for this long is lost. */
 const GIVE_UP_MS = 10 * 60_000;
+/** The API counts no request that is older. */
+const GIVE_UP_REQUEST_MS = 3 * 60_000;
 /**
- * Requests that a process reports for each flag in this time. The health checks compare shares, so the first ones are
- * enough, and a busy process does not send all of its requests a second time.
+ * Requests that a process reports for each flag in this time. The health checks compare shares, so a busy process does
+ * not have to send all of its requests a second time.
  */
 const REQUESTS_AT_ONCE = 100;
 const REQUESTS_MS = 10_000;
-/** Reports of requests never take the last places, which experiments need. */
+/** Reports of requests that wait at most. They also make room when an experiment needs it. */
 const MAX_QUEUED_REQUESTS = 500;
 /** How long an exposure that was reported is not reported again. Only the first one of a unit counts anyway. */
 const KNOWN_MS = 10 * 60_000;
@@ -127,6 +129,8 @@ interface Queued {
   knownMs: number;
 }
 
+const isRequest = ({ report }: Queued): boolean => report.kind === 'request';
+
 interface Pause {
   readonly from: Moment;
   readonly delayMs: number;
@@ -215,9 +219,12 @@ export const isReportId = (value: unknown): value is string =>
 
 const isOneOf = <T extends string>(values: readonly T[], value: unknown): value is T =>
   values.some((other) => other === value);
-/** The ID that Gigadrive gives to a request. Another server or proxy can use the same header for something else. */
+/**
+ * Whether it looks like the IDs that Gigadrive gives to requests, UUIDs of version 7. Another server or proxy can use the
+ * same header for something else.
+ */
 export const isRequestId = (value: unknown): value is string =>
-  typeof value === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+  typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 /** The keys that the API gives to flags. */
 const isFlagKey = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-z0-9][a-z0-9._-]{0,99}$/.test(value);
@@ -270,7 +277,7 @@ export class FlagReports {
   private sending: Promise<boolean> | null = null;
   private failures = 0;
   /** Requests that were reported lately, by flag. */
-  private readonly requests = new Map<string, { readonly from: Moment; count: number }>();
+  private readonly requests = new Map<string, { readonly from: Moment; readonly ids: Set<string> }>();
 
   constructor(private readonly sender: Sender) {}
 
@@ -281,12 +288,15 @@ export class FlagReports {
   add(report: FlagReport, handlers: ReportHandlers): void {
     const reporting = this.sender.freshReporting;
     if (reporting === null || (reporting && !isListed(report, reporting))) return;
-    if (report.kind === 'request' && !this.hasRoomFor(report)) return;
     const key = knownKey(report);
     if (key !== null && this.isKnown(key, report.at)) return;
     if (this.queue.length >= MAX_QUEUED) {
-      this.lost++;
-      return;
+      const oldest = report.kind === 'request' ? undefined : this.queue.find((queued) => isRequest(queued));
+      if (!oldest) {
+        if (report.kind !== 'request') this.lost++;
+        return;
+      }
+      this.drop((queued) => queued === oldest);
     }
     const queued = { report, since: moment(), key, knownMs: KNOWN_MS };
     if (key !== null) {
@@ -324,34 +334,38 @@ export class FlagReports {
     return known !== undefined && known.report.at <= at && (elapsedSince(known.since) ?? KNOWN_MS) < known.knownMs;
   }
 
-  /** Whether a request of the flag is still one of the first ones. Those that are not are no loss. */
-  private hasRoomFor({ flag }: RequestReport): boolean {
-    if (this.queue.length >= MAX_QUEUED_REQUESTS) return false;
-    const known = this.requests.get(flag);
-    if (!known || (elapsedSince(known.from) ?? REQUESTS_MS) >= REQUESTS_MS) {
-      this.requests.set(flag, { from: moment(), count: 1 });
-      return true;
+  /**
+   * Keeps a place for the report of a request that the flag is decided for now, while it is one of the first ones.
+   * Returns what gives the place back, or null without a place. Those without one are no loss.
+   */
+  reserve(flag: string, id: string): (() => void) | null {
+    if (this.queue.length >= MAX_QUEUED_REQUESTS) return null;
+    let latest = this.requests.get(flag);
+    if (!latest || (elapsedSince(latest.from) ?? REQUESTS_MS) >= REQUESTS_MS) {
+      latest = { from: moment(), ids: new Set() };
+      this.requests.set(flag, latest);
     }
-    if (known.count >= REQUESTS_AT_ONCE) return false;
-    known.count++;
-    return true;
+    const { ids } = latest;
+    // Another reader can be about the same request.
+    if (ids.size >= REQUESTS_AT_ONCE || ids.has(id)) return null;
+    ids.add(id);
+    return () => ids.delete(id);
   }
 
   /** Gives events up. Only experiments have to know about it. */
   private lose(isLost: (queued: Queued) => boolean): void {
-    this.lost += this.drop((queued) => queued.report.kind !== 'request' && isLost(queued));
-    this.drop(isLost);
+    this.lost += this.drop(isLost).filter((queued) => !isRequest(queued)).length;
   }
 
   /** Takes events away that were not reported, so that they can be reported later. */
-  private drop(isDropped: (queued: Queued) => boolean): number {
+  private drop(isDropped: (queued: Queued) => boolean): readonly Queued[] {
     const dropped = this.queue.filter(isDropped);
     this.queue = this.queue.filter((queued) => !dropped.includes(queued));
     for (const queued of dropped) {
       // An earlier one can have taken its place.
       if (queued.key !== null && this.known.get(queued.key) === queued) this.known.delete(queued.key);
     }
-    return dropped.length;
+    return dropped;
   }
 
   /** Plans the next request, or keeps the one that is planned. An event in the meantime must not make it earlier. */
@@ -423,8 +437,13 @@ export class FlagReports {
   /** Sends everything that waits at the start. Returns how long to wait after a failure, or null when there was none. */
   private async sendAll(onResult: ReportHandlers['onResult']): Promise<number | null> {
     this.pause = null;
-    for (let left = this.queue.length; left > 0; left -= MAX_BATCH) {
-      this.lose(({ since }) => (elapsedSince(since) ?? GIVE_UP_MS) >= GIVE_UP_MS);
+    const requests = this.queue.filter(isRequest).length;
+    const batchesOf = (events: number) => Math.ceil(events / MAX_BATCH);
+    for (let left = batchesOf(requests) + batchesOf(this.queue.length - requests); left > 0; left--) {
+      this.lose((queued) => {
+        const giveUpMs = isRequest(queued) ? GIVE_UP_REQUEST_MS : GIVE_UP_MS;
+        return (elapsedSince(queued.since) ?? giveUpMs) >= giveUpMs;
+      });
       const failure = await this.sendBatch();
       onResult(failure?.error ?? null);
       if (failure) {
@@ -449,7 +468,9 @@ export class FlagReports {
     // A receipt can come from another environment, and whom that decided for is not the business of this one.
     const isElsewhere = (report: FlagReport) => report.kind === 'exposure' && report.environment !== snapshot.scope;
     this.drop(({ report }) => reporting === null || !isListed(report, reporting) || isElsewhere(report));
-    const batch = this.queue.slice(0, MAX_BATCH);
+    // Experiments go first and alone, so that nothing about a request can hold their events up or have them refused.
+    const forExperiments = this.queue.filter((queued) => !isRequest(queued));
+    const batch = (forExperiments.length > 0 ? forExperiments : this.queue).slice(0, MAX_BATCH);
     if (batch.length === 0) return null;
     const { lost } = this;
     let events: readonly object[] = [];

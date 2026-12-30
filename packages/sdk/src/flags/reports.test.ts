@@ -312,6 +312,30 @@ describe('reports', () => {
     expect(api.batches).toEqual([]);
   });
 
+  it('count every event as lost that gets too old while the others are looked at', async () => {
+    const api = createApi();
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = () => problem(503);
+    for (let index = 0; index < 50; index++) flags.converted('order', { id: String(index), ...ANN });
+    vi.setSystemTime(Date.now() + 10 * MINUTE - 30);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = undefined;
+    api.batches.splice(0);
+    const { now } = Date;
+    let looks = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + ++looks);
+    await flags.flush();
+    vi.mocked(Date.now).mockRestore();
+    flags.converted('order', { id: 'last', ...ANN });
+    await flags.flush();
+    const arrived = api.batches.flatMap(({ events }) => events).length;
+    const dropped = api.batches.reduce((sum, batch) => sum + batch.dropped, 0);
+    expect(arrived).toBeGreaterThan(1);
+    expect(dropped).toBeGreaterThan(0);
+    expect(arrived + dropped).toBe(51);
+  });
+
   it('wait as long as the API asks for', async () => {
     const api = createApi();
     const { flags, errors } = withKey(api);
@@ -1114,6 +1138,7 @@ describe('requests', () => {
     ['nobody', {}, REQUEST],
     ['no ID', ANN, null],
     ['an ID of another server', ANN, 'req-1'],
+    ['a UUID of another kind', ANN, '0190a5b2-0000-4000-8000-000000000001'],
   ])('are not reported for %s', async (_, context, id) => {
     const api = watching();
     const { flags, errors } = withKey(api);
@@ -1163,6 +1188,112 @@ describe('requests', () => {
     expect(api.batches.every(({ dropped }) => dropped === 0)).toBe(true);
   });
 
+  it('are the first ones that were decided, whatever each decision takes', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    const requests = await Promise.all(
+      Array.from({ length: 300 }, (_, index) =>
+        flags.forRequest({ units: { user: `user-${index}` } }, { requestId: requestId(index) })
+      )
+    );
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    let [started, finished] = [0, 0];
+    let open = () => {};
+    const everybodyHasOne = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    // Everybody needs one hash, and those who get another variation need a second one, which comes last here.
+    vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...input) => {
+      if (++started > requests.length) {
+        await everybodyHasOne;
+        return digest(...input);
+      }
+      const hash = await digest(...input);
+      if (++finished === requests.length) {
+        void (async () => {
+          for (let turn = 0; turn < 100; turn++) await Promise.resolve();
+          open();
+        })();
+      }
+      return hash;
+    });
+    const decisions = Promise.all(requests.map((request) => request.decide('layout', 'old')));
+    const reasons = (await decisions).map(({ reason }) => reason);
+    vi.mocked(crypto.subtle.digest).mockRestore();
+    await flags.flush();
+    const events = api.taken();
+    expect(events.map(({ id }) => id).sort()).toEqual(Array.from({ length: 100 }, (_, index) => requestId(index)));
+    expect(reasons.filter((reason) => reason === 'default').length).toBeGreaterThan(5);
+  });
+
+  it('are about the ID that was passed, whatever becomes of the options meanwhile', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    const options = { requestId: REQUEST };
+    const waiting = flags.forRequest(ANN, options);
+    options.requestId = requestId(9);
+    await (await waiting).decide('layout', 'old');
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: REQUEST }]);
+  });
+
+  it('are reported once when several readers are about the same one', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    for (let index = 0; index < 200; index++) {
+      const request = await flags.forRequest(ANN, { requestId: requestId(Math.floor(index / 2)) });
+      await request.decide('layout', 'old');
+    }
+    await flags.flush();
+    expect(api.taken()).toHaveLength(100);
+  });
+
+  it('make room for experiments, and are given up earlier, while the API is down', async () => {
+    const api = createApi();
+    api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
+    const { flags } = withKey(api);
+    await flags.decide('layout', 'old', ANN);
+    api.onPost = () => problem(503);
+    for (let index = 0; index < 100; index++) {
+      await (await flags.forRequest(ANN, { requestId: requestId(index) })).decide('layout', 'old');
+    }
+    for (let index = 0; index < 950; index++) flags.converted('order', { id: String(index), ...ANN });
+    api.onPost = undefined;
+    await pass(2 * MINUTE);
+    const sent = api.batches.filter(({ events }) => events.length > 0);
+    // Every batch is about experiments or about requests, and nothing of an experiment is lost.
+    for (const { dropped, events } of sent) {
+      expect(dropped).toBe(0);
+      expect(new Set(events.map(({ kind }) => kind)).size).toBe(1);
+    }
+    const arrived = new Set(sent.flatMap(({ events }) => events).map(({ id }) => id));
+    expect(Array.from({ length: 950 }, (_, index) => String(index)).every((id) => arrived.has(id))).toBe(true);
+    expect(arrived.size).toBe(1_000);
+
+    api.batches.splice(0);
+    api.onPost = () => problem(503);
+    await (await flags.forRequest(ANN, { requestId: requestId(500) })).decide('layout', 'old');
+    flags.converted('order', { id: 'late', ...ANN });
+    await flags.flush();
+    vi.setSystemTime(Date.now() + 3 * MINUTE);
+    api.onPost = undefined;
+    api.batches.splice(0);
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: 'late' }]);
+  });
+
+  it('take no place for a decision that no percentage made', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    for (let index = 0; index < 150; index++) {
+      const request = await flags.forRequest({ units: { user: 'ruled' } }, { requestId: requestId(index) });
+      await request.decide('layout', 'old');
+    }
+    await (await flags.forRequest(ANN, { requestId: REQUEST })).decide('layout', 'old');
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ id: REQUEST }]);
+  });
+
   it('are no loss for experiments when they cannot be sent', async () => {
     const api = createApi();
     api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
@@ -1175,6 +1306,9 @@ describe('requests', () => {
     api.onPost = undefined;
     flags.converted('order', { id: 'order-2', units: { user: 'ann' } });
     await flags.flush();
-    expect(api.batches).toMatchObject([{ dropped: 1, events: [{ id: 'order-2' }] }]);
+    expect(api.batches).toMatchObject([
+      { dropped: 1, events: [{ id: 'order-2' }] },
+      { dropped: 0, events: [{ id: REQUEST }] },
+    ]);
   });
 });
