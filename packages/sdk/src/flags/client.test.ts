@@ -1172,8 +1172,10 @@ describe('numbers and JSON', () => {
         return 1;
       }
     }
-    const defaults = new Defaults();
-    expect(await flags.json('search', defaults, ANN)).toBe(defaults);
+    const hidden = Object.defineProperty({ limit: 1 }, 'limit', { enumerable: false });
+    for (const fallback of [new Defaults(), hidden]) {
+      expect(await flags.json('search', fallback, ANN)).toBe(fallback);
+    }
     expect(await flags.decide('search', { limit: '1' }, ANN)).toMatchObject({
       value: { limit: '1' },
       reason: 'type_mismatch',

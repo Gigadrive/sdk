@@ -74,10 +74,12 @@ type OneObject<All, One = All> = One extends readonly unknown[]
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** Whether an object has nothing but the fields that JSON would have. */
 const isPlain = (value: Record<string, unknown>): boolean => {
   const prototype: unknown = Object.getPrototypeOf(value);
   // The `Object` of another realm, such as a test runner, is as good.
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
+  const isObject = prototype === null || Object.getPrototypeOf(prototype) === null;
+  return isObject && Object.getOwnPropertyNames(value).length === Object.keys(value).length;
 };
 
 /**

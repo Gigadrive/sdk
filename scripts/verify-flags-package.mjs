@@ -226,6 +226,10 @@ export const render = async () => {
   listed.theme.trim();
   const listedTheme: string | undefined = listed.theme;
   void listedTheme;
+  const some = { pageSize: 5 } as Record<string, string> | { pageSize: number };
+  const { pageSize } = await (await createFlags({ clientFlags: some }).forRequest()).forClient();
+  // @ts-expect-error The list that names the flag says that it is a number.
+  pageSize?.trim();
   const wide: { payload: {} } = { payload: 'light' };
   const { payload } = await request.json('search', wide);
   // @ts-expect-error This type also takes a text.

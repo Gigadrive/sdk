@@ -16,11 +16,7 @@ export type ClientValues<Client extends ClientFlagFallbacks = ClientFlagValues> 
 
 // Each of these looks at one list after the other.
 type KeyOf<Client> = Client extends unknown ? keyof Client : never;
-type FallbackOf<Client, Key> = Client extends unknown
-  ? Key extends keyof Client
-    ? Exclude<Client[Key], undefined>
-    : never
-  : never;
+type FallbackOf<Client, Key> = Client extends unknown ? Exclude<Client[Key & keyof Client], undefined> : never;
 type MissingOf<Client, Key> = Client extends unknown
   ? Key extends keyof Client
     ? Record<never, never> extends Pick<Client, Key>
