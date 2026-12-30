@@ -567,31 +567,18 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const asked = copyContext(context);
       const requestId = callOptions?.requestId;
       const reading = await readFrom(source, callOptions);
-      /** What each flag gave this request. "settle" is null once it is reported, or when there was no place for it. */
-      const turns = new Map<
-        string,
-        { settle: ReturnType<FlagReports['reserve']>; readonly events: (RequestReport | null | undefined)[] }
-      >();
+      /** Keys of the flags that this reader reported for the request. */
+      const reported = new Set<string>();
       const reader = readerOf(
         () => reading,
         asked,
         (key, { snapshot, reporting, access: { source } }) => {
-          if (!isRequestId(requestId) || !reporting?.requests.has(key)) return;
-          // The place is taken before the decision, because one for the default takes less time than the others and would
-          // come first. A request gets one chance, because one that takes longer would have more of them.
-          const turn = turns.get(key) ?? { settle: source.reports.reserve(key, requestId), events: [] };
-          turns.set(key, turn);
-          if (!turn.settle) return;
-          const { events } = turn;
-          const index = events.push(undefined) - 1;
+          if (!isRequestId(requestId) || !reporting?.requests.has(key) || reported.has(key)) return;
+          const settle = source.reports.decides(key, requestId);
+          if (!settle) return;
           return (decision) => {
-            events[index] = decision && requestReportOf(snapshot, key, decision, requestId);
-            // A request can be in one group only, so the first decision counts, unless it turns out to be none.
-            const first = events.find((event) => event !== null);
-            if (!turn.settle || (!first && events.includes(undefined))) return;
-            turn.settle(first ?? null, handlers);
-            turn.settle = null;
-            if (!first) return void turns.delete(key);
+            if (!settle(decision && requestReportOf(snapshot, key, decision, requestId), handlers)) return;
+            reported.add(key);
             for (const reports of reportsOf(source)) waiting.add(reports);
           };
         }

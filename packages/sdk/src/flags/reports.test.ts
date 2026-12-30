@@ -1308,6 +1308,26 @@ describe('requests', () => {
     expect(reported).not.toContain(id);
   });
 
+  it('have their chance whatever the clock of the process says', async () => {
+    const api = watching();
+    const { flags } = withKey(api);
+    /** The ID of a request that begins now, by a clock that is behind the one of the process. */
+    const behind = (index: number) => {
+      const time = (Date.now() - 30 * SECOND).toString(16).padStart(12, '0');
+      return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(index).padStart(12, '0')}`;
+    };
+    for (let index = 0; index < 101; index++) {
+      await (await flags.forRequest(ANN, { requestId: behind(index) })).decide('layout', 'old');
+    }
+    await pass(10 * SECOND);
+    const next = behind(101);
+    await (await flags.forRequest(ANN, { requestId: next })).decide('layout', 'old');
+    await flags.flush();
+    const reported = api.taken().map((event) => event.id);
+    expect(reported).toHaveLength(101);
+    expect(reported).toContain(next);
+  });
+
   it('keep their limit when many are decided at the same time', async () => {
     const api = createApi();
     api.reporting = { allocations: [], metrics: ['order'], requests: ['layout'] };
@@ -1380,6 +1400,22 @@ describe('requests', () => {
         request.decide('layout', { title: '' }),
       ]);
       expect(decisions.map(({ reason }) => reason)).toEqual(['type_mismatch', expect.any(String), 'type_mismatch']);
+      await flags.flush();
+      expect(api.taken()).toMatchObject([{ id: REQUEST, variation: 'control' }]);
+    });
+
+    it('are about the first such decision also when two readers ask at the same time', async () => {
+      const api = watchingObjects();
+      const { flags } = withKey(api);
+      const context = await controlUser(flags);
+      const layout = await flags.forRequest(context, { requestId: REQUEST });
+      const page = await flags.forRequest(context, { requestId: REQUEST });
+      const decisions = await Promise.all([
+        layout.decide('layout', { title: '' }),
+        page.decide('layout', { size: 0 }),
+        layout.decide('layout', { size: 0 }),
+      ]);
+      expect(decisions.map(({ reason }) => reason === 'type_mismatch')).toEqual([true, false, false]);
       await flags.flush();
       expect(api.taken()).toMatchObject([{ id: REQUEST, variation: 'control' }]);
     });
