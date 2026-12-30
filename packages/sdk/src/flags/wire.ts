@@ -1,4 +1,4 @@
-import { isRecord, type FlagJson, type FlagObject, type FlagValue } from './json';
+import { isPlain, isRecord, type FlagJson, type FlagObject, type FlagValue } from './json';
 
 /**
  * Flags wire format, versions 1 and 2.
@@ -262,7 +262,7 @@ const json = (value: unknown, path: string, depth: number): FlagJson => {
 };
 
 const jsonObject = (value: unknown, path: string, depth: number): FlagObject => {
-  if (!isRecord(value)) return fail(path, 'Expected JSON');
+  if (!isRecord(value) || !isPlain(value)) return fail(path, 'Expected JSON');
   const fields = Object.entries(value);
   if (fields.length > FLAG_LIMITS.jsonItems) {
     fail(path, `Expected at most ${FLAG_LIMITS.jsonItems} fields`, 'limit_exceeded');

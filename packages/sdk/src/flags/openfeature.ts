@@ -52,7 +52,9 @@ const attributesOf = (context: EvaluationContext): Record<string, FlagAttribute>
   );
 
 const problemOf = ({ reason, error }: FlagResult<unknown>): string =>
-  error === null ? `The decision ended with "${reason}"` : `The rules could not be read: ${error}`;
+  error === null ? undecided(reason) : `The rules could not be read: ${error}`;
+
+const undecided = (reason: FlagResult<unknown>['reason']): string => `The decision ended with "${reason}"`;
 
 /**
  * A provider for the server SDK of OpenFeature. It decides with the reader that you pass, so it shares its rules and
@@ -111,7 +113,11 @@ export const createOpenFeatureProvider = (
       value: errorCode ? fallback : structuredClone(result.value as Value),
       reason,
       ...(variation !== null && { variant: variation }),
-      ...(errorCode && { errorCode, errorMessage: problemOf(result) }),
+      ...(errorCode && {
+        errorCode,
+        // With older rules, what went wrong with the newer ones is not why this flag has its fallback.
+        errorMessage: result.reason === 'unavailable' ? problemOf(result) : undecided(result.reason),
+      }),
       flagMetadata: {
         reason: result.reason,
         freshness,

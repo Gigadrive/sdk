@@ -65,6 +65,15 @@ describe('createOpenFeatureProvider', () => {
     expect(details.errorCode).toBe(errorCode);
   });
 
+  it('says why a flag has its fallback, and not that newer rules are missing', async () => {
+    const { client, state } = await setup();
+    state.decision = { ...LIVE, reason: 'unknown_flag', freshness: 'stale', error: 'timeout' };
+    expect(await client.getBooleanDetails('new-checkout', false)).toMatchObject({
+      errorCode: 'FLAG_NOT_FOUND',
+      errorMessage: 'The decision ended with "unknown_flag"',
+    });
+  });
+
   it('returns the variation, and tells what the reader knows', async () => {
     const { client } = await setup();
     expect(await client.getBooleanDetails('new-checkout', false)).toMatchObject({

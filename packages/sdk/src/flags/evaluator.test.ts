@@ -346,6 +346,15 @@ describe('decodeFlagSnapshot', () => {
     expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code: 'malformed', path: '' } });
   });
 
+  it.each([new Date(0), new Map([['limit', 10]])])(
+    'rejects %s inside a JSON value, which JSON would change',
+    (value) => {
+      const snapshot = structuredClone(decisions2.snapshot) as Json;
+      snapshot.flags.find(({ type }: Json) => type === 'json').variations[0].value = { value };
+      expect(decodeFlagSnapshot(snapshot)).toMatchObject({ ok: false, issue: { code: 'malformed' } });
+    }
+  );
+
   it('measures the compact JSON, so an object cannot get around the size limit', () => {
     const flag = (deny: string[]) => ({ ...edited().flags[1], deny });
     const withDeny = (bytes: number) => {
