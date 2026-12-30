@@ -1413,11 +1413,15 @@ describe('requests', () => {
         freshReporting: held.reporting,
         post,
       });
-      const handlers = { background: () => false, onResult: () => {} };
+      const onResult = vi.fn();
+      const handlers = { background: () => false, onResult };
       // They say when a request began, so they have to stay the same while time goes on.
       const ids = Array.from({ length: 100 }, (_, index) => requestId(index));
       let orders = 0;
       return {
+        reports,
+        handlers,
+        onResult,
         ids,
         post,
         flush: () => reports.flush(handlers),
@@ -1445,6 +1449,13 @@ describe('requests', () => {
         },
       };
     };
+
+    it('say nothing about the API when none of them has something to report', async () => {
+      const { reports, onResult, handlers } = await setUp();
+      reports.decides('layout', requestId(0), handlers)?.(null);
+      await reports.flush(handlers);
+      expect(onResult).not.toHaveBeenCalled();
+    });
 
     // With 999, the queue is full only because of the slow one.
     it.each([1_000, 999])('make room together with those that are decided, for %i events', async (count) => {

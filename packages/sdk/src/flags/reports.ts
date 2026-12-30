@@ -7,7 +7,10 @@ import { FLAG_LIMITS, FLAG_UNIT_KINDS, isEncodable, type FlagUnitKind } from './
 
 /** Events that one request can hold. */
 const MAX_BATCH = 100;
-/** Events that wait at most. One that comes on top is lost, so that an outage of the API cannot fill the memory. */
+/**
+ * Events of experiments that wait at most. One that comes on top is lost, so that an outage of the API cannot fill the
+ * memory. Requests take their places only while those are free, except for one batch that is being sent.
+ */
 const MAX_QUEUED = 1_000;
 /** How long events wait for others. A request to the app must not lead to one to the API each time. */
 const DELAY_MS = 2_000;
@@ -574,7 +577,7 @@ export class FlagReports {
     this.pause = null;
     // Experiments go first and alone, so that a refused report of a request does not take their events with it. How
     // many batches there are is fixed here. Otherwise requests would never get their turn while new events come.
-    const batchesOf = ({ length }: readonly unknown[], send: () => Promise<ReportFailure | null>) =>
+    const batchesOf = ({ length }: readonly unknown[], send: () => Promise<ReportFailure | null | undefined>) =>
       Array.from({ length: Math.ceil(length / MAX_BATCH) }, () => send);
     const batches = [
       ...batchesOf(this.queue, () => this.sendEvents()),
@@ -584,6 +587,8 @@ export class FlagReports {
       this.lose(({ since }) => isOver(since, GIVE_UP_MS));
       this.removeRequests(({ since }) => isOver(since, GIVE_UP_REQUEST_MS));
       const failure = await sendBatch();
+      // Nobody asked the API, so nothing is known about it.
+      if (failure === undefined) continue;
       onResult(failure?.error ?? null);
       if (failure) {
         const backoff = Math.min(DELAY_MS * 2 ** ++this.failures, MAX_RETRY_MS);
@@ -658,8 +663,11 @@ export class FlagReports {
     return answer;
   }
 
-  /** Sends one batch for the health checks. It is chosen by the places, and then waits until all of it is decided. */
-  private async sendRequests(): Promise<ReportFailure | null> {
+  /**
+   * Sends one batch for the health checks. It is chosen by the places, and then waits until all of it is decided. Returns
+   * `undefined` when there was nothing to report.
+   */
+  private async sendRequests(): Promise<ReportFailure | null | undefined> {
     const batch = this.requests.slice(0, MAX_BATCH);
     this.taken = batch;
     try {
@@ -675,7 +683,7 @@ export class FlagReports {
         return answer.kind === 'done' ? null : answer;
       }
       this.requests = this.requests.filter((place) => !batch.includes(place));
-      return null;
+      return undefined;
     } finally {
       this.taken = [];
     }
