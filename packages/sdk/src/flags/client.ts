@@ -164,7 +164,7 @@ const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string,
     throw new ConfigurationError(`\`timeoutMs\` has to be a number above 0 and up to ${REQUEST_MS}.`);
   }
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
-    throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
+    throw new ConfigurationError('`baseUrl` has to be a whole URL, such as https://api.gigadrive.network.');
   }
   for (const [key, fallback] of clientFlags) {
     if (typeof fallback === 'boolean' || typeof fallback === 'string') continue;
@@ -174,15 +174,16 @@ const checkOptions = (options: FlagsOptions, clientFlags: ReadonlyArray<[string,
 
 /** Logs a problem once, and again after it was over. */
 const createLogger = () => {
-  let logged: FlagsErrorCode | null = null;
+  // During one outage, the API can alternate between two problems.
+  const logged = new Set<FlagsErrorCode>();
   return {
     report: (error: FlagsError) => {
-      if (error.code === logged) return;
-      logged = error.code;
+      if (logged.has(error.code)) return;
+      logged.add(error.code);
       console.warn(`[@gigadrive/sdk] ${error.message}. Decisions use the last known rules, or your fallbacks.`);
     },
     reset: () => {
-      logged = null;
+      logged.clear();
     },
   };
 };
