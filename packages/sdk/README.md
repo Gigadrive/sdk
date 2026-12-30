@@ -455,6 +455,16 @@ flags.converted('order', { id: order.id, at: order.createdAt, units: { user: use
 
 Use opaque IDs here too. Names and email addresses do not belong in any field.
 
+### Health checks
+
+A health check compares the requests of those whom a percentage gave another variation with the requests of those who got the default. It can warn you when more of them fail or take long, and stop a [schedule](https://docs.gigadrive.de/network/feature-flags/health-checks) if you allow that. Tell it which request a decision was for:
+
+```ts
+const request = await flags.forRequest({ units: { user: user.id } }, { requestId: headers.get('x-request-id') });
+```
+
+Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process chooses up to 100 new requests of a flag in ten seconds for that. With a small percentage, few of them get the other variation, so choose longer windows for the comparison. The Functions of the environment need the permission to report. A flag key cannot report requests.
+
 ### OpenFeature
 
 If your code uses [OpenFeature](https://openfeature.dev), install its server SDK next to this package and pass your reader to the provider:
@@ -527,7 +537,7 @@ Without React, put the object into your page the way your framework passes data.
 
 ### Manage flags
 
-`client.flags` creates flags, publishes rules and manages segments, schedules, experiments and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. To change flag keys or the access of Functions, use the access token of an owner or admin with `network:flag_access:write`. Changes to flags, rules, schedules, experiments and segments name what they are based on, and fail with the status 409 when somebody else changed it meanwhile. Changes to keys and to the access of Functions do not check a version. A key can be replaced only once, and another `rotateKey` fails with the status 409.
+`client.flags` creates flags, publishes rules and manages segments, schedules, experiments, health checks and keys. Reading and previewing need the scope `network:flags:read`, and changes need `network:flags:write`. One scope does not include the other, so the example below needs both. To change flag keys or the access of Functions, use the access token of an owner or admin with `network:flag_access:write`. To approve automatic health checks, use an API key or access token of an owner or admin with `network:flags:write`. Changes to flags, rules, schedules, experiments, health checks and segments name what they are based on, and fail with the status 409 when somebody else changed it meanwhile. Changes to keys and to the access of Functions do not check a version. A key can be replaced only once, and another `rotateKey` fails with the status 409.
 
 This turns a flag off. Rules that you load can have test grants that ended meanwhile, and publishing those fails:
 

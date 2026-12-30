@@ -13,6 +13,7 @@ import {
 import { isRecord, jsonCopy, type FlagValue, type ServedValue } from './json';
 import {
   isReportId,
+  isRequestId,
   ownUnits,
   readReceipt,
   reportOrigin,
@@ -22,6 +23,7 @@ import {
   type FlagReport,
   type FlagReports,
   type ReportHandlers,
+  type RequestReport,
 } from './reports';
 import {
   canonicalUrl,
@@ -31,6 +33,7 @@ import {
   usableNow,
   type FlagCredential,
   type FlagReading,
+  type HeldRules,
   type WaitUntil,
 } from './source';
 import type { DecodedFlagSnapshot } from './wire';
@@ -82,6 +85,17 @@ export interface FlagsOptions<Client extends ClientFlagFallbacks = ClientFlagFal
 export interface FlagCallOptions {
   /** Stops waiting for the API. The decision then uses what is there, and other callers are not disturbed. */
   readonly signal?: AbortSignal;
+}
+
+/** Options of {@link Flags.forRequest}. */
+export interface FlagRequestOptions extends FlagCallOptions {
+  /**
+   * The header `x-request-id` of the request that a Gigadrive Function answers. With it, the health checks of a flag can
+   * tell whether requests fail more often or take longer with another variation. Only this ID, the flag, its percentage
+   * and the variation are reported, never the user or the organization. Without the header, or with an ID in another
+   * format, nothing is.
+   */
+  readonly requestId?: string | null;
 }
 
 /**
@@ -180,7 +194,7 @@ export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> ex
    *
    * @param context - Used by every decision that does not pass its own.
    */
-  forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<RequestFlags<Client>>;
+  forRequest(context?: FlagContext, options?: FlagRequestOptions): Promise<RequestFlags<Client>>;
   /**
    * Deletes what was reported about a user or an organization in this environment, and keeps experiments from counting
    * anything that happened before. Wait for it when somebody withdraws their consent, and stop reporting about them.
@@ -272,6 +286,20 @@ const receiptOf = (
   if (flag?.state !== 'on' || !flag.rollout) return null;
   const { allocationId: allocation } = flag.rollout;
   return { environment: scope, flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation, variation };
+};
+
+/** What a percentage gave, also when it left somebody out. Null when something else decided. */
+const requestReportOf = (
+  { flags, epoch }: DecodedFlagSnapshot,
+  key: string,
+  { variation, bucket }: FlagDecision<FlagValue>,
+  id: string
+): RequestReport | null => {
+  if (variation === null || bucket === null) return null;
+  const flag = flags.find((entry) => entry.key === key);
+  if (flag?.state !== 'on' || !flag.rollout) return null;
+  const { allocationId: allocation, basisPoints } = flag.rollout;
+  return { kind: 'request', id, flag: key, epoch, allocation, basisPoints, variation };
 };
 
 /** Logs a problem once, and again after it was over. */
@@ -398,7 +426,10 @@ export function createFlags(options: FlagsOptions = {}): Flags {
 
   const readerOf = (
     current: (options?: FlagCallOptions) => FlagReading | Promise<FlagReading>,
-    defaultContext: FlagContext = {}
+    defaultContext: FlagContext = {},
+    /** Hears that a percentage is about to decide, and then what it was, or null when there was none with live rules. */
+    observe: (key: string, rules: HeldRules) => ((decision: FlagDecision<FlagValue> | null) => void) | undefined = () =>
+      undefined
   ): FlagReader => {
     const decide = async (
       key: string,
@@ -408,12 +439,20 @@ export function createFlags(options: FlagsOptions = {}): Flags {
     ): Promise<FlagResult<FlagValue>> => {
       const { rules, error } = await current(callOptions);
       const usable = rules && usableNow(rules);
+      let settle: ReturnType<typeof observe>;
       const decided =
-        usable && (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }));
+        usable &&
+        (await evaluateWithUnit({ snapshot: rules.snapshot, key, fallback, context, now: usable.now }, () => {
+          settle = observe(key, rules);
+        }).catch((problem: unknown) => {
+          settle?.(null);
+          throw problem;
+        }));
       // Calculating a percentage takes a moment. The access can end or a refresh can fail in it.
       const after = rules && usableNow(rules);
       const problem = rules ? rules.access.source.error : error;
       if (!decided || !after) {
+        settle?.(null);
         return {
           value: fallback,
           reason: 'unavailable',
@@ -431,6 +470,7 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const { decision, unitId } = decided;
       const receipt = freshness === 'live' ? receiptOf(rules.snapshot, key, decision, unitId) : null;
       if (receipt) origins.set(receipt, rules.access.source);
+      settle?.(freshness === 'live' ? decision : null);
       return { ...decision, revision: rules.revision, freshness, error: problem?.code ?? null, receipt };
     };
     return {
@@ -523,8 +563,20 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const source = findSource();
       // Decisions and reports are about the same person, whatever becomes of the object meanwhile.
       const asked = copyContext(context);
+      const requestId = callOptions?.requestId;
       const reading = await readFrom(source, callOptions);
-      const reader = readerOf(() => reading, asked);
+      const reader = readerOf(
+        () => reading,
+        asked,
+        (key, { snapshot, reporting, access: { source } }) => {
+          if (!isRequestId(requestId) || !reporting?.requests.has(key)) return;
+          const settle = source.reports.decides(key, requestId, handlers);
+          for (const reports of reportsOf(source)) waiting.add(reports);
+          return settle
+            ? (decision) => settle(decision && requestReportOf(snapshot, key, decision, requestId))
+            : undefined;
+        }
+      );
       const forClient = async () => {
         const values = clientFlags.map(async ([key, fallback]) => {
           const { value } = await reader.decide(key, fallback as string);

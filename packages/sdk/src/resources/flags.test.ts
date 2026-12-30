@@ -214,6 +214,33 @@ describe('FlagsResource', () => {
     ]);
   });
 
+  it('reads, changes and approves health checks', async () => {
+    const health = { version: 2, mode: 'automatic' };
+    const input = {
+      version: 1,
+      mode: 'automatic',
+      action: 'lower',
+      limits: {
+        errorPoints: 200,
+        slowMs: 2000,
+        slowPoints: 1000,
+        minimumRequests: 100,
+        windowMinutes: 5,
+        windows: 3,
+        cooldownMinutes: 60,
+      },
+    } as const;
+    http.get.mockResolvedValue(health);
+    http.put.mockResolvedValue(health);
+    http.post.mockResolvedValue(health);
+    await expect(flags.getHealth('new-checkout', where)).resolves.toEqual(health);
+    await expect(flags.setHealth('new-checkout', input, where)).resolves.toEqual(health);
+    await expect(flags.approveHealth('new-checkout', { version: 2 }, where)).resolves.toEqual(health);
+    expect(http.get.mock.calls).toEqual([[`${RULES}/health`]]);
+    expect(http.put.mock.calls).toEqual([[`${RULES}/health`, input]]);
+    expect(http.post.mock.calls).toEqual([[`${RULES}/health/approve`, { version: 2 }]]);
+  });
+
   it('plans, launches and ends experiments', async () => {
     const plan = {
       hypothesis: 'More people order.',
