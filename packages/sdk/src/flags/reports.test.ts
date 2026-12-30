@@ -1098,7 +1098,6 @@ describe('requests', () => {
     expect(events).toHaveLength(60);
     expect(events[0]).toEqual({
       kind: 'request',
-      at: START,
       id: requestId(0),
       flag: 'layout',
       epoch: 3,

@@ -170,9 +170,13 @@ const isAbout = (report: FlagReport, units: NonNullable<FlagContext['units']>): 
   }
 };
 
-/** An event as the API takes it. It knows the environment from the credential. */
+/** An event as the API takes it. It knows the environment from the credential, and when it answered a request. */
 const sentPart = (report: FlagReport): object => {
-  if (report.kind !== 'exposure') return report;
+  if (report.kind === 'request') {
+    const { kind, id, flag, epoch, allocation, basisPoints, variation } = report;
+    return { kind, id, flag, epoch, allocation, basisPoints, variation };
+  }
+  if (report.kind === 'conversion') return report;
   const { kind, at, source, flag, unit, epoch, allocation, variation } = report;
   return { kind, at, source, flag, unit, epoch, allocation, variation };
 };

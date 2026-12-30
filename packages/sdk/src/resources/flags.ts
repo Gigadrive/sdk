@@ -361,6 +361,109 @@ export interface StartFlagScheduleInput extends FlagPublicationDetails {
   stages: FlagScheduleStage[];
 }
 
+/** When a difference between requests with and without a variation is a problem. */
+export interface FlagHealthLimits {
+  /** How many more requests may fail with the variation, in hundredths of a percent of all requests. */
+  errorPoints: number;
+  /** From how many milliseconds on a request counts as slow. */
+  slowMs: number;
+  /** How many more requests may be slow with the variation, in hundredths of a percent of all requests. */
+  slowPoints: number;
+  /** Requests that both groups need in a window before it says anything. */
+  minimumRequests: number;
+  /** Length of a window: 5, 15 or 60. */
+  windowMinutes: number;
+  /** How many windows in a row have to show the same problem. */
+  windows: number;
+  /** How long the same problem is not reported again. */
+  cooldownMinutes: number;
+}
+
+/** Requests of one group in a window. */
+export interface FlagHealthGroup {
+  requests: number;
+  /** Those with a status from 500 on, or without any answer. */
+  errors: number;
+  slow: number;
+}
+
+/** What both groups had in one window. */
+export interface FlagHealthWindow {
+  startedAt: string;
+  deploymentId: string;
+  /** For how many requests the percentage picked another variation, in hundredths of a percent. */
+  share: number;
+  /** Requests that got another variation than the default. */
+  changed: FlagHealthGroup;
+  /** Requests that the percentage was for as well, and that got the default. */
+  control: FlagHealthGroup;
+  /** Requests that code reported and that Gigadrive has no result of. */
+  unmatched: number;
+}
+
+/** What the health checks of a flag do. */
+export interface FlagHealthSettings {
+  /**
+   * `advisory` compares and tells people. `automatic` can also stop a schedule, once an owner or admin approved these
+   * limits. `off` does nothing.
+   */
+  mode: 'off' | 'advisory' | 'automatic';
+  /** What `automatic` does: keep the live percentage, or also go back to the one of the stage before. */
+  action: 'pause' | 'lower';
+  limits: FlagHealthLimits;
+}
+
+/** Compares how requests go with and without a variation. */
+export interface FlagHealth extends FlagHealthSettings {
+  /** Raised by every change. 0 before the first one. Name it when you change or approve the checks. */
+  version: number;
+  approvedBy: string | null;
+  /** When an owner or admin approved this version. `null` while the checks only tell people. */
+  approvedAt: string | null;
+  /**
+   * For how many requests the live percentage picks another variation, in hundredths of a percent. With 0 or 10,000 there
+   * is nothing to compare.
+   */
+  share: number;
+  /** Requests are counted until then. */
+  countedUntil: string | null;
+  /** What the newest windows of the live rules say. `null` while the checks are off. */
+  current: {
+    state: 'clear' | 'watching' | 'problem' | 'unknown';
+    /** `errors` or `slow`. */
+    problem: string | null;
+    /** Why nobody can tell, for example `too_few` or `no_control`. New ones may be added. */
+    gap: string | null;
+  } | null;
+  /** The last 24 hours, newest first. */
+  windows: (FlagHealthWindow & {
+    /** `clear`, a problem or why it tells nothing. New ones may be added. */
+    verdict: string;
+  })[];
+  /** Problems that lasted, newest first. */
+  problems: {
+    id: string;
+    status: 'open' | 'recovered' | 'superseded';
+    /** `errors` or `slow`. */
+    problem: string;
+    /** What was done about it. */
+    step: 'none' | 'paused' | 'lowered';
+    scheduleId: string | null;
+    revision: number;
+    /** What the decision was based on. */
+    evidence: {
+      policyVersion: number;
+      basisPoints: number;
+      limits: FlagHealthLimits;
+      approvedBy: string | null;
+      approvedAt: string | null;
+      windows: FlagHealthWindow[];
+    };
+    createdAt: string;
+    closedAt: string | null;
+  }[];
+}
+
 /** What somebody decides before an experiment starts. */
 export interface FlagExperimentPlan {
   /** What you expect, and why. Do not name users here or in the name, because an erasure does not look here. */
@@ -784,6 +887,28 @@ export class FlagsResource extends BaseResource {
     options: FlagEnvironmentOptions
   ): Promise<FlagSchedule | null> {
     return this.schedule(this.httpClient.post(`${this.rules(key, options)}/schedule/end`, step));
+  }
+
+  /** Fetches the health checks of a flag: their limits, what they say now and the problems that they found. */
+  async getHealth(key: string, options: FlagEnvironmentOptions): Promise<FlagHealth> {
+    return this.httpClient.get(`${this.rules(key, options)}/health`);
+  }
+
+  /** Changes the health checks. Every change takes back an approval. */
+  async setHealth(
+    key: string,
+    input: FlagHealthSettings & { version: number },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagHealth> {
+    return this.httpClient.put(`${this.rules(key, options)}/health`, input);
+  }
+
+  /**
+   * Allows exactly this version of automatic health checks to stop schedules of the flag. Needs a credential of an owner
+   * or admin.
+   */
+  async approveHealth(key: string, input: { version: number }, options: FlagEnvironmentOptions): Promise<FlagHealth> {
+    return this.httpClient.post(`${this.rules(key, options)}/health/approve`, input);
   }
 
   private experiment(key: string, experimentId: string, options: FlagEnvironmentOptions): string {
