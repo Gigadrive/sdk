@@ -712,7 +712,10 @@ export class FlagsResource extends BaseResource {
    * exposures and conversions, and stays as it is when it is left out. Only
    * owners and admins can do this.
    */
-  async setAccess(access: { functions: boolean; reports?: boolean }, options: FlagEnvironmentOptions): Promise<FlagAccess> {
+  async setAccess(
+    access: { functions: boolean; reports?: boolean },
+    options: FlagEnvironmentOptions
+  ): Promise<FlagAccess> {
     return this.httpClient.put(`${this.environment(options)}/flag-access`, access);
   }
 
