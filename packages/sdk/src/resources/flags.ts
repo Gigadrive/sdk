@@ -425,12 +425,12 @@ export interface FlagKeyWithSecret extends FlagKey {
 const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): Input => {
   const wrong = input.variations?.find(({ value }) => !isJson(value));
   if (!wrong) {
-    // Copies of the values, because the request starts later, and the caller can change them until then.
+    // Copies, because the request starts later, and the caller can change the input until then.
     const variations = input.variations?.map((variation) => ({
       ...variation,
       value: frozenCopy(variation.value) as FlagValue,
     }));
-    return variations ? { ...input, variations } : input;
+    return { ...input, ...(variations && { variations }) };
   }
   throw new ConfigurationError(
     `The value of the variation "${wrong.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`

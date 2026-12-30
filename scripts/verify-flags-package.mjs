@@ -216,6 +216,9 @@ export const render = async () => {
   const either: { theme: boolean | string } = { theme: 'light' };
   // @ts-expect-error It can also be a boolean.
   void (await (await createFlags({ clientFlags: either }).forRequest()).forClient()).theme.trim();
+  const looseTheme: { theme: string | object } = { theme: 'light' };
+  // @ts-expect-error It can also be a string.
+  void ('color' in (await (await createFlags({ clientFlags: looseTheme }).forRequest()).forClient()).theme);
   const anyFlags: Flags = flags;
   const anyRequest: RequestFlags = await anyFlags.forRequest();
   const isOn: boolean = (await anyRequest.forClient())['new-checkout'] === true;

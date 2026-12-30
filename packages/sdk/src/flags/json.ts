@@ -16,7 +16,11 @@ export type FlagValue = boolean | string | number | FlagObject;
  * say that it has any, such as `string[]`, and the fields of a map such as `Record<string, number>`: a flag is not
  * checked for what the fallback does not show.
  */
-export type ServedValue<Value> = object extends Value ? FlagObject : Served<Value>;
+export type ServedValue<Value> = Value extends object
+  ? object extends Value
+    ? FlagObject
+    : Served<Value>
+  : Served<Value>;
 
 type Served<Value> = unknown extends Value
   ? FlagJson | undefined

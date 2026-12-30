@@ -167,6 +167,27 @@ describe('createOpenFeatureProvider', () => {
     await expect(startedAgain).resolves.toBeUndefined();
   });
 
+  it('ignores what an evaluation from before a restart says about the rules', async () => {
+    const answers: Array<(result: FlagResult<unknown>) => void> = [];
+    const provider = createOpenFeatureProvider({
+      decide: (() => new Promise((resolve) => answers.push(resolve))) as FlagReader['decide'],
+    });
+    const seen = vi.fn();
+    for (const type of [ProviderEvents.Error, ProviderEvents.Stale]) provider.events?.addHandler(type, seen);
+    const late = provider.resolveBooleanEvaluation('new-checkout', false, {}, console);
+    await provider.onClose?.();
+    const started = provider.initialize?.();
+    answers[1](LIVE);
+    await started;
+    answers[0]({ ...LIVE, ...GONE });
+    await late;
+    expect(seen).not.toHaveBeenCalled();
+    const next = provider.resolveBooleanEvaluation('new-checkout', false, {}, console);
+    answers[2]({ ...LIVE, ...GONE });
+    await next;
+    expect(seen).toHaveBeenCalledOnce();
+  });
+
   it('stops waiting when it is closed, and can be used again', async () => {
     const { client, decide } = await setup();
     await client.getBooleanValue('new-checkout', false);

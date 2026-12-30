@@ -77,14 +77,14 @@ export const createOpenFeatureProvider = (
   let closed = new AbortController();
 
   /** Tells OpenFeature when the rules become unusable, too old or good again. */
-  const watch = (result: FlagResult<unknown>): void => {
+  const watch = (result: FlagResult<unknown>, signal: AbortSignal): void => {
     const next =
       result.reason === 'unavailable'
         ? ProviderEvents.Error
         : result.freshness === 'stale'
           ? ProviderEvents.Stale
           : ProviderEvents.Ready;
-    if (next === state || closed.signal.aborted) return;
+    if (next === state || signal.aborted) return;
     state = next;
     events.emit(next, next === ProviderEvents.Ready ? {} : { message: problemOf(result) });
   };
@@ -94,14 +94,16 @@ export const createOpenFeatureProvider = (
     fallback: Value,
     context: EvaluationContext
   ): Promise<ResolutionDetails<Value>> => {
+    // One that was started before the provider was closed says nothing about a later start.
+    const { signal } = closed;
     const result: FlagResult<unknown> = await flags.decide(
       key,
       // The reader refuses a list or `null`, which no flag has.
       fallback as string,
       { units: units(context) as FlagContext['units'], attributes: attributesOf(context) },
-      { signal: closed.signal }
+      { signal }
     );
-    watch(result);
+    watch(result, signal);
     const { reason, errorCode } = REASONS[result.reason];
     const { variation, rule, revision, freshness } = result;
     return {

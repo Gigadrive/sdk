@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationError } from '../errors';
 import type { HttpClient } from '../http-client';
 import { paginate } from '../pagination';
-import { type FlagRules, FlagsResource, type FlagVariation } from './flags';
+import { type FlagRules, FlagsResource, type FlagVariation, type UpdateFlagInput } from './flags';
 
 const http = { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() };
 type Method = keyof typeof http;
@@ -65,6 +65,10 @@ describe('FlagsResource', () => {
     await flags.create({ ...create, type: 'json', variations: [{ id: 'a', name: 'A', value }] });
     value.limit = Number.NaN;
     expect(http.post.mock.lastCall?.[1]).toMatchObject({ variations: [{ value: { limit: 1 } }] });
+    const input: UpdateFlagInput = { ...update };
+    await flags.update('search', input);
+    input.variations = [{ id: 'a', name: 'A', value }];
+    expect(http.patch.mock.lastCall?.[1]).toEqual(update);
   });
 
   it.each<[string, () => Promise<unknown>, Method, string, unknown?]>([
