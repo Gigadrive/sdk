@@ -1405,3 +1405,62 @@ describe('in a browser', () => {
     expect(() => createFlags()).toThrow(/only on a server/);
   });
 });
+
+describe('values for a browser', () => {
+  const clientFlags = { 'new-checkout': false, theme: 'plain' };
+
+  it('has the values of the listed flags and nothing else', async () => {
+    const { flags } = withKey(createApi(), { clientFlags });
+    const request = await flags.forRequest(ANN);
+    const values = await request.forClient();
+    expect(values).toEqual({ 'new-checkout': true, theme: 'dark' });
+    // Frameworks only pass on plain objects.
+    expect(Object.getPrototypeOf(values)).toBe(Object.prototype);
+    expect(await request.forClient(['theme'])).toEqual({ theme: 'dark' });
+    expect(await (await flags.forRequest({ units: { user: 'ben' } })).forClient()).toEqual({
+      'new-checkout': false,
+      theme: 'light',
+    });
+  });
+
+  it('refuses a flag that is not listed', async () => {
+    const listed: Record<string, boolean | string> = { ...clientFlags };
+    const { flags } = withKey(createApi(), { clientFlags: listed });
+    listed.beta = false;
+    const request = await flags.forRequest(ANN);
+    for (const key of ['beta', 'constructor']) {
+      await expect(request.forClient(['theme', key])).rejects.toThrow(`"${key}" is not in \`clientFlags\``);
+    }
+    await expect((await withKey(createApi()).flags.forRequest(ANN)).forClient(['theme'])).rejects.toThrow(
+      'clientFlags'
+    );
+    expect(await (await withKey(createApi()).flags.forRequest(ANN)).forClient()).toEqual({});
+  });
+
+  it('keeps the rules of the request, also when somebody publishes meanwhile', async () => {
+    const api = createApi();
+    const { flags, checkout } = withKey(api, { clientFlags });
+    const request = await flags.forRequest(ANN);
+    api.publish({ revision: 2, allow: [] });
+    sleep(15 * SECOND);
+    expect(await checkout()).toMatchObject({ value: false, revision: 2 });
+    expect(await request.forClient()).toEqual({ 'new-checkout': true, theme: 'dark' });
+  });
+
+  it('has the fallbacks without rules and for a flag of another type', async () => {
+    const api = createApi();
+    api.onRules = () => problem(503);
+    const { flags } = withKey(api, { clientFlags });
+    expect(await (await flags.forRequest(ANN)).forClient()).toEqual(clientFlags);
+    const wrong = withKey(createApi(), { clientFlags: { theme: false, 'no-such-flag': 'none' } });
+    expect(await (await wrong.flags.forRequest(ANN)).forClient()).toEqual({ theme: false, 'no-such-flag': 'none' });
+  });
+
+  it('needs fallbacks that a flag can have', () => {
+    for (const fallback of [undefined, null, 5, { value: true }]) {
+      // A caller without types.
+      const listed = { theme: fallback } as unknown as Record<string, string>;
+      expect(() => createFlags({ clientFlags: listed })).toThrow('The fallback of "theme" in `clientFlags`');
+    }
+  });
+});

@@ -1,5 +1,6 @@
 import { readEnv } from '../auth/credential-provider';
 import { ConfigurationError } from '../errors';
+import type { ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   evaluateFlag,
@@ -23,7 +24,7 @@ const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
 
 /** Options of {@link createFlags}. A Gigadrive Function needs none of them. */
-export interface FlagsOptions {
+export interface FlagsOptions<Client extends ClientFlagValues = ClientFlagValues> {
   /**
    * A flag key, for a server that does not run on Gigadrive. It belongs to one environment. Defaults to
    * `GIGADRIVE_FLAG_KEY`. When this option is given but empty, no other credential is used instead.
@@ -54,6 +55,11 @@ export interface FlagsOptions {
    * rules from before, or with your fallbacks. By default each problem is logged once until it is over.
    */
   readonly onError?: (error: FlagsError) => void;
+  /**
+   * The flags whose values a browser may get, with their fallbacks. `forClient()` of a request decides these and
+   * refuses all others, so nothing about a flag that is not in this list leaves the server.
+   */
+  readonly clientFlags?: Client;
 }
 
 /** Options of one decision. */
@@ -96,15 +102,29 @@ export interface FlagReader {
   decide(key: string, fallback: string, context?: FlagContext, options?: FlagCallOptions): Promise<FlagResult<string>>;
 }
 
+/** Decides flags with the rules and the context of one request. */
+export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
+  /**
+   * Decides the flags of `clientFlags`, or some of them, for the browser of this request. The result has only values:
+   * no rules, reasons or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that
+   * others share.
+   *
+   * @throws {@link ConfigurationError} for a key that is not in `clientFlags`.
+   */
+  forClient<Key extends keyof Client & string = keyof Client & string>(
+    keys?: readonly Key[]
+  ): Promise<Pick<ClientValues<Client>, Key>>;
+}
+
 /** The feature flags of one environment. */
-export interface Flags extends FlagReader {
+export interface Flags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
   /**
    * Pins the current rules, so that all decisions of a request agree even when somebody publishes meanwhile.
    * Pinned rules still end with the credential and after 24 hours without a confirmation.
    *
    * @param context - Used by every decision that does not pass its own.
    */
-  forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<FlagReader>;
+  forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<RequestFlags<Client>>;
 }
 
 /** `fetch` drops spaces and line breaks at the end of a header, so with and without them it is the same key. */
@@ -151,6 +171,10 @@ const checkOptions = (options: FlagsOptions): void => {
   if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
+  for (const [key, fallback] of Object.entries(options.clientFlags ?? {})) {
+    if (typeof fallback === 'boolean' || typeof fallback === 'string') continue;
+    throw new ConfigurationError(`The fallback of "${key}" in \`clientFlags\` has to be a boolean or a string.`);
+  }
 };
 
 /** Logs a problem once, and again after it was over. */
@@ -189,7 +213,9 @@ const createLogger = () => {
  *   // ...
  * }
  */
-export const createFlags = (options: FlagsOptions = {}): Flags => {
+export const createFlags = <Client extends ClientFlagValues = Record<never, never>>(
+  options: FlagsOptions<Client> = {}
+): Flags<Client> => {
   if ('document' in globalThis && (typeof process === 'undefined' || !process.versions?.node)) {
     throw new ConfigurationError(
       '@gigadrive/sdk/flags works only on a server, because the rules can name your users. Decide flags there and pass the values to the browser.'
@@ -197,6 +223,8 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
   }
   checkOptions(options);
   const { timeoutMs = DEFAULT_TIMEOUT_MS } = options;
+  // A copy, so that nothing can add a flag to the list later.
+  const clientFlags = new Map<string, boolean | string>(Object.entries(options.clientFlags ?? {}));
   // Naming the global one is the same as naming none, so that everybody with the credential shares its rules.
   const fetch = options.fetch === globalThis.fetch ? undefined : options.fetch;
   const missing = new FlagsError('not_configured');
@@ -297,7 +325,23 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
     ...readerOf(read),
     forRequest: async (context, callOptions) => {
       const reading = await read(callOptions);
-      return readerOf(() => reading, context);
+      const reader = readerOf(() => reading, context);
+      const forClient = async (keys: Iterable<string> = clientFlags.keys()) => {
+        const values = Array.from(keys, async (key) => {
+          const fallback = clientFlags.get(key);
+          if (fallback === undefined) {
+            throw new ConfigurationError(
+              `"${key}" is not in \`clientFlags\` of \`createFlags\`, so its value stays on the server.`
+            );
+          }
+          const { value } = await (typeof fallback === 'boolean'
+            ? reader.decide(key, fallback)
+            : reader.decide(key, fallback));
+          return [key, value] as const;
+        });
+        return Object.fromEntries(await Promise.all(values));
+      };
+      return { ...reader, forClient: forClient as RequestFlags<Client>['forClient'] };
     },
   };
 };

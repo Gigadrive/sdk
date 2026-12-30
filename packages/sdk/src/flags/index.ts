@@ -6,7 +6,9 @@ export {
   type FlagResult,
   type Flags,
   type FlagsOptions,
+  type RequestFlags,
 } from './client';
+export type { ClientFlagValues } from './client-values';
 export type { FlagsError, FlagsErrorCode } from './delivery';
 export type { FlagContext, FlagDecisionReason, FlagFallbackReason } from './evaluate';
 export type { WaitUntil } from './source';
