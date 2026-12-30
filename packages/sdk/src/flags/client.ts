@@ -332,12 +332,16 @@ export function createFlags(options: FlagsOptions = {}): Flags {
   let reported: FlagsError | null = null;
 
   const tell = (error: FlagsError, { report: log }: typeof logger): void => {
-    const { onError } = options;
-    if (!onError) return log(error);
-    // Neither a handler that throws nor one that rejects may disturb a decision.
-    void Promise.resolve(error)
-      .then(onError)
-      .catch(() => undefined);
+    // Neither a handler that throws nor one that rejects may disturb a decision or a report.
+    try {
+      const { onError } = options;
+      if (!onError) return log(error);
+      void Promise.resolve(error)
+        .then(onError)
+        .catch(() => undefined);
+    } catch {
+      // It can be a getter that works only during a request.
+    }
   };
 
   /** Tells about each failure once, however many decisions it touched. */
@@ -504,8 +508,9 @@ export function createFlags(options: FlagsOptions = {}): Flags {
       const ids = Object.values(units);
       if (ids.length === 0 || !ids.every(isReportId)) throw new FlagsError('invalid_report');
       const from = findSource();
-      if (!from) throw missing;
+      // What waits can still be sent with the credential from before, also when there is none now.
       for (const reports of reportsOf(from)) reports.forget(units);
+      if (!from) throw missing;
       const answer = await from.post('/flags/withdrawals', () => JSON.stringify({ units }));
       if (answer.kind !== 'done') throw answer.error;
     },

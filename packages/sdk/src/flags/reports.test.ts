@@ -593,6 +593,27 @@ describe('reports', () => {
     expect(errors).toEqual(['not_configured']);
   });
 
+  it('go on when the error handler cannot be found any more', async () => {
+    const api = createApi();
+    api.onPost = () => problem(503);
+    let isGone = false;
+    const flags = createFlags({
+      key: 'gdnet_flags_handler',
+      fetch: api.fetch,
+      get onError(): () => void {
+        if (isGone) throw new Error('Outside a request');
+        return () => undefined;
+      },
+    });
+    flags.exposed({ receipt: receipt('ann') });
+    isGone = true;
+    await flags.flush();
+    expect(api.taken()).toHaveLength(1);
+    api.onPost = undefined;
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
+  });
+
   it('go to the environment that decided, also when each question about the key has another answer', async () => {
     const [first, second] = [createApi(), createApi()];
     vi.stubGlobal('fetch', (input: string, init?: RequestInit) => {
@@ -943,6 +964,25 @@ describe('withdraw', () => {
     await flags.flush();
     expect(api.taken()).toMatchObject([{ unit: { id: 'ann' } }]);
     expect(errors).toEqual([]);
+  });
+
+  it('forgets what waits also when the key cannot be found any more', async () => {
+    const api = createApi();
+    let isGone = false;
+    const flags = createFlags({
+      get key(): string {
+        if (isGone) throw new Error('The vault is closed');
+        return 'gdnet_flags_closing';
+      },
+      fetch: api.fetch,
+      onError: () => undefined,
+    });
+    flags.exposed({ receipt: receipt('ann') });
+    flags.exposed({ receipt: receipt('bob') });
+    isGone = true;
+    await expect(flags.withdraw(ANN.units)).rejects.toMatchObject({ code: 'not_configured' });
+    await flags.flush();
+    expect(api.taken()).toMatchObject([{ unit: { id: 'bob' } }]);
   });
 
   it('rejects when nobody confirmed it', async () => {
