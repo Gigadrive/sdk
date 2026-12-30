@@ -375,7 +375,7 @@ export interface FlagExperimentPlan {
   days: number;
   /** How long after somebody first used their variation an outcome counts, 60 minutes to 30 days. */
   windowMinutes: number;
-  /** How many users or organizations every variation needs before you rely on the result. */
+  /** How many users or organizations every variation needs before you rely on the result, 20 to 1,000,000. */
   minimumUnits: number;
 }
 
@@ -402,7 +402,7 @@ export interface FlagExperimentSummary {
   plan: FlagExperimentPlan;
   /** `collecting` when nobody new takes part and outcomes still count or arrive. */
   status: 'draft' | 'running' | 'collecting' | 'finished' | 'stopped' | 'archived';
-  /** Until when the rules of the flag have to stay as they are. `null` when they can change. */
+  /** Until when this experiment keeps the rules of the flag as they are. `null` when it does not. */
   lockedUntil: string | null;
   /** The newest start. `null` when it never started. */
   latest: FlagExperimentStart | null;
@@ -438,12 +438,15 @@ export interface FlagExperimentResult extends FlagExperimentStart {
     /** 95 % interval of the rate. */
     rateInterval: FlagExperimentInterval | null;
   }[];
-  /** Every other variation against the control. Empty until the experiment is over. */
+  /**
+   * Every other variation that somebody used, against the control. Empty until the experiment is over, and when nobody
+   * used the control.
+   */
   comparisons: {
     variation: string;
     /** Rate of the variation minus the rate of the control. 0.02 for 12 % against 10 %. */
     difference: number;
-    /** All intervals of the result together miss a true difference in at most 5 % of experiments. */
+    /** Made so that all intervals of the result together miss a true difference in about 5 % of experiments. */
     differenceInterval: FlagExperimentInterval;
     /** The difference as a share of the rate of the control. */
     relative: number | null;
@@ -808,7 +811,7 @@ export class FlagsResource extends BaseResource {
     return this.httpClient.post(`${this.rules(key, options)}/experiments`, input);
   }
 
-  /** Replaces the name and the plan of the next start. Fails with a `409` while the experiment runs. */
+  /** Replaces the name and the plan of the next start. Fails with a `409` while `lockedUntil` is set. */
   async updateExperiment(
     key: string,
     experimentId: string,
@@ -821,7 +824,8 @@ export class FlagsResource extends BaseResource {
   /**
    * Starts the experiment with the live percentage and draws everybody anew, so
    * people can get another variation than before. Until the last outcome can
-   * count, other rules of the flag are refused. Turning it off still works.
+   * count, other rules of the flag are refused. Turning it off still works, and
+   * ends the experiment.
    */
   async launchExperiment(
     key: string,
@@ -832,7 +836,10 @@ export class FlagsResource extends BaseResource {
     return this.httpClient.post(`${this.experiment(key, experimentId, options)}/launch`, input);
   }
 
-  /** Ends the experiment before its plan is fulfilled. The rules stay as they are, and can change again. */
+  /**
+   * Ends the experiment before its plan is fulfilled. The rules stay as they
+   * are, and can change again. Fails with a `409` when `lockedUntil` is `null`.
+   */
   async stopExperiment(
     key: string,
     experimentId: string,
@@ -842,7 +849,11 @@ export class FlagsResource extends BaseResource {
     return this.httpClient.post(`${this.experiment(key, experimentId, options)}/stop`, experiment);
   }
 
-  /** Puts an experiment away with its results. It cannot start again. */
+  /**
+   * Puts an experiment away with its results. It cannot start again. Fails with
+   * a `409` while `lockedUntil` is set. A flag keeps the 100 experiments in an
+   * environment that were archived last.
+   */
   async archiveExperiment(
     key: string,
     experimentId: string,
