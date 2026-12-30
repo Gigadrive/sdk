@@ -1,5 +1,5 @@
 import { ConfigurationError } from '../errors';
-import { isJson, type FlagValue } from '../flags/json';
+import { frozenCopy, isJson, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
 import { BaseResource } from './base-resource';
@@ -422,9 +422,16 @@ export interface FlagKeyWithSecret extends FlagKey {
 }
 
 /** `JSON.stringify` would turn some mistakes, such as `NaN`, into a value that the API has to believe. */
-const checkValues = (variations: ReadonlyArray<{ readonly id: string; readonly value: unknown }> = []): void => {
-  const wrong = variations.find(({ value }) => !isJson(value));
-  if (!wrong) return;
+const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): Input => {
+  const wrong = input.variations?.find(({ value }) => !isJson(value));
+  if (!wrong) {
+    // Copies of the values, because the request starts later, and the caller can change them until then.
+    const variations = input.variations?.map((variation) => ({
+      ...variation,
+      value: frozenCopy(variation.value) as FlagValue,
+    }));
+    return variations ? { ...input, variations } : input;
+  }
   throw new ConfigurationError(
     `The value of the variation "${wrong.id}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
   );
@@ -481,14 +488,12 @@ export class FlagsResource extends BaseResource {
 
   /** Defines a flag. Your code gets its fallback until you publish rules in the environment. */
   async create(input: CreateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
-    checkValues(input.variations);
-    return this.httpClient.post(`${this.application(options)}/flags`, input);
+    return this.httpClient.post(`${this.application(options)}/flags`, checked(input));
   }
 
   /** Changes what a flag is called, who owns it and which variations it offers. No environment changes what it decides. */
   async update(key: string, input: UpdateFlagInput, options?: FlagScopeOptions): Promise<FlagDefinition> {
-    checkValues(input.variations);
-    return this.httpClient.patch(this.definition(key, options), input);
+    return this.httpClient.patch(this.definition(key, options), checked(input));
   }
 
   /**

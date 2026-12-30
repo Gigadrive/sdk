@@ -16,21 +16,31 @@ export type FlagValue = boolean | string | number | FlagObject;
  * say that it has any, such as `string[]`, and the fields of a map such as `Record<string, number>`: a flag is not
  * checked for what the fallback does not show.
  */
-export type ServedValue<Value> = Value extends boolean
-  ? boolean
-  : Value extends string
-    ? string
-    : Value extends number
-      ? number
-      : Value extends null | undefined
-        ? FlagJson
-        : Value extends ReadonlyArray<infer Entry>
-          ? ReadonlyArray<Value extends readonly [unknown, ...unknown[]] ? ServedValue<Entry> : FlagJson>
-          : object extends Value
-            ? FlagObject
-            : string extends keyof Value
-              ? FlagObject
-              : { readonly [Field in keyof Value]: ServedValue<Value[Field]> };
+export type ServedValue<Value> = object extends Value ? FlagObject : Served<Value>;
+
+type Served<Value> = unknown extends Value
+  ? FlagJson | undefined
+  : Value extends boolean
+    ? boolean
+    : Value extends string
+      ? string
+      : Value extends number
+        ? number
+        : Value extends null
+          ? FlagJson
+          : Value extends undefined
+            ? FlagJson | undefined
+            : Value extends ReadonlyArray<infer Entry>
+              ? ReadonlyArray<Value extends readonly [unknown, ...unknown[]] ? Served<Entry> : FlagJson>
+              : object extends Value
+                ? // An empty list is an object too.
+                  FlagObject | readonly FlagJson[]
+                : {
+                    // True for the fields of a map and for optional ones, which the fallback need not have.
+                    readonly [Field in keyof Value]: Record<never, never> extends Pick<Value, Field>
+                      ? FlagJson
+                      : Served<Value[Field]>;
+                  };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);

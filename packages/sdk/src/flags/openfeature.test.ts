@@ -148,6 +148,25 @@ describe('createOpenFeatureProvider', () => {
     ]);
   });
 
+  it('does not become ready after it was closed while it started', async () => {
+    const answers: Array<(result: FlagResult<unknown>) => void> = [];
+    const signals: Array<AbortSignal | undefined> = [];
+    const provider = createOpenFeatureProvider({
+      decide: ((_key: string, _fallback: unknown, _context: unknown, options?: { signal?: AbortSignal }) => {
+        signals.push(options?.signal);
+        return new Promise((resolve) => answers.push(resolve));
+      }) as FlagReader['decide'],
+    });
+    const started = expect(provider.initialize?.()).rejects.toThrow('closed while it started');
+    await provider.onClose?.();
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+    const startedAgain = provider.initialize?.();
+    expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+    for (const answer of answers) answer(LIVE);
+    await started;
+    await expect(startedAgain).resolves.toBeUndefined();
+  });
+
   it('stops waiting when it is closed, and can be used again', async () => {
     const { client, decide } = await setup();
     await client.getBooleanValue('new-checkout', false);

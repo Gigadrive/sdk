@@ -1,6 +1,6 @@
 import { readEnv } from '../auth/credential-provider';
 import { ConfigurationError } from '../errors';
-import type { ClientFlagValues, ClientValues } from './client-values';
+import type { ClientFlagFallbacks, ClientFlagValues, ClientValues } from './client-values';
 import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   evaluateFlag,
@@ -25,7 +25,7 @@ const DEFAULT_BASE_URL = 'https://api.gigadrive.network';
 const DEFAULT_TIMEOUT_MS = 2_000;
 
 /** Options of {@link createFlags}. A Gigadrive Function needs none of them. */
-export interface FlagsOptions<Client extends ClientFlagValues = ClientFlagValues> {
+export interface FlagsOptions<Client extends ClientFlagFallbacks = ClientFlagFallbacks> {
   /**
    * A flag key, for a server that does not run on Gigadrive. It belongs to one environment. Defaults to
    * `GIGADRIVE_FLAG_KEY`. When this option is given but empty, no other credential is used instead.
@@ -100,8 +100,8 @@ export interface FlagReader {
    * Decides a JSON flag, whose value is an object. It has every field of the fallback, with a value of the same type.
    * You get the fallback when something of that is missing in the rules. An entry in a list of the fallback is an
    * example for all entries. Where the fallback has `null` or an empty list, anything can be there. Write the fallback
-   * in place or `as const`, because the type `string[]` does not say whether there is an example. The value is frozen,
-   * because all decisions share it.
+   * in place or `as const`, because the type `string[]` does not say whether there is an example. A value from the rules
+   * is frozen, because all decisions share it. The fallback comes back as the object that you passed.
    */
   json<const Value extends object>(
     key: string,
@@ -127,7 +127,7 @@ export interface FlagReader {
 }
 
 /** Decides flags with the rules and the context of one request. */
-export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
+export interface RequestFlags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
   /**
    * Decides the flags of `clientFlags` for the browser of this request. The result has only values: no rules, reasons
    * or IDs. Pass it to `FlagsProvider` of `@gigadrive/sdk/flags/react`, and never to a cache that others share.
@@ -136,7 +136,7 @@ export interface RequestFlags<Client extends ClientFlagValues = ClientFlagValues
 }
 
 /** The feature flags of one environment. */
-export interface Flags<Client extends ClientFlagValues = ClientFlagValues> extends FlagReader {
+export interface Flags<Client extends ClientFlagFallbacks = ClientFlagValues> extends FlagReader {
   /**
    * Pins the current rules, so that all decisions of a request agree even when somebody publishes meanwhile.
    * Pinned rules still end with the credential and after 24 hours without a confirmation.
@@ -234,7 +234,7 @@ const createLogger = () => {
  *   // ...
  * }
  */
-export function createFlags<const Client extends ClientFlagValues>(
+export function createFlags<const Client extends ClientFlagFallbacks>(
   options: FlagsOptions<Client> & { readonly clientFlags: Client }
 ): Flags<Client>;
 export function createFlags(options?: FlagsOptions & { readonly clientFlags?: undefined }): Flags<Record<never, never>>;

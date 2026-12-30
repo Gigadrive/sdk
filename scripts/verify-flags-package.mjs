@@ -172,7 +172,7 @@ ${reactSuite}`,
   'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
 globalThis.useFlag = useFlag;`,
   'react-types.ts': `import { createFlags, type Flags, type FlagsOptions, type RequestFlags } from '@gigadrive/sdk/flags';
-import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
+import { FlagsProvider, useFlag, type ClientFlagValues } from '@gigadrive/sdk/flags/react';
 import { createElement, type ReactElement } from 'react';
 const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
 export const render = async () => {
@@ -194,6 +194,24 @@ export const render = async () => {
   void served.tags[0]?.trim();
   // @ts-expect-error Only the fields that the fallback has are checked.
   void served.limits.pro?.toFixed();
+  const vague: { payload: unknown; limits: { base: number; [id: number]: number } } = { payload: null, limits: { base: 1 } };
+  const answer = await request.json('search', vague);
+  const base: number = answer.limits.base;
+  // @ts-expect-error The payload can be anything, also null.
+  void answer.payload.id;
+  // @ts-expect-error The fallback does not show this entry.
+  void answer.limits[42]?.toFixed();
+  void base;
+  const open: { meta: object; label: string | undefined } = { meta: [], label: undefined };
+  const free = await request.json('search', open);
+  // @ts-expect-error The example can be an empty list, so this can be a list.
+  void free.meta.field;
+  // @ts-expect-error Nothing checks a field without an example, and it can be missing.
+  const label: string | number | boolean | null | object = free.label;
+  void label;
+  // A component of the app that takes the values of any flags.
+  const Shell = (props: { values: ClientFlagValues }) => FlagsProvider({ values: props.values });
+  void Shell({ values });
   void tag;
   const either: { theme: boolean | string } = { theme: 'light' };
   // @ts-expect-error It can also be a boolean.

@@ -60,6 +60,13 @@ describe('FlagsResource', () => {
     expect(http.post).toHaveBeenCalledOnce();
   });
 
+  it('sends the values as they were when it was called', async () => {
+    const value = { limit: 1 };
+    await flags.create({ ...create, type: 'json', variations: [{ id: 'a', name: 'A', value }] });
+    value.limit = Number.NaN;
+    expect(http.post.mock.lastCall?.[1]).toMatchObject({ variations: [{ value: { limit: 1 } }] });
+  });
+
   it.each<[string, () => Promise<unknown>, Method, string, unknown?]>([
     ['list', () => flags.list({ archived: true }), 'get', FLAGS, { query: { archived: true } }],
     ['get', () => flags.get('new-checkout'), 'get', `${FLAGS}/new-checkout`],

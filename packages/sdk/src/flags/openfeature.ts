@@ -124,9 +124,11 @@ export const createOpenFeatureProvider = (
     runsOn: 'server',
     events,
     initialize: async () => {
-      closed = new AbortController();
+      if (closed.signal.aborted) closed = new AbortController();
+      const { signal } = closed;
       // No flag has an empty key, so this only loads the rules.
-      const result = await flags.decide('', false);
+      const result = await flags.decide('', false, {}, { signal });
+      if (signal.aborted) throw new Error('The provider was closed while it started');
       state = result.reason === 'unavailable' ? ProviderEvents.Error : ProviderEvents.Ready;
       if (state === ProviderEvents.Error) throw new Error(problemOf(result));
     },
