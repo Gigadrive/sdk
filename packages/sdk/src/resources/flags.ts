@@ -154,7 +154,10 @@ export interface FlagRules {
   deny: string[];
   /** IDs that always get a variation. */
   allow: { id: string; units: string[]; variation: string }[];
-  /** A variation for one ID for a short time. `expiresAt` is a Unix time in milliseconds. */
+  /**
+   * A variation for one ID for a short time. `expiresAt` is a Unix time in milliseconds. Rules that you load can
+   * have grants that ended meanwhile. Leave them out when you publish, or the call fails with the status `400`.
+   */
   testGrants: { id: string; unitId: string; variation: string; expiresAt: number }[];
   /** The first rule whose conditions all match decides. */
   rules: { id: string; conditions: FlagCondition[]; variation: string }[];
@@ -417,9 +420,10 @@ export interface FlagKeyWithSecret extends FlagKey {
  * This is for scripts and tools. To read flags in your application, use
  * `createFlags()` from `@gigadrive/sdk/flags`.
  *
- * Every change names what it was based on, such as `expectedRevision`. If
- * somebody else changed it in the meantime, the call throws an `ApiError` with
- * the status `409` and nothing changes.
+ * Changes to flags, rules, schedules and segments name what they are based on,
+ * such as `expectedRevision`. If somebody else changed it in the meantime, the
+ * call throws an `ApiError` with the status `409` and nothing changes. Changes
+ * to keys and to the access of Functions apply at once, and the last one counts.
  */
 export class FlagsResource extends BaseResource {
   constructor(

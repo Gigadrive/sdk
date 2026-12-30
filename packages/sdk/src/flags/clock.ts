@@ -17,7 +17,7 @@ let counted = 0;
 /** How often the time was lost, because the clock was set back too far. */
 let breaks = 0;
 /** What to add to `counted` for the time of day. */
-let origin = anchor.wall;
+const origin = anchor.wall;
 
 /**
  * Counts time with both clocks of the process, because neither is enough: one can be corrected, and the other can
@@ -31,7 +31,6 @@ export const moment = (): Moment => {
   if (byWall < bySteady - TOLERANCE_MS || bySteady < 0) {
     // Nobody can tell how much time passed, for example when the process was paused too.
     breaks++;
-    origin = wall - counted;
   }
   // From here on, a pause counts from now, whatever happened to the clock before.
   if (Math.abs(byWall - bySteady) > DRIFT_MS || bySteady < 0) anchor = { wall, steady, counted };
@@ -44,9 +43,8 @@ export const elapsedSince = (start: Moment): number | null => {
   return now.breaks === start.breaks ? now.counted - start.counted : null;
 };
 
-/** The time of day by this process, in Unix milliseconds. It goes back only when the time was lost. */
-export const timeOfDay = (): number => {
-  // First, because it can change the origin.
-  const now = moment();
-  return origin + now.counted;
-};
+/**
+ * The time of day by this process, in Unix milliseconds. It never goes back, also not when the clock does: whatever
+ * ended would start again. Where it is ahead, only the API can say so.
+ */
+export const timeOfDay = (): number => origin + moment().counted;

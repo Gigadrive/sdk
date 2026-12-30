@@ -296,6 +296,24 @@ describe('credentials', () => {
     expect(api.taken()).toEqual([]);
   });
 
+  it('ends the access for every spelling of the same address and key', async () => {
+    const api = createApi();
+    const pinned = await withKey(api, { key: 'gdflag_spelled' }).flags.forRequest(ANN);
+    expect(await pinned.boolean('new-checkout', false)).toBe(true);
+    api.onRules = () => problem(401, 'revoked_key');
+    sleep(15 * SECOND);
+    const same = withKey(api, { key: 'gdflag_spelled\n', baseUrl: 'HTTPS://API.gigadrive.network:443//' });
+    expect(await same.checkout()).toMatchObject({ error: 'revoked_key' });
+    expect(await pinned.boolean('new-checkout', false)).toBe(false);
+  });
+
+  it('returns fallbacks when the address in the environment cannot work', async () => {
+    vi.stubEnv('GIGADRIVE_API_BASE_URL', 'https://a b');
+    vi.stubGlobal('fetch', async (input: string) => new Request(input) && Response.json({}));
+    const { checkout } = withKey(createApi(), { fetch: undefined });
+    expect(await checkout()).toMatchObject({ value: false, error: 'network_error' });
+  });
+
   it('forgets the credential that was not used for the longest time', async () => {
     vi.stubGlobal(
       'WeakRef',
@@ -334,6 +352,7 @@ describe('credentials', () => {
     expect(() => createFlags({ timeoutMs: Number.NaN })).toThrow(/timeoutMs/);
     expect(() => createFlags({ timeoutMs: 5_001 })).toThrow(/up to 5000/);
     expect(() => createFlags({ baseUrl: 'api.gigadrive.network' })).toThrow(/baseUrl/);
+    expect(() => createFlags({ baseUrl: 'https://a b' })).toThrow(/baseUrl/);
   });
 });
 
@@ -912,15 +931,42 @@ describe('when the access ends', () => {
   };
 
   it('ends a key on time when the clock is a little slow', async () => {
-    const api = createApi({ expiresAt: START + 5 * SECOND });
-    withTime(api);
+    const api = createApi({ expiresAt: START + 14 * SECOND });
+    withTime(api).now += 8 * SECOND;
     const { checkout } = withKey(api);
-    vi.setSystemTime(START - 8 * SECOND);
     expect(await checkout()).toMatchObject({ value: true });
-    sleep(4_999);
+    // The time in the answer has no fractions, so the last second is not certain.
+    sleep(5 * SECOND - 1);
     expect(await checkout()).toMatchObject({ value: true });
     sleep(1);
     expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable' });
+  });
+
+  it('counts the time that an answer was on its way', async () => {
+    const api = createApi({ expiresAt: START + 10 * SECOND });
+    withTime(api).now += 8 * SECOND;
+    const { checkout } = withKey(api);
+    api.onRules = async (headers) => {
+      // It says 8, and arrives at 9.5.
+      const answer = api.serve(headers);
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return answer;
+    };
+    const decision = checkout();
+    await pass(1_500);
+    expect(await decision).toMatchObject({ value: false, error: 'expired_key' });
+  });
+
+  it('never starts a test grant again when the clock goes far back and no answer says the time', async () => {
+    const api = createApi({ allow: [], grant: { unitId: 'ann', expiresAt: START + 10 * SECOND } });
+    const { checkout } = withKey(api);
+    expect(await checkout()).toMatchObject({ reason: 'test_grant' });
+    await pass(11 * SECOND);
+    expect(await checkout()).toMatchObject({ reason: 'default' });
+    api.taken();
+    vi.setSystemTime(START - HOUR);
+    expect(await checkout()).toMatchObject({ reason: 'default', freshness: 'live' });
+    expect(api.taken()).toEqual(['check']);
   });
 
   it('takes no time from an answer that it refuses', async () => {

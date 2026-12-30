@@ -9,6 +9,7 @@ import {
   type FlagFallbackReason,
 } from './evaluate';
 import {
+  canonicalUrl,
   flagSource,
   REQUEST_MS,
   STALE_MS,
@@ -106,15 +107,21 @@ export interface Flags extends FlagReader {
   forRequest(context?: FlagContext, options?: FlagCallOptions): Promise<FlagReader>;
 }
 
+/** `fetch` drops spaces and line breaks at the end of a header, so with and without them it is the same key. */
+const keyCredential = (text: string | undefined): FlagCredential | null => {
+  const key = text?.trim();
+  return key ? { key } : null;
+};
+
 /** The credential to read flags with. Read for each decision, because a build has no credentials. */
 const findCredential = (options: FlagsOptions): FlagCredential | null => {
-  if ('key' in options) return options.key ? { key: options.key } : null;
+  if ('key' in options) return keyCredential(options.key);
   if ('clientId' in options || 'clientSecret' in options) {
     const { clientId, clientSecret } = options;
     return clientId && clientSecret ? { clientId, clientSecret } : null;
   }
-  const key = readEnv('GIGADRIVE_FLAG_KEY');
-  if (key) return { key };
+  const key = keyCredential(readEnv('GIGADRIVE_FLAG_KEY'));
+  if (key) return key;
   // Outside a Function these variables hold an API key of a person or a pipeline, which is not meant for this.
   if (!readEnv('GIGADRIVE_DEPLOYMENT_ID')) return null;
   const clientId = readEnv('GIGADRIVE_CLIENT_ID');
@@ -141,7 +148,7 @@ const checkOptions = (options: FlagsOptions): void => {
   if (timeoutMs !== undefined && !(timeoutMs > 0 && timeoutMs <= REQUEST_MS)) {
     throw new ConfigurationError(`\`timeoutMs\` has to be a number above 0 and up to ${REQUEST_MS}.`);
   }
-  if (baseUrl !== undefined && !/^https?:\/\/[^/]/.test(baseUrl)) {
+  if (baseUrl !== undefined && !(/^https?:\/\/[^/]/i.test(baseUrl) && canonicalUrl(baseUrl))) {
     throw new ConfigurationError('`baseUrl` has to be a URL that starts with https://.');
   }
 };
@@ -167,8 +174,8 @@ const createLogger = () => {
  *
  * Inside a Gigadrive Function it needs no options. Create it once, for example at the top of a module. It makes no
  * request before the first decision. The rules are kept in memory and shared by all callers in the process that
- * loaded the same copy of this package. They are refreshed when they are 15 seconds old. If the API cannot be reached, decisions go on with the last known
- * rules for up to 24 hours, and with your fallbacks after that.
+ * loaded the same copy of this package. They are refreshed when they are 15 seconds old. If the API cannot be reached,
+ * decisions go on with the last known rules for up to 24 hours, and with your fallbacks after that.
  *
  * @throws {@link ConfigurationError} for options that cannot work. A missing credential does not throw, because
  * modules are also loaded by builds. Decisions return your fallbacks then.
@@ -228,7 +235,7 @@ export const createFlags = (options: FlagsOptions = {}): Flags => {
       report(missing);
       return { rules: null, error: missing };
     }
-    const source = flagSource(baseUrl.replace(/\/+$/, ''), credential, options.fetch);
+    const source = flagSource(canonicalUrl(baseUrl) ?? baseUrl, credential, options.fetch);
     const reading = await source.read({
       timeoutMs,
       signal,

@@ -15,11 +15,10 @@ const USABLE_MS = 24 * 60 * 60 * 1000;
 export const REQUEST_MS = 5_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_RETRY_AFTER_SECONDS = 300;
-/**
- * How far the clock of this process can be ahead of the last answer before it is wrong. The time in an answer has no
- * fractions of a second, and the answer was on its way for a while.
- */
-const MAX_SKEW_MS = 10_000;
+/** The time in an answer has no fractions of a second. */
+const DATE_PRECISION_MS = 1_000;
+/** How far the time in use can be ahead of the latest that an answer allows, before it is wrong. */
+const MAX_AHEAD_MS = 10_000;
 
 /** What to read flags with. A Function has a client, everything else has a key. */
 export type FlagCredential = { readonly key: string } | { readonly clientId: string; readonly clientSecret: string };
@@ -247,7 +246,7 @@ export class FlagSource {
         // The access ended during this request. The next one can read the whole rules at once.
         if (!this.rules) return void (this.retry = null);
         this.rules.confirmedAt = startedAt;
-        this.setTime(answer.date);
+        this.setTime(answer.date, startedAt);
         return this.succeed(startedAt);
       case 'denied':
         this.end();
@@ -264,11 +263,17 @@ export class FlagSource {
     }
   }
 
-  /** Only for answers that were accepted. Others can be old, and must not bring back what has ended. */
-  private setTime(date: number | null): void {
+  /**
+   * Only for answers that were accepted. Others can be old, and must not bring back what has ended.
+   *
+   * Nobody knows how long the answer was on its way, so the whole request counts. The time in use is therefore never
+   * behind the API, and at most a few seconds ahead: a key or a test grant ends early rather than late.
+   */
+  private setTime(date: number | null, startedAt: Moment): void {
     if (date === null) return;
-    const skew = date - timeOfDay();
-    if (skew > this.skew || skew < this.skew - MAX_SKEW_MS) this.skew = skew;
+    const latest = date + DATE_PRECISION_MS + (elapsedSince(startedAt) ?? REQUEST_MS);
+    const skew = latest - timeOfDay();
+    if (skew > this.skew || skew < this.skew - MAX_AHEAD_MS) this.skew = skew;
   }
 
   private accept(rules: DeliveredRules, date: number | null, startedAt: Moment): void {
@@ -291,7 +296,7 @@ export class FlagSource {
     this.newest = { organizationId, environmentId, epoch, revision, digest };
     this.access.expiresAt = rules.expiresAt;
     this.rules = { ...rules, access: this.access, confirmedAt: startedAt };
-    this.setTime(date);
+    this.setTime(date, startedAt);
     this.succeed(startedAt);
   }
 
@@ -353,6 +358,15 @@ const uncached =
       input,
       typeof Request !== 'undefined' && 'cache' in Request.prototype ? { ...init, cache: 'no-store' } : init
     );
+
+/** One spelling for each API, so that everybody who uses a credential with it shares the source. */
+export const canonicalUrl = (url: string): string | null => {
+  try {
+    return new URL(url).href.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+};
 
 /** The source of a credential. A new secret is another credential and starts without rules. */
 export const flagSource = (
