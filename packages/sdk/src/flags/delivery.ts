@@ -3,7 +3,7 @@ import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
 import { isRecord } from './json';
 import type { FlagReporting } from './reports';
-import { parseFlagSnapshot, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
+import { isTooLarge, parseFlagSnapshotAsync, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
 
 /** Answers that end the access. Each one counts only with its status, so an unknown proxy cannot take rules away. */
 const DENIALS = {
@@ -62,7 +62,7 @@ const MESSAGES: Record<FlagsErrorCode, string> = {
   expired_key: 'The flag key has expired',
   revoked_key: 'The flag key was revoked',
   access_not_granted:
-    'Functions are not allowed to read the feature flags of this environment. Allow it on the Feature flags page of the environment',
+    'Somebody turned off that Functions read the feature flags of this environment. Turn it on again on the Access page of the feature flags',
   forbidden: 'This credential cannot read feature flags. Use the one of a Function or a flag key',
   reports_not_granted:
     'This credential cannot report exposures and conversions. Allow it on the Access page of the feature flags',
@@ -185,18 +185,23 @@ const readReporting = (value: unknown): FlagReporting | null | undefined => {
 };
 
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
-const readRules = async (json: string, etag: string | null, asked: FlagWireVersion): Promise<DeliveredRules | null> => {
+const readRules = async (
+  json: string,
+  etag: string | null,
+  asked: FlagWireVersion,
+  signal: AbortSignal
+): Promise<DeliveredRules | null> => {
   const body = parse(json);
   if (!body) return null;
   const { organizationId, environmentId, epoch, revision, digest, snapshot: text } = body;
   if (!isId(organizationId) || !isId(environmentId) || !isCount(epoch, 1) || !isCount(revision, 0)) return null;
-  if (typeof digest !== 'string' || typeof text !== 'string') return null;
+  if (typeof digest !== 'string' || typeof text !== 'string' || isTooLarge(text)) return null;
   const expiresAt = readEnd(body.expiresAt);
   if (Number.isNaN(expiresAt)) return null;
 
   const hash = new Uint8Array(await sha256(new TextEncoder().encode(text)));
   if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== digest) return null;
-  const result = parseFlagSnapshot(text);
+  const result = await parseFlagSnapshotAsync(text, { signal });
   if (!result.ok) return null;
   const { snapshot } = result;
   if (body.version !== snapshot.version || snapshot.version > asked) return null;
@@ -257,7 +262,7 @@ export const requestRules = async (input: {
     const problem = await response.text().catch(() => '');
     return refusal(parse(problem)?.code, status, retryAfterSeconds(response.headers));
   }
-  const rules = await readRules(await response.text(), tag, input.version);
+  const rules = await readRules(await response.text(), tag, input.version, signal);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
 };
 

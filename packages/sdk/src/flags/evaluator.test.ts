@@ -6,10 +6,12 @@ import decisions2 from '../../fixtures/flags/v2/decisions.json';
 import invalid2 from '../../fixtures/flags/v2/invalid-snapshots.json';
 import {
   decodeFlagSnapshot,
+  decodeFlagSnapshotAsync,
   evaluateFlag,
   FLAG_LIMITS,
   flagBucket,
   parseFlagSnapshot,
+  parseFlagSnapshotAsync,
   type DecodedFlagSnapshot,
   type EvaluateFlagInput,
   type FlagBucketInput,
@@ -41,10 +43,13 @@ const decode = (value: unknown): DecodedFlagSnapshot => {
 };
 
 const evaluate = (input: unknown) => evaluateFlag(input as EvaluateFlagInput<boolean | string>);
+/** For tests with megabytes of rules, which take a while on a busy machine. */
+const SLOW_MS = 30_000;
 const ORG = { units: { organization: 'org-408' } }; // bucket 0 of the "rollout" flag
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('flagBucket', () => {
@@ -356,17 +361,24 @@ describe('decodeFlagSnapshot', () => {
   );
 
   it('measures the compact JSON, so an object cannot get around the size limit', () => {
-    const flag = (deny: string[]) => ({ ...edited().flags[1], deny });
+    // Each flag has 1000 IDs of 200 bytes, and room for 50 more in each, so there is enough above the limit.
+    const count = Math.floor(FLAG_LIMITS.snapshotBytes / 215_000);
     const withDeny = (bytes: number) => {
-      const snapshot = edited();
-      const entries: string[] = [];
-      snapshot.flags = Array.from({ length: 5 }, (_, n) => ({ ...flag(entries), key: `k${n}`, id: `i${n}` }));
-      // Five flags with 1000 IDs of up to 256 bytes each, so there is enough room above the limit.
-      snapshot.flags.forEach((entry: Json) => (entry.deny = Array.from({ length: 1000 }, () => 'é'.repeat(100))));
-      const missing = bytes - Buffer.byteLength(JSON.stringify(snapshot));
-      snapshot.flags[0].deny = snapshot.flags[0].deny.map((id: string, n: number) =>
-        n < Math.floor(missing / 50) ? id + 'x'.repeat(50) : n === 999 ? id + 'x'.repeat(missing % 50) : id
-      );
+      const flags: Json[] = Array.from({ length: count }, (_, n) => ({
+        ...edited().flags[1],
+        key: `k${n}`,
+        id: `i${n}`,
+        deny: Array.from({ length: 1000 }, () => 'é'.repeat(100)),
+      }));
+      const snapshot = { ...edited(), flags };
+      let missing = bytes - Buffer.byteLength(JSON.stringify(snapshot));
+      for (const flag of flags) {
+        flag.deny = flag.deny.map((id: string) => {
+          const more = Math.min(missing, 50);
+          missing -= more;
+          return id + 'x'.repeat(more);
+        });
+      }
       return snapshot;
     };
     const exact = withDeny(FLAG_LIMITS.snapshotBytes);
@@ -378,24 +390,28 @@ describe('decodeFlagSnapshot', () => {
     }
   });
 
-  it('accepts the same snapshots as text and as an object, however the text writes a number', () => {
-    const numbers = Array.from({ length: 1000 }, () => 1e-6);
-    const flags = Array.from({ length: 6 }, (_, flag) => ({
-      ...edited().flags[1],
-      key: `k${flag}`,
-      id: `i${flag}`,
-      rules: Array.from({ length: 20 }, (__, rule) => ({
-        id: `r${rule}`,
-        conditions: [{ op: 'in', attribute: 'n', values: numbers }],
-        variation: 'on',
-      })),
-    }));
-    const json = JSON.stringify({ ...edited(), flags }).replaceAll('0.000001', '1e-6');
-    expect(json.length).toBeLessThan(FLAG_LIMITS.snapshotBytes);
-    for (const result of [parseFlagSnapshot(json), decodeFlagSnapshot(JSON.parse(json))]) {
-      expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
-    }
-  });
+  it(
+    'accepts the same snapshots as text and as an object, however the text writes a number',
+    () => {
+      const numbers = Array.from({ length: 1000 }, () => 1e-6);
+      const flags = Array.from({ length: 96 }, (_, flag) => ({
+        ...edited().flags[1],
+        key: `k${flag}`,
+        id: `i${flag}`,
+        rules: Array.from({ length: 20 }, (__, rule) => ({
+          id: `r${rule}`,
+          conditions: [{ op: 'in', attribute: 'n', values: numbers }],
+          variation: 'on',
+        })),
+      }));
+      const json = JSON.stringify({ ...edited(), flags }).replaceAll('0.000001', '1e-6');
+      expect(json.length).toBeLessThan(FLAG_LIMITS.snapshotBytes);
+      for (const result of [parseFlagSnapshot(json), decodeFlagSnapshot(JSON.parse(json))]) {
+        expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+      }
+    },
+    SLOW_MS
+  );
 
   it('treats an inherited field as missing', () => {
     const inherit = (value: Json, key: string) => {
@@ -443,7 +459,134 @@ describe('decodeFlagSnapshot', () => {
   });
 });
 
+describe('the checks with pauses', () => {
+  const many = (count: number) => {
+    const snapshot = edited();
+    snapshot.flags = Array.from({ length: count }, (_, n) => ({ ...snapshot.flags[1], key: `k${n}`, id: `i${n}` }));
+    return snapshot;
+  };
+
+  it(
+    'give the same answers as the ones without',
+    async () => {
+      const snapshots: unknown[] = [decisions.snapshot, decisions2.snapshot, many(500), null, { version: 9 }];
+      for (const fixture of [invalid, invalid2] as Array<{ cases: Array<{ edits: Edit[] }> }>) {
+        const original = fixture === invalid ? decisions.snapshot : decisions2.snapshot;
+        snapshots.push(...fixture.cases.map(({ edits }) => edited(edits, original)));
+      }
+      for (const snapshot of snapshots) {
+        const json = JSON.stringify(snapshot);
+        expect(await decodeFlagSnapshotAsync(snapshot)).toEqual(decodeFlagSnapshot(snapshot));
+        expect(await parseFlagSnapshotAsync(json)).toEqual(parseFlagSnapshot(json));
+      }
+      expect(await parseFlagSnapshotAsync('{"secret":')).toMatchObject({ issue: { code: 'invalid_json' } });
+      expect(await parseFlagSnapshotAsync(' '.repeat(FLAG_LIMITS.snapshotBytes + 1))).toMatchObject({
+        issue: { code: 'limit_exceeded' },
+      });
+    },
+    SLOW_MS
+  );
+
+  /** A clock that only moves when somebody works on a flag or waits for a turn. */
+  const clock = ({ perLook, perTurn }: { perLook: number; perTurn: number }) => {
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (time += perLook));
+    return vi.spyOn(globalThis, 'setTimeout').mockImplementation((done) => {
+      time += perTurn;
+      queueMicrotask(done as () => void);
+      return 0 as never;
+    });
+  };
+
+  it('pause by the time that passed, however few flags there are', async () => {
+    const quick = clock({ perLook: 0.01, perTurn: 1 });
+    expect(await decodeFlagSnapshotAsync(many(500))).toMatchObject({ ok: true });
+    expect(quick).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    const slow = clock({ perLook: 10, perTurn: 1 });
+    expect(await decodeFlagSnapshotAsync(many(20))).toMatchObject({ ok: true });
+    expect(slow.mock.calls.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it('stop waiting for others when each turn takes long', async () => {
+    const pauses = clock({ perLook: 10, perTurn: 300 });
+    expect(await decodeFlagSnapshotAsync(many(1_000))).toMatchObject({ ok: true });
+    expect(pauses).toHaveBeenCalledTimes(2);
+  });
+
+  it('end when nobody needs the answer any more', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Too late');
+    setTimeout(() => controller.abort(reason));
+    const json = JSON.stringify(many(5_000));
+    await expect(parseFlagSnapshotAsync(json, { signal: controller.signal })).rejects.toBe(reason);
+    // Also when the check would be over before its first pause.
+    await expect(decodeFlagSnapshotAsync(many(1), { signal: controller.signal })).rejects.toBe(reason);
+  });
+
+  it(
+    'let a timer fire in between, and find the last of many flags',
+    async () => {
+      const snapshot = many(5_000);
+      snapshot.flags[4_999].deny = ['org-last'];
+      const json = JSON.stringify(snapshot);
+      let turns = 0;
+      const timer = setInterval(() => turns++);
+      const result = await parseFlagSnapshotAsync(json);
+      clearInterval(timer);
+      expect(turns).toBeGreaterThan(1);
+      if (!result.ok) throw new Error(result.issue.message);
+      const decision = await evaluateFlag({
+        snapshot: result.snapshot,
+        key: 'k4999',
+        fallback: false,
+        context: { units: { organization: 'org-last' } },
+        now: 0,
+      });
+      // Only that one denies it.
+      expect(decision.reason).toBe('denied');
+    },
+    SLOW_MS
+  );
+
+  it('freeze the flags of the snapshot', async () => {
+    const result = await decodeFlagSnapshotAsync(many(200));
+    expect(result.ok && Object.isFrozen(result.snapshot.flags)).toBe(true);
+  });
+});
+
 describe('parseFlagSnapshot', () => {
+  it(
+    'measures the parsed value as JSON.stringify writes it',
+    () => {
+      const snapshot = edited([], decisions2.snapshot);
+      const size = () => Buffer.byteLength(JSON.stringify(snapshot));
+      const units = (count: number) => Array.from({ length: count }, (_, n) => `${n}`.padStart(200, 'x'));
+      const extra = Array.from({ length: 83 }, (_, n) => ({
+        ...snapshot.flags[0],
+        key: `k${n}`,
+        id: `i${n}`,
+        deny: units(1_000),
+      }));
+      snapshot.flags.push(...extra);
+      const last = extra[82];
+      last.deny = [];
+      // Each ID adds its quotes and a comma, but for the first one.
+      let left = FLAG_LIMITS.snapshotBytes - size() + 1;
+      for (const unit of units(1_000)) {
+        if (left < 259) break;
+        last.deny.push(unit);
+        left -= 203;
+      }
+      last.deny.push('é'.padEnd(left - 4, 'y'));
+      expect(size()).toBe(FLAG_LIMITS.snapshotBytes);
+      expect(decodeFlagSnapshot(snapshot)).not.toHaveProperty('issue');
+      last.deny[last.deny.length - 1] += 'y';
+      expect(decodeFlagSnapshot(snapshot)).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+    },
+    SLOW_MS
+  );
+
   it('reads JSON text', () => {
     expect(parseFlagSnapshot(JSON.stringify(decisions.snapshot))).toEqual({ ok: true, snapshot: decisions.snapshot });
   });

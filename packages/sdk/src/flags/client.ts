@@ -5,6 +5,7 @@ import { FlagsError, type FlagsErrorCode } from './delivery';
 import {
   copyContext,
   evaluateWithUnit,
+  flagOf,
   type FlagContext,
   type FlagDecision,
   type FlagDecisionReason,
@@ -276,30 +277,31 @@ const origins = new WeakMap<FlagReceipt, NonNullable<ReturnType<typeof flagSourc
 
 /** Who has to be exposed for an experiment to count a decision, and to what. */
 const receiptOf = (
-  { flags, scope, epoch }: DecodedFlagSnapshot,
+  snapshot: DecodedFlagSnapshot,
   key: string,
   { reason, variation }: FlagDecision<FlagValue>,
   unitId: string | null
 ): FlagReceipt | null => {
   if (reason !== 'rollout' || variation === null || unitId === null) return null;
-  const flag = flags.find((entry) => entry.key === key);
+  const flag = flagOf(snapshot, key);
   if (flag?.state !== 'on' || !flag.rollout) return null;
   const { allocationId: allocation } = flag.rollout;
+  const { scope, epoch } = snapshot;
   return { environment: scope, flag: key, unit: { kind: flag.unit, id: unitId }, epoch, allocation, variation };
 };
 
 /** What a percentage gave, also when it left somebody out. Null when something else decided. */
 const requestReportOf = (
-  { flags, epoch }: DecodedFlagSnapshot,
+  snapshot: DecodedFlagSnapshot,
   key: string,
   { variation, bucket }: FlagDecision<FlagValue>,
   id: string
 ): RequestReport | null => {
   if (variation === null || bucket === null) return null;
-  const flag = flags.find((entry) => entry.key === key);
+  const flag = flagOf(snapshot, key);
   if (flag?.state !== 'on' || !flag.rollout) return null;
   const { allocationId: allocation, basisPoints } = flag.rollout;
-  return { kind: 'request', id, flag: key, epoch, allocation, basisPoints, variation };
+  return { kind: 'request', id, flag: key, epoch: snapshot.epoch, allocation, basisPoints, variation };
 };
 
 /** Logs a problem once, and again after it was over. */

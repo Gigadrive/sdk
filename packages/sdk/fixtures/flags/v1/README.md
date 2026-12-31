@@ -1,6 +1,6 @@
 # Flags wire format v1
 
-This is the contract between a publisher of flags and every evaluator. `src/flags` implements it in TypeScript. An implementation in another language has to pass the fixtures in this directory. A released version never changes: a new field, operator or limit needs a new version.
+This is the contract between a publisher of flags and every evaluator. `src/flags` implements it in TypeScript. An implementation in another language has to pass the fixtures in this directory. A released version never changes: a new field, operator or limit needs a new version. The size of a snapshot is the one limit that grew without one, as explained under its limits.
 
 ## Snapshot
 
@@ -74,16 +74,19 @@ An archived flag keeps no rules. A publisher can also leave it out, which only c
 
 A publisher must not write an object key twice, and must write integers without a fraction or exponent. Parsers disagree about both, so a reader may accept or reject such a snapshot.
 
-| Limit                                                            | Maximum         |
-| ---------------------------------------------------------------- | --------------- |
-| Serialized snapshot                                              | 1,048,576 bytes |
-| `flags`, and `segments`                                          | 500 each        |
-| `allow`, `testGrants` and `rules` of a flag                      | 100 each        |
-| `variations` of a flag, and entries of `split`                   | 20 each         |
-| Conditions of a rule, segment or rollout                         | 20              |
-| `deny`, `units` of an `allow` entry, and `values` of a condition | 1,000 each      |
+| Limit                                                            | Maximum          |
+| ---------------------------------------------------------------- | ---------------- |
+| Serialized snapshot                                              | 16,777,216 bytes |
+| `flags`                                                          | 10,000           |
+| `segments`                                                       | 500              |
+| `allow`, `testGrants` and `rules` of a flag                      | 100 each         |
+| `variations` of a flag, and entries of `split`                   | 20 each          |
+| Conditions of a rule, segment or rollout                         | 20               |
+| `deny`, `units` of an `allow` entry, and `values` of a condition | 1,000 each       |
 
 The size limit applies twice: to the received text, and to the snapshot as ECMAScript's `JSON.stringify` writes it, both in UTF-8 bytes. That form has no whitespace between tokens, writes numbers like `0.000001` and `1e-7`, and only escapes `"`, `\` and control characters below U+0020. The order of the fields does not change its size. A reader that only gets the parsed value checks the second one. A publisher keeps both. A reader can reject text above the limit before it parses it, so the size goes before the version.
+
+Releases of `@gigadrive/sdk` before 0.27 reject more than 1,048,576 bytes or 500 `flags`. No published snapshot was that large before 0.27, so the version stayed the same.
 
 A rejected snapshot has one of these codes:
 
