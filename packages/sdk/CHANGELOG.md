@@ -1,5 +1,11 @@
 # @gigadrive/sdk
 
+## 0.30.0
+
+### Minor Changes
+
+- `client.flags.listSegments` says with `flagCount` how many flags use a segment, and with `outdatedFlagCount` how many of them use an older version of it. `usedBy` has the first 100 uses. The items have the type `FlagSegmentListItem`. ([#740](https://github.com/Gigadrive/sdk/pull/740))
+
 ## 0.29.0
 
 ### Minor Changes
