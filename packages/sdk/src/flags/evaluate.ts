@@ -220,6 +220,14 @@ const decide = async (
   return { ...outcome('rollout', share?.variation ?? flag.defaultVariation, rollout.id), bucket, variantBucket };
 };
 
+const indexes = new WeakMap<DecodedFlagSnapshot, ReadonlyMap<string, FlagDefinition>>();
+/** A flag by its key. A decoded snapshot never changes, so its index is built once. */
+export const flagOf = (snapshot: DecodedFlagSnapshot, key: string): FlagDefinition | undefined => {
+  let index = indexes.get(snapshot);
+  if (!index) indexes.set(snapshot, (index = new Map(snapshot.flags.map((flag) => [flag.key, flag]))));
+  return index.get(key);
+};
+
 /**
  * The same as `evaluateFlag`, with the ID that it used. Whoever reads the context again can get another one.
  * `onPercentage` is called when only the percentage is left to decide, and before it takes any time.
@@ -242,7 +250,7 @@ export const evaluateWithUnit = async (
     unitId: null,
   });
 
-  const flag = snapshot.flags.find((entry) => entry.key === key);
+  const flag = flagOf(snapshot, key);
   if (!flag) return fallBack('unknown_flag');
   if (flag.state === 'archived') return fallBack('archived_flag');
   if (flag.type !== (isRecord(fallback) ? 'json' : typeof fallback)) return fallBack('type_mismatch');

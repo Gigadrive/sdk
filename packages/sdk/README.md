@@ -409,7 +409,7 @@ const pageSize = await flags.number('page-size', 20, context);
 const { engine, limit } = await flags.json('search', { engine: 'exact', limit: 10 }, context);
 ```
 
-In a Gigadrive Function it needs no options, once an owner or admin has allowed the Functions of the environment to read its flags. A server that runs elsewhere needs a flag key. Set `GIGADRIVE_FLAG_KEY`, or pass `createFlags({ key })`. API keys and other credentials of `GigadriveClient` cannot read flags.
+In a Gigadrive Function it needs no options and no setup. A server that runs elsewhere needs a flag key. Set `GIGADRIVE_FLAG_KEY`, or pass `createFlags({ key })`. API keys and other credentials of `GigadriveClient` cannot read flags.
 
 The second argument is the fallback. You get it, and never an error, when there are no rules, the flag does not exist or its type is another one. For a JSON flag, the fallback also says what your code needs: you get it when the value lacks one of its fields, or has another type there. An entry in a list stands for all of them, and `null` or an empty list for anything. Write a plain object, because no value fits an instance of a class. `decide()` returns the value together with the reason:
 
@@ -445,7 +445,7 @@ request.exposed(layout);
 flags.converted('order', { id: order.id, at: order.createdAt, units: { user: user.id } });
 ```
 
-- **Access.** An owner or admin has to allow the Functions of the environment, or the flag key, to report. Reading flags is not enough.
+- **Access.** Functions may report unless an owner or admin turned it off. A flag key may only if it was created for that.
 - **Where to call it.** Call `exposed()` where somebody sees or uses the variation, not where you decide it. It reports nothing when `layout.receipt` is `null`: for a fixed rule, a test grant, a fallback or rules that are not live. You do not need to check that.
 - **Never in the way.** Both return at once and never throw. Events wait for up to two seconds, or until there are 100, and are sent together, after the response where the platform allows it. While the API cannot be reached, they are sent again for up to ten minutes, as long as the process keeps running. At most 1000 wait at a time. The API is told about how many were lost.
 - **Only for experiments.** The SDK sends an event only when an experiment asks for it, by the rules that it read last. A new experiment can take 15 seconds to arrive. The API goes on asking for a while after the end of one, for events that are late. It ignores what somebody saw after the end, and still counts a conversion within the time that the experiment gives it.
@@ -463,7 +463,7 @@ A health check compares the requests of those whom a percentage gave another var
 const request = await flags.forRequest({ units: { user: user.id } }, { requestId: headers.get('x-request-id') });
 ```
 
-Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process chooses up to 100 new requests of a flag in ten seconds for that. With a small percentage, few of them get the other variation, so choose longer windows for the comparison. The Functions of the environment need the permission to report. A flag key cannot report requests.
+Gigadrive sets this header for every request to a Function. The SDK reports the ID of the request and the variation, and never the user or the organization. It reports nothing without the header, for a flag without health checks, or when a rule or a test grant decided. A process chooses up to 100 new requests of a flag in ten seconds for that. With a small percentage, few of them get the other variation, so choose longer windows for the comparison. A flag key cannot report requests.
 
 ### OpenFeature
 

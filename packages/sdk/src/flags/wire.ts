@@ -24,8 +24,8 @@ export type FlagWireVersion = (typeof FLAG_WIRE_VERSIONS)[number];
 /** Upper bounds of a snapshot. The decoder rejects anything above them. A publisher may set lower ones. */
 export const FLAG_LIMITS = Object.freeze({
   /** UTF-8 bytes of a serialized snapshot, both as received and as `JSON.stringify` writes it. */
-  snapshotBytes: 1_048_576,
-  flags: 500,
+  snapshotBytes: 16_777_216,
+  flags: 10_000,
   segments: 500,
   variations: 20,
   /** Entries in each of `allow`, `testGrants` and `rules` of one flag. */
@@ -508,7 +508,8 @@ const flag = (
   });
 };
 
-const snapshot = (value: unknown): FlagSnapshot => {
+/** Checks a snapshot, and stops after each flag so that the caller can let others work in between. */
+function* snapshotInSteps(value: unknown): Generator<undefined, FlagSnapshot> {
   if (!isRecord(value)) return fail('', 'Expected an object');
   const named = own(value, 'version');
   const version = FLAG_WIRE_VERSIONS.find((known) => known === named);
@@ -521,9 +522,13 @@ const snapshot = (value: unknown): FlagSnapshot => {
   const segments = list(input.segments, 'segments', FLAG_LIMITS.segments, segment);
   unique(segments, 'segments', 'id', segmentKey);
   const segmentsByKey = new Map(segments.map((entry) => [segmentKey(entry), entry]));
-  const flags = list(input.flags, 'flags', FLAG_LIMITS.flags, (entry, path) =>
-    flag(entry, path, version, segmentsByKey)
-  );
+  const entries = list(input.flags, 'flags', FLAG_LIMITS.flags, (entry) => entry);
+  const flags: FlagDefinition[] = [];
+  for (const [index, entry] of entries.entries()) {
+    flags.push(flag(entry, `flags[${index}]`, version, segmentsByKey));
+    yield;
+  }
+  Object.freeze(flags);
   unique(flags, 'flags', 'key', (entry) => entry.key);
   unique(flags, 'flags', 'id', (entry) => entry.id);
   return Object.freeze({
@@ -534,7 +539,7 @@ const snapshot = (value: unknown): FlagSnapshot => {
     segments,
     flags,
   });
-};
+}
 
 const isTooLarge = (json: string): boolean =>
   json.length > FLAG_LIMITS.snapshotBytes || bytesOf(json) > FLAG_LIMITS.snapshotBytes;
@@ -543,6 +548,28 @@ const tooLarge = (): FlagSnapshotResult => ({
   ok: false,
   issue: { code: 'limit_exceeded', path: '', message: `Expected at most ${FLAG_LIMITS.snapshotBytes} bytes` },
 });
+
+/** Returns the problem that a check ended with. Anything else is a fault of this code or of the runtime. */
+const rejected = (error: unknown): FlagSnapshotResult => {
+  if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
+  // The JSON is longer than the longest string the runtime can hold.
+  if (error instanceof RangeError) return tooLarge();
+  throw error;
+};
+
+/** Measured on the checked copy, which always has a JSON form. */
+const measured = (checked: FlagSnapshot): FlagSnapshotResult =>
+  isTooLarge(JSON.stringify(checked)) ? tooLarge() : { ok: true, snapshot: checked as DecodedFlagSnapshot };
+
+/** The value of a JSON text, or why it has none. */
+const valueOf = (json: string): { readonly value: unknown } | FlagSnapshotResult => {
+  if (isTooLarge(json)) return tooLarge();
+  try {
+    return { value: JSON.parse(json) as unknown };
+  } catch {
+    return { ok: false, issue: { code: 'invalid_json', path: '', message: 'Expected valid JSON' } };
+  }
+};
 
 /**
  * Checks a parsed snapshot. Nothing is coerced, defaulted or dropped: one unknown field, operator or
@@ -554,14 +581,12 @@ const tooLarge = (): FlagSnapshotResult => ({
  */
 export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
   try {
-    const checked = snapshot(value) as DecodedFlagSnapshot;
-    // Measured on the checked copy, which always has a JSON form.
-    return isTooLarge(JSON.stringify(checked)) ? tooLarge() : { ok: true, snapshot: checked };
+    const steps = snapshotInSteps(value);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    return measured(step.value);
   } catch (error) {
-    if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
-    // The JSON is longer than the longest string the runtime can hold.
-    if (error instanceof RangeError) return tooLarge();
-    throw error;
+    return rejected(error);
   }
 };
 
@@ -572,12 +597,50 @@ export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
  * @returns The snapshot, or the first problem found.
  */
 export const parseFlagSnapshot = (json: string): FlagSnapshotResult => {
-  if (isTooLarge(json)) return tooLarge();
-  let value: unknown;
+  const parsed = valueOf(json);
+  return 'value' in parsed ? decodeFlagSnapshot(parsed.value) : parsed;
+};
+
+/** After so many flags it looks at the clock. Fewer are checked without a pause. */
+const FLAGS_PER_STEP = 100;
+/** How long it works before others get a turn. */
+const STEP_MS = 10;
+
+/** Lets everything run that waits, such as requests that arrived meanwhile. */
+const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+
+/**
+ * The same as {@link decodeFlagSnapshot}, for a server that answers requests at the same time. Thousands of flags take
+ * long enough to hold up the others, so it stops for them every few milliseconds. Do not change `value` until it is done.
+ *
+ * @param value - The parsed JSON value.
+ * @returns The snapshot, or the first problem found. Never rejects for JSON data.
+ */
+export const decodeFlagSnapshotAsync = async (value: unknown): Promise<FlagSnapshotResult> => {
   try {
-    value = JSON.parse(json);
-  } catch {
-    return { ok: false, issue: { code: 'invalid_json', path: '', message: 'Expected valid JSON' } };
+    const steps = snapshotInSteps(value);
+    let step = steps.next();
+    let since = performance.now();
+    for (let count = 1; !step.done; count++) {
+      if (count % FLAGS_PER_STEP === 0 && performance.now() - since >= STEP_MS) {
+        await pause();
+        since = performance.now();
+      }
+      step = steps.next();
+    }
+    return measured(step.value);
+  } catch (error) {
+    return rejected(error);
   }
-  return decodeFlagSnapshot(value);
+};
+
+/**
+ * The same as {@link parseFlagSnapshot}, with pauses like {@link decodeFlagSnapshotAsync}.
+ *
+ * @param json - The snapshot as JSON text.
+ * @returns The snapshot, or the first problem found.
+ */
+export const parseFlagSnapshotAsync = async (json: string): Promise<FlagSnapshotResult> => {
+  const parsed = valueOf(json);
+  return 'value' in parsed ? decodeFlagSnapshotAsync(parsed.value) : parsed;
 };

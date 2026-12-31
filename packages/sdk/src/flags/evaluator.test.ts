@@ -6,10 +6,12 @@ import decisions2 from '../../fixtures/flags/v2/decisions.json';
 import invalid2 from '../../fixtures/flags/v2/invalid-snapshots.json';
 import {
   decodeFlagSnapshot,
+  decodeFlagSnapshotAsync,
   evaluateFlag,
   FLAG_LIMITS,
   flagBucket,
   parseFlagSnapshot,
+  parseFlagSnapshotAsync,
   type DecodedFlagSnapshot,
   type EvaluateFlagInput,
   type FlagBucketInput,
@@ -356,17 +358,24 @@ describe('decodeFlagSnapshot', () => {
   );
 
   it('measures the compact JSON, so an object cannot get around the size limit', () => {
-    const flag = (deny: string[]) => ({ ...edited().flags[1], deny });
+    // Each flag has 1000 IDs of 200 bytes, and room for 50 more in each, so there is enough above the limit.
+    const count = Math.floor(FLAG_LIMITS.snapshotBytes / 215_000);
     const withDeny = (bytes: number) => {
-      const snapshot = edited();
-      const entries: string[] = [];
-      snapshot.flags = Array.from({ length: 5 }, (_, n) => ({ ...flag(entries), key: `k${n}`, id: `i${n}` }));
-      // Five flags with 1000 IDs of up to 256 bytes each, so there is enough room above the limit.
-      snapshot.flags.forEach((entry: Json) => (entry.deny = Array.from({ length: 1000 }, () => 'é'.repeat(100))));
-      const missing = bytes - Buffer.byteLength(JSON.stringify(snapshot));
-      snapshot.flags[0].deny = snapshot.flags[0].deny.map((id: string, n: number) =>
-        n < Math.floor(missing / 50) ? id + 'x'.repeat(50) : n === 999 ? id + 'x'.repeat(missing % 50) : id
-      );
+      const flags: Json[] = Array.from({ length: count }, (_, n) => ({
+        ...edited().flags[1],
+        key: `k${n}`,
+        id: `i${n}`,
+        deny: Array.from({ length: 1000 }, () => 'é'.repeat(100)),
+      }));
+      const snapshot = { ...edited(), flags };
+      let missing = bytes - Buffer.byteLength(JSON.stringify(snapshot));
+      for (const flag of flags) {
+        flag.deny = flag.deny.map((id: string) => {
+          const more = Math.min(missing, 50);
+          missing -= more;
+          return id + 'x'.repeat(more);
+        });
+      }
       return snapshot;
     };
     const exact = withDeny(FLAG_LIMITS.snapshotBytes);
@@ -380,7 +389,7 @@ describe('decodeFlagSnapshot', () => {
 
   it('accepts the same snapshots as text and as an object, however the text writes a number', () => {
     const numbers = Array.from({ length: 1000 }, () => 1e-6);
-    const flags = Array.from({ length: 6 }, (_, flag) => ({
+    const flags = Array.from({ length: 96 }, (_, flag) => ({
       ...edited().flags[1],
       key: `k${flag}`,
       id: `i${flag}`,
@@ -440,6 +449,47 @@ describe('decodeFlagSnapshot', () => {
       ok: false,
       issue: { code: 'limit_exceeded' },
     });
+  });
+});
+
+describe('the checks with pauses', () => {
+  const many = (count: number) => {
+    const snapshot = edited();
+    snapshot.flags = Array.from({ length: count }, (_, n) => ({ ...snapshot.flags[1], key: `k${n}`, id: `i${n}` }));
+    return snapshot;
+  };
+
+  it('give the same answers as the ones without', async () => {
+    const snapshots: unknown[] = [decisions.snapshot, decisions2.snapshot, many(5_000), null, { version: 9 }];
+    for (const fixture of [invalid, invalid2] as Array<{ cases: Array<{ edits: Edit[] }> }>) {
+      const original = fixture === invalid ? decisions.snapshot : decisions2.snapshot;
+      snapshots.push(...fixture.cases.map(({ edits }) => edited(edits, original)));
+    }
+    for (const snapshot of snapshots) {
+      const json = JSON.stringify(snapshot);
+      expect(await decodeFlagSnapshotAsync(snapshot)).toEqual(decodeFlagSnapshot(snapshot));
+      expect(await parseFlagSnapshotAsync(json)).toEqual(parseFlagSnapshot(json));
+    }
+    expect(await parseFlagSnapshotAsync('{"secret":')).toMatchObject({ issue: { code: 'invalid_json' } });
+    expect(await parseFlagSnapshotAsync(' '.repeat(FLAG_LIMITS.snapshotBytes + 1))).toMatchObject({
+      issue: { code: 'limit_exceeded' },
+    });
+  });
+
+  it('let others work while many flags are checked, and never pause for a few', async () => {
+    // Every look at the clock is a step later, so each hundred flags have used up their time.
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => (time += 10));
+    const pauses = vi.spyOn(globalThis, 'setTimeout');
+    await decodeFlagSnapshotAsync(many(99));
+    expect(pauses).not.toHaveBeenCalled();
+    await decodeFlagSnapshotAsync(many(1_000));
+    expect(pauses.mock.calls.length).toBeGreaterThanOrEqual(9);
+  });
+
+  it('freeze the flags of the snapshot', async () => {
+    const result = await decodeFlagSnapshotAsync(many(200));
+    expect(result.ok && Object.isFrozen(result.snapshot.flags)).toBe(true);
   });
 });
 

@@ -3,7 +3,7 @@ import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
 import { isRecord } from './json';
 import type { FlagReporting } from './reports';
-import { parseFlagSnapshot, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
+import { parseFlagSnapshotAsync, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
 
 /** Answers that end the access. Each one counts only with its status, so an unknown proxy cannot take rules away. */
 const DENIALS = {
@@ -62,7 +62,7 @@ const MESSAGES: Record<FlagsErrorCode, string> = {
   expired_key: 'The flag key has expired',
   revoked_key: 'The flag key was revoked',
   access_not_granted:
-    'Functions are not allowed to read the feature flags of this environment. Allow it on the Feature flags page of the environment',
+    'Somebody turned off that Functions read the feature flags of this environment. Turn it on again on the Access page of the feature flags',
   forbidden: 'This credential cannot read feature flags. Use the one of a Function or a flag key',
   reports_not_granted:
     'This credential cannot report exposures and conversions. Allow it on the Access page of the feature flags',
@@ -196,7 +196,7 @@ const readRules = async (json: string, etag: string | null, asked: FlagWireVersi
 
   const hash = new Uint8Array(await sha256(new TextEncoder().encode(text)));
   if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== digest) return null;
-  const result = parseFlagSnapshot(text);
+  const result = await parseFlagSnapshotAsync(text);
   if (!result.ok) return null;
   const { snapshot } = result;
   if (body.version !== snapshot.version || snapshot.version > asked) return null;
