@@ -1,5 +1,11 @@
 # @gigadrive/sdk
 
+## 0.28.0
+
+### Minor Changes
+
+- Request up to 8 vCPUs and 16 GiB of memory with the SDK or `gigadrive microvms create --vcpus 8 --memory 16384`. The API enforces plan limits and host availability. Defaults are unchanged. ([#729](https://github.com/Gigadrive/sdk/pull/729))
+
 ## 0.27.0
 
 ### Minor Changes
