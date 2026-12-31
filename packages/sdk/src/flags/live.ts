@@ -1,3 +1,4 @@
+import { retryAfterSeconds } from '../retry-after';
 import type { ClientFlagValues } from './client-values';
 import { fits, isRecord, type FlagJson, type ServedValue } from './json';
 import type { FlagAttribute } from './wire';
@@ -127,8 +128,8 @@ const readAnswer = async (response: Response): Promise<Answer> => {
   const code =
     response.status === 413 ? 'invalid_request' : isRecord(body) && typeof body.code === 'string' ? body.code : '';
   if (Object.prototype.hasOwnProperty.call(REFUSALS, code)) return { kind: 'refused', code };
-  const seconds = Number(response.headers.get('retry-after') ?? 0);
-  return { kind: 'failed', retryAfterMs: seconds > 0 ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS) : 0 };
+  const seconds = retryAfterSeconds(response.headers) ?? 0;
+  return { kind: 'failed', retryAfterMs: Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS) };
 };
 
 /** React Native has a `window` without them. */

@@ -292,8 +292,11 @@ describe('createBrowserFlags', () => {
     expect(api.asked).toHaveLength(2);
   });
 
-  it('asks for nobody before the time that the API named', async () => {
-    api.answer = () => refusal(429, 'rate_limited', { 'retry-after': '60' });
+  it.each([
+    ['seconds', () => '60'],
+    ['a date', () => new Date(Date.now() + 60 * SECOND).toUTCString()],
+  ])('asks for nobody before the time that the API named as %s', async (_, retryAfter) => {
+    api.answer = () => refusal(429, 'rate_limited', { 'retry-after': retryAfter() });
     const flags = open();
     await flags.ready();
     window.dispatchEvent(new Event('online'));
