@@ -1030,6 +1030,7 @@ describe('reports', () => {
     expect(api.taken()).toMatchObject([{ unit: { kind: 'user', id: 'ann' } }]);
     expect(JSON.stringify(api.fetch.mock.calls)).not.toContain('example.com');
     const context = { units: { user: 'ann' } };
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     vi.spyOn(crypto.subtle, 'digest').mockImplementation((...input) => {
       context.units.user = 'bob';
@@ -1216,6 +1217,7 @@ describe('requests', () => {
         flags.forRequest({ units: { user: `user-${index}` } }, { requestId: requestId(index) })
       )
     );
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     let [started, finished] = [0, 0];
     let open = () => {};

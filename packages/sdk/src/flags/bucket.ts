@@ -48,6 +48,20 @@ export const sha256 = async (message: Uint8Array<ArrayBuffer>): Promise<ArrayBuf
   }
 };
 
+type NodeCrypto = Pick<typeof import('node:crypto'), 'createHash'>;
+/**
+ * The hash of a short message in Node.js, which is there at once. Web Crypto sends every message to another thread, and
+ * that takes many times as long as the hash itself. Other runtimes do not have it, and bundlers see no import.
+ */
+const nodeSha256 = (message: Uint8Array): Uint8Array | undefined => {
+  try {
+    const { process } = globalThis as { process?: { getBuiltinModule?: (id: string) => NodeCrypto | undefined } };
+    return process?.getBuiltinModule?.('node:crypto')?.createHash('sha256').update(message).digest();
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * The stable bucket of a unit, from 0 to 9999. A unit is in a percentage when its bucket is below the
  * percentage in basis points, so raising the percentage only ever adds units.
@@ -58,7 +72,9 @@ export const sha256 = async (message: Uint8Array<ArrayBuffer>): Promise<ArrayBuf
  * @param input - The identities the bucket is bound to.
  */
 export const flagBucket = async (input: FlagBucketInput): Promise<number> => {
-  const digest = await sha256(encodeBucketInput(input));
+  const message = encodeBucketInput(input);
+  const digest = nodeSha256(message) ?? new Uint8Array(await sha256(message));
+  const first = new DataView(digest.buffer, digest.byteOffset).getUint32(0);
   // Below 2^46, so the product is exact in a double.
-  return Math.floor((new DataView(digest).getUint32(0) * 10_000) / 2 ** 32);
+  return Math.floor((first * 10_000) / 2 ** 32);
 };

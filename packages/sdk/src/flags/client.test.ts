@@ -160,6 +160,7 @@ describe('deciding', () => {
     const pinned = await flags.forRequest(ANN);
     api.onRules = () => problem(401, 'revoked_key');
     sleep(15 * SECOND);
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...input) => {
       await checkout();
@@ -178,6 +179,7 @@ describe('deciding', () => {
     const pinned = await flags.forRequest(ANN);
     api.onRules = () => problem(503);
     sleep(15 * SECOND);
+    vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
     const digest = crypto.subtle.digest.bind(crypto.subtle);
     vi.spyOn(crypto.subtle, 'digest').mockImplementation(async (...input) => {
       await checkout();
