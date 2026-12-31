@@ -164,6 +164,35 @@ describe('createBrowserFlags', () => {
     VALUES.ann.theme = 'dark';
   });
 
+  it('asks once when a listener names somebody else while the values go', async () => {
+    const flags = open();
+    await flags.ready();
+    flags.subscribe(() => flags.identify({ user: 'cleo' }));
+    flags.identify({ user: 'ben' });
+    await flags.ready();
+    expect(api.asked.map(({ body }) => body.units.user)).toEqual(['ann', 'cleo']);
+  });
+
+  it('works for a visitor without attributes, and in a window without events', async () => {
+    vi.stubGlobal('addEventListener', undefined);
+    const flags = open({ attributes: null });
+    await flags.ready();
+    flags.close();
+    expect(flags.get('theme', 'plain')).toBe('dark');
+    expect(api.asked[0].body).toMatchObject({ attributes: {} });
+  });
+
+  it('loads again for somebody who has the same values', async () => {
+    VALUES.twin = VALUES.ann;
+    const flags = open();
+    await flags.ready();
+    flags.identify({ user: 'twin' });
+    expect(flags.state.isReady).toBe(false);
+    await flags.ready();
+    expect(flags.get('theme', 'plain')).toBe('dark');
+    delete VALUES.twin;
+  });
+
   it('changes nothing when the same values come again', async () => {
     const flags = open();
     await flags.ready();
@@ -358,9 +387,14 @@ describe('createBrowserFlags', () => {
     await flags.ready();
     flags.close();
     flags.close();
+    const changed = vi.fn();
+    flags.subscribe(changed);
+    flags.identify({ user: 'ben' });
     await pass(120 * SECOND);
     see('visible');
     expect(api.asked).toHaveLength(1);
+    expect(changed).not.toHaveBeenCalled();
+    expect(flags.get('theme', 'plain')).toBe('dark');
   });
 });
 

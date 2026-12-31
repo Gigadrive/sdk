@@ -196,9 +196,13 @@ const at = (path: string, key: string): string => (path === '' ? key : `${path}.
 
 const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
 
+/** No character of a string takes more than three bytes, so most of them need no count. */
+const hasAtMost = (value: string, maxBytes: number): boolean =>
+  value.length * 3 <= maxBytes || (value.length <= maxBytes && bytesOf(value) <= maxBytes);
+
 /** Whether a string has a UTF-8 form of at most `maxBytes`. A lone surrogate has none. */
 export const isEncodable = (value: string, maxBytes: number): boolean =>
-  value.length <= maxBytes && !/\p{Surrogate}/u.test(value) && bytesOf(value) <= maxBytes;
+  value.length <= maxBytes && !/\p{Surrogate}/u.test(value) && hasAtMost(value, maxBytes);
 
 const record = (value: unknown, path: string, keys: readonly string[]): Record<string, unknown> => {
   if (!isRecord(value)) return fail(path, 'Expected an object');
@@ -224,7 +228,7 @@ const text = (value: unknown, path: string, maxBytes: number): string => {
   if (typeof value !== 'string') return fail(path, 'Expected a string');
   if (value.length > maxBytes) fail(path, `Expected at most ${maxBytes} bytes`, 'limit_exceeded');
   if (/\p{Surrogate}/u.test(value)) fail(path, 'Expected well-formed Unicode');
-  if (!isEncodable(value, maxBytes)) fail(path, `Expected at most ${maxBytes} bytes`, 'limit_exceeded');
+  if (!hasAtMost(value, maxBytes)) fail(path, `Expected at most ${maxBytes} bytes`, 'limit_exceeded');
   return value;
 };
 

@@ -79,9 +79,9 @@ const isPromise = (values: ServerFlagsProviderProps['values']): values is Promis
 export interface ServerFlagsProviderProps {
   /**
    * What `forClient()` returned on the server. Hooks return their fallbacks for `null`, and while a promise is
-   * pending or after it failed. Only a promise counts as loading for `useFlagsReady()`. Another promise replaces the one before at once, and what that one still brings is
-   * ignored. Keep the promise between renders, for example with `useMemo`. If it can fail, handle that where you create
-   * it: a page that is rendered on a server never waits for it.
+   * pending or after it failed. Only a promise counts as loading for `useFlagsReady()`. Another promise replaces the
+   * one before at once, and what that one still brings is ignored. Keep the promise between renders, for example with
+   * `useMemo`. If it can fail, handle that where you create it: a page that is rendered on a server never waits for it.
    */
   readonly values: ClientValues | PromiseLike<ClientValues> | null;
   readonly children?: ReactNode;

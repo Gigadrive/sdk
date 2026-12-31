@@ -19,7 +19,7 @@ export interface FlagsVisitor {
   readonly user?: string | null;
   readonly organization?: string | null;
   /** Flat values that rules can compare. Leave out names, email addresses and secrets. */
-  readonly attributes?: Readonly<Record<string, FlagAttribute>>;
+  readonly attributes?: Readonly<Record<string, FlagAttribute>> | null;
 }
 
 export interface BrowserFlagsOptions extends FlagsVisitor {
@@ -54,7 +54,7 @@ export interface BrowserFlags {
   identify(visitor: FlagsVisitor): void;
   /** Calls `listener` after each change, and returns how to end that. */
   subscribe(listener: () => void): () => void;
-  /** Ends all requests. The values stay as they are. */
+  /** Ends all requests. The values stay as they are, whoever signs in after that. */
   close(): void;
 }
 
@@ -85,11 +85,11 @@ export const valueOf = (
 export const NOT_VISIBLE = 'there is no such flag that browsers may see';
 
 /** The same text for the same visitor, however the object was made. */
-export const visitorId = ({ user, organization, attributes = {} }: FlagsVisitor): string =>
+export const visitorId = ({ user, organization, attributes }: FlagsVisitor): string =>
   JSON.stringify([
     user || null,
     organization || null,
-    Object.entries(attributes)
+    Object.entries(attributes ?? {})
       .filter(([, value]) => (value as unknown) !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : 1)),
   ]);
@@ -128,9 +128,10 @@ const readAnswer = async (response: Response): Promise<Answer> => {
   return { kind: 'failed', retryAfterMs: seconds > 0 ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS) : 0 };
 };
 
+/** React Native has a `window` without them. */
 interface PageEvents {
-  addEventListener(type: string, listener: () => void): void;
-  removeEventListener(type: string, listener: () => void): void;
+  addEventListener?(type: string, listener: () => void): void;
+  removeEventListener?(type: string, listener: () => void): void;
 }
 /** Of a browser. Described here, because servers load this file too and their types have no page. */
 const page = globalThis as {
@@ -168,8 +169,8 @@ export class LiveFlags {
   /** Loads the values and keeps them fresh until the returned function is called. */
   start(): () => void {
     if (this.users++ === 0) {
-      page.document?.addEventListener('visibilitychange', this.comeBack);
-      page.window?.addEventListener('online', this.comeOnline);
+      page.document?.addEventListener?.('visibilitychange', this.comeBack);
+      page.window?.addEventListener?.('online', this.comeOnline);
       this.load();
     }
     let isOver = false;
@@ -177,8 +178,8 @@ export class LiveFlags {
       if (isOver) return;
       isOver = true;
       if (--this.users > 0) return;
-      page.document?.removeEventListener('visibilitychange', this.comeBack);
-      page.window?.removeEventListener('online', this.comeOnline);
+      page.document?.removeEventListener?.('visibilitychange', this.comeBack);
+      page.window?.removeEventListener?.('online', this.comeOnline);
       this.stop();
     };
   }
@@ -189,7 +190,8 @@ export class LiveFlags {
     this.failures = 0;
     this.stop();
     this.change(LOADING);
-    if (this.users > 0) this.load();
+    // A listener can have named somebody else already.
+    if (this.users > 0 && this.id === id) this.load();
   }
 
   readonly subscribe = (listener: () => void): (() => void) => {
@@ -333,7 +335,9 @@ export const createBrowserFlags = ({ clientKey, baseUrl, ...visitor }: BrowserFl
         waiting.add(resolve);
         letGo();
       }),
-    identify: (next) => live.identify(visitorId(next)),
+    identify: (next) => {
+      if (!isClosed) live.identify(visitorId(next));
+    },
     subscribe: live.subscribe,
     close: () => {
       isClosed = true;
