@@ -60,6 +60,8 @@ export interface FlagDefinition {
   /** ISO 8601 date on which somebody should decide whether the flag is still needed. */
   reviewOn: string | null;
   variations: FlagVariation[];
+  /** Whether everybody can ask for its value in a browser, with the client key of an environment. */
+  clientVisible: boolean;
   /** Another one after every change of this definition. Name it as `expectedVersion`. */
   version: string;
   archivedAt: string | null;
@@ -106,6 +108,11 @@ interface FlagDetails {
   reviewOn?: string | null;
   /** The values of the flag. A boolean flag without them gets `off` and `on`. */
   variations?: FlagVariation[];
+  /**
+   * Lets `useFlag` and other code in a browser ask for the value. Everybody can then read every value of the flag, and
+   * nobody checks who asks, so it must not protect anything. The rules never leave Gigadrive. `false` for a new flag.
+   */
+  clientVisible?: boolean;
 }
 
 /** A new flag. Key, type and unit cannot be changed later. */
@@ -638,6 +645,8 @@ export interface FlagAccess {
   functions: boolean;
   /** They can also report exposures and conversions for experiments. */
   reports: boolean;
+  /** What a page passes to `FlagsProvider`. It is no secret, and only gives the values of flags with `clientVisible`. */
+  clientKey: string;
   grantedBy: string | null;
   grantedAt: string | null;
 }

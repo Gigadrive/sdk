@@ -22,7 +22,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   // What was reported is remembered, so each test loads the page anew.
   vi.resetModules();
-  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react'));
+  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react/3'));
   entry = await import('./react');
   container = document.createElement('div');
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -153,6 +153,13 @@ describe('values that a browser loads', () => {
     const mine = loading();
     await show(page(mine.values));
     await mine.fail();
+    expect(container.textContent).toBe(NEITHER);
+  });
+
+  it('are the fallbacks when whoever loads them caught the failure and has nothing', async () => {
+    // SAFETY: `fetch(...).then((r) => r.json()).catch(console.error)` has this type and brings `undefined`.
+    const values = Promise.resolve(undefined) as Promise<unknown> as Promise<ClientFlagValues>;
+    await show(page(values));
     expect(container.textContent).toBe(NEITHER);
   });
 });

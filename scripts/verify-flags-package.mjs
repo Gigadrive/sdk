@@ -2,7 +2,7 @@
  * Checks `@gigadrive/sdk/flags` as customers get it: packs the built SDK, unpacks it without its dependencies and
  * reads flags from a local stand-in for the API, in a cold Node.js process (`import` and `require`), in an edge
  * runtime and in a Next.js server. Also checks that a browser gets no part of it, and only the values that
- * `@gigadrive/sdk/flags/react` is given.
+ * `@gigadrive/sdk/flags/react` is given or that the API has for a client key.
  * Run `pnpm build` first.
  */
 import { EdgeVM } from '@edge-runtime/vm';
@@ -15,10 +15,13 @@ import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { text } from 'node:stream/consumers';
+import { gzipSync } from 'node:zlib';
 import { all, checkTypes, installPackedSdk, root, run } from './packed-sdk.mjs';
 
 const CLIENT = { id: 'function-1', secret: 'function-secret' };
 const KEY = 'gdnet_flags_example';
+const PUBLIC_KEY = 'gdnet_pub_example';
 
 /** Two users of one organization. The IDs are easy to find in whatever a browser gets. */
 const [ANN, BEN, TEAM] = ['user-ann-4711', 'user-ben-4712', 'team-acme-4713'];
@@ -67,6 +70,12 @@ const startApi = async () => {
     if (call === 'POST /oauth2/token') {
       if (authorization !== basic) return answer(401, { error: 'invalid_client', error_description: 'No' });
       return answer(200, { access_token: 'token-1', token_type: 'Bearer', expires_in: 300 });
+    }
+    if (call === 'POST /flags/client') {
+      return void text(request).then((sent) => {
+        assert.deepEqual(JSON.parse(sent), { clientKey: PUBLIC_KEY, units: { user: ANN }, attributes: {} });
+        answer(200, { values: { 'new-checkout': true, theme: 'dark' } });
+      });
     }
     if (call !== 'GET /flags/snapshot?version=2') return answer(404, { error: 'Not found' });
     if (authorization !== 'Bearer token-1' && authorization !== `Bearer ${KEY}`) {
@@ -171,6 +180,24 @@ const { useFlag } = createRequire(import.meta.url)('@gigadrive/sdk/flags/react')
 ${reactSuite}`,
   'react-browser.js': `import { useFlag } from '@gigadrive/sdk/flags/react';
 globalThis.useFlag = useFlag;`,
+  'client.js': `import { createBrowserFlags } from '@gigadrive/sdk/flags/client';
+globalThis.result = (async () => {
+  const flags = createBrowserFlags({ clientKey: '${PUBLIC_KEY}', user: '${ANN}', baseUrl: BASE_URL });
+  await flags.ready();
+  const values = [flags.get('new-checkout', false), flags.get('theme', 'light'), flags.get('hidden', 'plain')];
+  flags.close();
+  return JSON.stringify(values);
+})();`,
+  'client-types.ts': `import { createBrowserFlags, type BrowserFlags } from '@gigadrive/sdk/flags/client';
+import { FlagsProvider, useFlagsReady } from '@gigadrive/sdk/flags/react';
+const flags: BrowserFlags = createBrowserFlags({ clientKey: 'k', user: null, attributes: { plan: 'pro' } });
+const isNew: boolean = flags.get('new-checkout', false);
+// @ts-expect-error A string flag needs a string as its fallback.
+const theme: string = flags.get('theme', isNew);
+flags.identify({ user: theme, organization: undefined });
+export const page = () => FlagsProvider({ user: 'u', children: String(useFlagsReady()) });
+// @ts-expect-error Either the server has decided the flags, or the browser asks for them.
+FlagsProvider({ values: {}, user: 'u' });`,
   'react-types.ts': `import { createFlags, type Flags, type FlagsOptions, type RequestFlags } from '@gigadrive/sdk/flags';
 import { FlagsProvider, useFlag, type ClientFlagValues } from '@gigadrive/sdk/flags/react';
 import { createElement, type ReactElement } from 'react';
@@ -338,6 +365,13 @@ export async function buy() {
   const isNew = await (await requestFlags()).boolean('new-checkout', false);
   redirect(isNew ? '/shop?paid=new' : '/shop?paid=old');
 }`,
+  // Built once for everybody, with the key that a build on Gigadrive Network sets.
+  'app/live/page.js': `'use client';
+import { FlagsProvider, useFlagsReady } from '@gigadrive/sdk/flags/react';
+const Ready = () => String(useFlagsReady());
+export default function Live() {
+  return <FlagsProvider user="ann"><p>{'ready '}<Ready /></p></FlagsProvider>;
+}`,
   'app/layout.js': `export default function Layout({ children }) {
   return <html lang="en"><body>{children}</body></html>;
 }`,
@@ -441,6 +475,21 @@ try {
     assert.match(vm.context.message, /works only on a server/);
     console.log('browser bundle: passed');
   };
+  const client = async () => {
+    const code = await bundle('client.js', { platform: 'browser', define: { BASE_URL: JSON.stringify(api.url) } });
+    assert.doesNotMatch(code, /oauth2|snapshot|authorization|GIGADRIVE_|react/i, 'The client contains something else');
+    const { outputFiles } = await build({
+      ...{ absWorkingDir: work, stdin: { contents: `export * from '@gigadrive/sdk/flags/client'`, resolveDir: work } },
+      ...{ bundle: true, minify: true, write: false, format: 'esm' },
+    });
+    // It is in every page that uses it.
+    const bytes = gzipSync(outputFiles[0].contents).length;
+    assert(bytes < 4_096, `The browser client has ${bytes} bytes`);
+    const vm = new EdgeVM();
+    vm.evaluate(code);
+    assert.equal(await vm.context.result, '[true,"dark","plain"]');
+    console.log(`browser client, ${bytes} bytes: passed`);
+  };
   /** Many people at once, each with a page of their own, and nothing in it but the values. */
   const shop = async (app, url) => {
     const visit = (user, options) =>
@@ -483,6 +532,7 @@ try {
     const scripts = (await readdir(assets, { recursive: true })).filter((name) => name.endsWith('.js'));
     const code = (await Promise.all(scripts.map((name) => readFile(path.join(assets, name), 'utf8')))).join('\n');
     assert.match(code, /new-checkout/);
+    assert.match(code, new RegExp(PUBLIC_KEY));
     assert.doesNotMatch(code, /internal-pricing|flags\/snapshot|oauth2|GIGADRIVE_|team-acme|user-ann/);
   };
   const react = async () => {
@@ -501,8 +551,11 @@ try {
       assert.match(built, /^("use strict";\s*)?"use client";/);
     }
     const code = await bundle('react-browser.js', { platform: 'browser', external: ['react'] });
-    assert.doesNotMatch(code, /oauth2|snapshot|authorization|GIGADRIVE_/i, 'The hooks contain a part of the server');
+    // The build of an app replaces the only variable by the client key, which is no secret.
+    const own = code.replaceAll('NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY', '');
+    assert.doesNotMatch(own, /oauth2|snapshot|authorization|GIGADRIVE_/i, 'The hooks contain a part of the server');
     await checkTypes(work, 'react-types.ts', 'es2022,dom');
+    await checkTypes(work, 'client-types.ts', 'es2022,dom');
     console.log('React: passed');
   };
   const openFeature = async () => {
@@ -528,7 +581,10 @@ try {
     }
     const cli = path.join(store, 'next/dist/bin/next');
     // Without credentials, as in a build. A folder of links needs webpack, because Turbopack stays inside the app.
-    await run(process.execPath, [cli, 'build', '--webpack'], { cwd: app, env: system, timeout: 180_000 });
+    await run(process.execPath, [cli, 'build', '--webpack'], {
+      ...{ cwd: app, timeout: 180_000 },
+      env: { ...system, NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY: PUBLIC_KEY },
+    });
     const env = { ...system, ...environments.Function };
     const server = spawn(process.execPath, [cli, 'start', '--port', '0', '--hostname', '127.0.0.1'], { cwd: app, env });
     try {
@@ -549,6 +605,7 @@ try {
       const text = async (route) => (await fetch(`${url}${route}`)).text();
       assert.match(await text('/'), /checkout true allowed/);
       assert.deepEqual([await text('/api?user=ann'), await text('/api?user=ben')], ['true', 'false']);
+      assert.match(await text('/live'), /ready (<!-- -->)?false/);
       console.log('Next.js server: passed');
       await shop(app, url);
       console.log('Next.js client components: passed');
@@ -556,7 +613,15 @@ try {
       server.kill();
     }
   };
-  await all([edge(), browser(), next(), react(), openFeature(), checkTypes(work, 'flags-types.ts', 'es2022,dom')]);
+  await all([
+    edge(),
+    browser(),
+    client(),
+    next(),
+    react(),
+    openFeature(),
+    checkTypes(work, 'flags-types.ts', 'es2022,dom'),
+  ]);
 } catch (error) {
   // tsc and Next.js report on stdout.
   if (error?.stdout) console.error(error.stdout);

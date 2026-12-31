@@ -47,6 +47,9 @@ const evaluate = (input: unknown) => evaluateFlag(input as EvaluateFlagInput<boo
 const SLOW_MS = 30_000;
 const ORG = { units: { organization: 'org-408' } }; // bucket 0 of the "rollout" flag
 
+/** A runtime without the modules of Node.js, such as a browser or a worker at the edge. */
+const onlyWebCrypto = () => vi.spyOn(process, 'getBuiltinModule').mockReturnValue(undefined);
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -55,11 +58,15 @@ afterEach(() => {
 describe('flagBucket', () => {
   it.each(buckets.vectors)('matches the golden vector: $name', async (vector) => {
     const digest = vi.spyOn(crypto.subtle, 'digest');
+    const modules = onlyWebCrypto();
     const { scope, flagId, allocationId, unitKind, unitId, purpose } = vector;
     const input = { scope, flagId, allocationId, unitKind, unitId, purpose } as FlagBucketInput;
     expect(await flagBucket(input)).toBe(vector.bucket);
     expect(Buffer.from(digest.mock.calls[0][1] as Uint8Array).toString('hex')).toBe(vector.messageHex);
-    digest.mockRestore();
+    // Node.js hashes at once, and has to come to the same bucket.
+    modules.mockRestore();
+    expect(await flagBucket(input)).toBe(vector.bucket);
+    expect(digest).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -72,12 +79,14 @@ describe('flagBucket', () => {
   ])('rounds the hash prefix %i down to bucket %i', async (prefix, bucket) => {
     const digest = new Uint8Array(32).fill(0xff);
     new DataView(digest.buffer).setUint32(0, prefix);
+    onlyWebCrypto();
     vi.stubGlobal('crypto', { subtle: { digest: () => Promise.resolve(digest.buffer) } });
     const input = { scope: 's', flagId: 'f', allocationId: 'a', unitKind: 'user', unitId: 'u' } as const;
     expect(await flagBucket({ ...input, purpose: 'enrollment' })).toBe(bucket);
   });
 
-  it('uses node:crypto when Node.js has no global Web Crypto', async () => {
+  it('uses node:crypto when an older Node.js has no global Web Crypto', async () => {
+    onlyWebCrypto();
     vi.stubGlobal('crypto', undefined);
     const [vector] = buckets.vectors;
     expect(await flagBucket(vector as FlagBucketInput)).toBe(vector.bucket);
@@ -221,6 +230,7 @@ describe('evaluateFlag', () => {
 
   it('returns the fallback only for a percentage when hashing fails', async () => {
     const snapshot = decode(decisions.snapshot);
+    onlyWebCrypto();
     vi.stubGlobal('crypto', { subtle: { digest: () => Promise.reject(new Error('disabled')) } });
     expect(await evaluateFlag({ snapshot, key: 'rollout', fallback: true, context: ORG, now: 0 })).toMatchObject({
       value: true,
@@ -235,6 +245,7 @@ describe('evaluateFlag', () => {
 
   it('returns no bucket when only the second hash fails', async () => {
     const snapshot = decode(decisions.snapshot);
+    onlyWebCrypto();
     const { subtle } = crypto;
     const digest = vi.fn(() => Promise.reject(new Error('disabled')));
     digest.mockImplementationOnce(((...input: Parameters<typeof subtle.digest>) => subtle.digest(...input)) as never);
