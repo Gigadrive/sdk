@@ -1,5 +1,13 @@
 # @gigadrive/sdk
 
+## 0.27.0
+
+### Minor Changes
+
+- Read environments with up to 10,000 feature flags and 16 MiB of rules. Before, it was 500 flags and 1 MiB. Large rules are checked in short steps, so a server goes on answering requests when a publication arrives. `@gigadrive/sdk/flags/evaluator` has this as `parseFlagSnapshotAsync` and `decodeFlagSnapshotAsync`. Both take a `signal` to give up. ([#735](https://github.com/Gigadrive/sdk/pull/735))
+
+  `setAccess` of the flags resource can now change `reports` alone.
+
 ## 0.26.0
 
 ### Minor Changes
