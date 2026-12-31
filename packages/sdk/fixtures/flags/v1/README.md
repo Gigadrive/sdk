@@ -1,6 +1,6 @@
 # Flags wire format v1
 
-This is the contract between a publisher of flags and every evaluator. `src/flags` implements it in TypeScript. An implementation in another language has to pass the fixtures in this directory. A released version never changes: a new field, operator or limit needs a new version.
+This is the contract between a publisher of flags and every evaluator. `src/flags` implements it in TypeScript. An implementation in another language has to pass the fixtures in this directory. A released version never changes: a new field, operator or limit needs a new version. The size of a snapshot is the one limit that grew without one, as explained under its limits.
 
 ## Snapshot
 

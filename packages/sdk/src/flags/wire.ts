@@ -508,7 +508,34 @@ const flag = (
   });
 };
 
-/** Checks a snapshot, and stops after each flag so that the caller can let others work in between. */
+const TOO_LARGE: FlagSnapshotIssue = {
+  code: 'limit_exceeded',
+  path: '',
+  message: `Expected at most ${FLAG_LIMITS.snapshotBytes} bytes`,
+};
+
+/** Checks the entries of a list one by one, and adds up what `JSON.stringify` writes for the list. */
+function* listInSteps<T>(
+  value: unknown,
+  path: string,
+  max: number,
+  item: (value: unknown, path: string) => T
+): Generator<undefined, { readonly items: readonly T[]; readonly bytes: number }> {
+  const items: T[] = [];
+  let bytes = 0;
+  for (const [index, entry] of list(value, path, max, (each) => each).entries()) {
+    const checked = item(entry, `${path}[${index}]`);
+    bytes += bytesOf(JSON.stringify(checked)) + (index === 0 ? 0 : 1);
+    items.push(checked);
+    yield;
+  }
+  return { items: Object.freeze(items), bytes };
+}
+
+/**
+ * Checks a snapshot, and stops after each flag and segment so that the caller can let others work in between. The size
+ * is measured on the checked copy, which always has a JSON form.
+ */
 function* snapshotInSteps(value: unknown): Generator<undefined, FlagSnapshot> {
   if (!isRecord(value)) return fail('', 'Expected an object');
   const named = own(value, 'version');
@@ -519,47 +546,51 @@ function* snapshotInSteps(value: unknown): Generator<undefined, FlagSnapshot> {
       : fail('version', 'Expected an integer');
   }
   const input = record(value, '', ['version', 'scope', 'epoch', 'revision', 'segments', 'flags']);
-  const segments = list(input.segments, 'segments', FLAG_LIMITS.segments, segment);
+  const { items: segments, bytes: segmentBytes } = yield* listInSteps(
+    input.segments,
+    'segments',
+    FLAG_LIMITS.segments,
+    segment
+  );
   unique(segments, 'segments', 'id', segmentKey);
   const segmentsByKey = new Map(segments.map((entry) => [segmentKey(entry), entry]));
-  const entries = list(input.flags, 'flags', FLAG_LIMITS.flags, (entry) => entry);
-  const flags: FlagDefinition[] = [];
-  for (const [index, entry] of entries.entries()) {
-    flags.push(flag(entry, `flags[${index}]`, version, segmentsByKey));
-    yield;
-  }
-  Object.freeze(flags);
+  const { items: flags, bytes: flagBytes } = yield* listInSteps(
+    input.flags,
+    'flags',
+    FLAG_LIMITS.flags,
+    (entry, path) => flag(entry, path, version, segmentsByKey)
+  );
   unique(flags, 'flags', 'key', (entry) => entry.key);
   unique(flags, 'flags', 'id', (entry) => entry.id);
-  return Object.freeze({
+  const head = {
     version,
     scope: id(input.scope, 'scope'),
     epoch: integer(input.epoch, 'epoch', 1),
     revision: integer(input.revision, 'revision', 1),
-    segments,
-    flags,
-  });
+  };
+  const headBytes = bytesOf(JSON.stringify({ ...head, segments: [], flags: [] }));
+  if (headBytes + segmentBytes + flagBytes > FLAG_LIMITS.snapshotBytes) throw new SnapshotFailure(TOO_LARGE);
+  return Object.freeze({ ...head, segments, flags });
 }
 
-const isTooLarge = (json: string): boolean =>
+/** Whether a snapshot is above the size limit as text. Cheap for one that is far above it. */
+export const isTooLarge = (json: string): boolean =>
   json.length > FLAG_LIMITS.snapshotBytes || bytesOf(json) > FLAG_LIMITS.snapshotBytes;
 
-const tooLarge = (): FlagSnapshotResult => ({
-  ok: false,
-  issue: { code: 'limit_exceeded', path: '', message: `Expected at most ${FLAG_LIMITS.snapshotBytes} bytes` },
-});
+const tooLarge = (): FlagSnapshotResult => ({ ok: false, issue: TOO_LARGE });
 
 /** Returns the problem that a check ended with. Anything else is a fault of this code or of the runtime. */
 const rejected = (error: unknown): FlagSnapshotResult => {
   if (error instanceof SnapshotFailure) return { ok: false, issue: error.issue };
-  // The JSON is longer than the longest string the runtime can hold.
+  // The JSON of one flag is longer than the longest string the runtime can hold.
   if (error instanceof RangeError) return tooLarge();
   throw error;
 };
 
-/** Measured on the checked copy, which always has a JSON form. */
-const measured = (checked: FlagSnapshot): FlagSnapshotResult =>
-  isTooLarge(JSON.stringify(checked)) ? tooLarge() : { ok: true, snapshot: checked as DecodedFlagSnapshot };
+const accepted = (checked: FlagSnapshot): FlagSnapshotResult => ({
+  ok: true,
+  snapshot: checked as DecodedFlagSnapshot,
+});
 
 /** The value of a JSON text, or why it has none. */
 const valueOf = (json: string): { readonly value: unknown } | FlagSnapshotResult => {
@@ -584,7 +615,7 @@ export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
     const steps = snapshotInSteps(value);
     let step = steps.next();
     while (!step.done) step = steps.next();
-    return measured(step.value);
+    return accepted(step.value);
   } catch (error) {
     return rejected(error);
   }
@@ -601,46 +632,76 @@ export const parseFlagSnapshot = (json: string): FlagSnapshotResult => {
   return 'value' in parsed ? decodeFlagSnapshot(parsed.value) : parsed;
 };
 
-/** After so many flags it looks at the clock. Fewer are checked without a pause. */
-const FLAGS_PER_STEP = 100;
 /** How long it works before others get a turn. */
 const STEP_MS = 10;
+/**
+ * How long it waits for others in total. On a server that is busy all the time, one turn can take as long as the
+ * whole check. New rules matter there too, so it then finishes without another pause.
+ */
+const WAIT_MS = 500;
 
-/** Lets everything run that waits, such as requests that arrived meanwhile. */
-const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve));
+export interface FlagSnapshotCheckOptions {
+  /** Ends the check at the next pause. It then rejects with the reason of the signal. */
+  signal?: AbortSignal;
+}
+
+/** Works for a few milliseconds at a time. In between, everything runs that waits, such as other requests. */
+const createPauses = (signal: AbortSignal | undefined) => {
+  let since = performance.now();
+  let left = WAIT_MS;
+  return {
+    isDue: (): boolean => left > 0 && performance.now() - since >= STEP_MS,
+    take: async (): Promise<void> => {
+      const from = performance.now();
+      await new Promise((resolve) => setTimeout(resolve));
+      signal?.throwIfAborted();
+      since = performance.now();
+      left -= since - from;
+    },
+  };
+};
+
+const decodeWithPauses = async (
+  value: unknown,
+  pauses: ReturnType<typeof createPauses>
+): Promise<FlagSnapshotResult> => {
+  const steps = snapshotInSteps(value);
+  for (;;) {
+    // What the pause rejects with is no problem of the snapshot.
+    if (pauses.isDue()) await pauses.take();
+    try {
+      const step = steps.next();
+      if (step.done) return accepted(step.value);
+    } catch (error) {
+      return rejected(error);
+    }
+  }
+};
 
 /**
  * The same as {@link decodeFlagSnapshot}, for a server that answers requests at the same time. Thousands of flags take
  * long enough to hold up the others, so it stops for them every few milliseconds. Do not change `value` until it is done.
  *
  * @param value - The parsed JSON value.
- * @returns The snapshot, or the first problem found. Never rejects for JSON data.
+ * @returns The snapshot, or the first problem found. Rejects only when `signal` ends the check.
  */
-export const decodeFlagSnapshotAsync = async (value: unknown): Promise<FlagSnapshotResult> => {
-  try {
-    const steps = snapshotInSteps(value);
-    let step = steps.next();
-    let since = performance.now();
-    for (let count = 1; !step.done; count++) {
-      if (count % FLAGS_PER_STEP === 0 && performance.now() - since >= STEP_MS) {
-        await pause();
-        since = performance.now();
-      }
-      step = steps.next();
-    }
-    return measured(step.value);
-  } catch (error) {
-    return rejected(error);
-  }
-};
+export const decodeFlagSnapshotAsync = async (
+  value: unknown,
+  { signal }: FlagSnapshotCheckOptions = {}
+): Promise<FlagSnapshotResult> => decodeWithPauses(value, createPauses(signal));
 
 /**
- * The same as {@link parseFlagSnapshot}, with pauses like {@link decodeFlagSnapshotAsync}.
+ * The same as {@link parseFlagSnapshot}, with pauses like {@link decodeFlagSnapshotAsync}. Only `JSON.parse` runs in one
+ * go, which takes about 40 ms for 5,000 flags.
  *
  * @param json - The snapshot as JSON text.
- * @returns The snapshot, or the first problem found.
+ * @returns The snapshot, or the first problem found. Rejects only when `signal` ends the check.
  */
-export const parseFlagSnapshotAsync = async (json: string): Promise<FlagSnapshotResult> => {
+export const parseFlagSnapshotAsync = async (
+  json: string,
+  { signal }: FlagSnapshotCheckOptions = {}
+): Promise<FlagSnapshotResult> => {
+  const pauses = createPauses(signal);
   const parsed = valueOf(json);
-  return 'value' in parsed ? decodeFlagSnapshotAsync(parsed.value) : parsed;
+  return 'value' in parsed ? decodeWithPauses(parsed.value, pauses) : parsed;
 };

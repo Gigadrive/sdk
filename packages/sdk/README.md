@@ -581,6 +581,8 @@ decision.value; // true or false
 decision.reason; // 'rule', 'rollout', 'default', ...
 ```
 
+A server that answers requests meanwhile uses `await parseFlagSnapshotAsync(json)`. It gives the same answer and lets other work run every few milliseconds, which matters with thousands of flags.
+
 The type of the fallback is the type that the flag has to have: a boolean, a string, a number or an object for JSON. `reason`, `variation`, `rule`, `bucket` and `revision` explain the decision. The fallback is returned for an unknown or archived flag, and for a flag of another type. A percentage rollout also needs SHA-256 from Web Crypto or Node.js. Without it, such as on a page served over plain HTTP, the reason is `hash_unavailable` and you get the fallback.
 
 A snapshot contains all targeting rules, so evaluate on the server and send only the resulting values to a browser.

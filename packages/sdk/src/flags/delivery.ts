@@ -3,7 +3,7 @@ import { retryAfterSeconds } from '../retry-after';
 import { sha256 } from './bucket';
 import { isRecord } from './json';
 import type { FlagReporting } from './reports';
-import { parseFlagSnapshotAsync, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
+import { isTooLarge, parseFlagSnapshotAsync, type DecodedFlagSnapshot, type FlagWireVersion } from './wire';
 
 /** Answers that end the access. Each one counts only with its status, so an unknown proxy cannot take rules away. */
 const DENIALS = {
@@ -185,18 +185,23 @@ const readReporting = (value: unknown): FlagReporting | null | undefined => {
 };
 
 /** Reads the answer, or returns `null` when any part of it does not fit the others. */
-const readRules = async (json: string, etag: string | null, asked: FlagWireVersion): Promise<DeliveredRules | null> => {
+const readRules = async (
+  json: string,
+  etag: string | null,
+  asked: FlagWireVersion,
+  signal: AbortSignal
+): Promise<DeliveredRules | null> => {
   const body = parse(json);
   if (!body) return null;
   const { organizationId, environmentId, epoch, revision, digest, snapshot: text } = body;
   if (!isId(organizationId) || !isId(environmentId) || !isCount(epoch, 1) || !isCount(revision, 0)) return null;
-  if (typeof digest !== 'string' || typeof text !== 'string') return null;
+  if (typeof digest !== 'string' || typeof text !== 'string' || isTooLarge(text)) return null;
   const expiresAt = readEnd(body.expiresAt);
   if (Number.isNaN(expiresAt)) return null;
 
   const hash = new Uint8Array(await sha256(new TextEncoder().encode(text)));
   if (Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('') !== digest) return null;
-  const result = await parseFlagSnapshotAsync(text);
+  const result = await parseFlagSnapshotAsync(text, { signal });
   if (!result.ok) return null;
   const { snapshot } = result;
   if (body.version !== snapshot.version || snapshot.version > asked) return null;
@@ -257,7 +262,7 @@ export const requestRules = async (input: {
     const problem = await response.text().catch(() => '');
     return refusal(parse(problem)?.code, status, retryAfterSeconds(response.headers));
   }
-  const rules = await readRules(await response.text(), tag, input.version);
+  const rules = await readRules(await response.text(), tag, input.version, signal);
   return rules ? { kind: 'rules', rules, date } : failed('invalid_response', status);
 };
 

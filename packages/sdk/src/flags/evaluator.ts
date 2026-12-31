@@ -27,6 +27,7 @@ export {
   type FlagSegment,
   type FlagSegmentCondition,
   type FlagSnapshot,
+  type FlagSnapshotCheckOptions,
   type FlagSnapshotIssue,
   type FlagSnapshotResult,
   type FlagTestGrant,

@@ -47,6 +47,7 @@ const ORG = { units: { organization: 'org-408' } }; // bucket 0 of the "rollout"
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('flagBucket', () => {
@@ -476,15 +477,57 @@ describe('the checks with pauses', () => {
     });
   });
 
-  it('let others work while many flags are checked, and never pause for a few', async () => {
-    // Every look at the clock is a step later, so each hundred flags have used up their time.
+  /** A clock that only moves when somebody works on a flag or waits for a turn. */
+  const clock = ({ perLook, perTurn }: { perLook: number; perTurn: number }) => {
     let time = 0;
-    vi.spyOn(performance, 'now').mockImplementation(() => (time += 10));
-    const pauses = vi.spyOn(globalThis, 'setTimeout');
-    await decodeFlagSnapshotAsync(many(99));
-    expect(pauses).not.toHaveBeenCalled();
-    await decodeFlagSnapshotAsync(many(1_000));
-    expect(pauses.mock.calls.length).toBeGreaterThanOrEqual(9);
+    vi.spyOn(performance, 'now').mockImplementation(() => (time += perLook));
+    return vi.spyOn(globalThis, 'setTimeout').mockImplementation((done) => {
+      time += perTurn;
+      queueMicrotask(done as () => void);
+      return 0 as never;
+    });
+  };
+
+  it('pause by the time that passed, however few flags there are', async () => {
+    const quick = clock({ perLook: 0.01, perTurn: 1 });
+    expect(await decodeFlagSnapshotAsync(many(500))).toMatchObject({ ok: true });
+    expect(quick).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    const slow = clock({ perLook: 10, perTurn: 1 });
+    expect(await decodeFlagSnapshotAsync(many(20))).toMatchObject({ ok: true });
+    expect(slow.mock.calls.length).toBeGreaterThanOrEqual(20);
+  });
+
+  it('stop waiting for others when each turn takes long', async () => {
+    const pauses = clock({ perLook: 10, perTurn: 300 });
+    expect(await decodeFlagSnapshotAsync(many(1_000))).toMatchObject({ ok: true });
+    expect(pauses).toHaveBeenCalledTimes(2);
+  });
+
+  it('end when nobody needs the answer any more', async () => {
+    const controller = new AbortController();
+    const reason = new Error('Too late');
+    setTimeout(() => controller.abort(reason));
+    const json = JSON.stringify(many(5_000));
+    await expect(parseFlagSnapshotAsync(json, { signal: controller.signal })).rejects.toBe(reason);
+  });
+
+  it('let a timer fire in between, and find the last of many flags', async () => {
+    const json = JSON.stringify(many(5_000));
+    let turns = 0;
+    const timer = setInterval(() => turns++);
+    const result = await parseFlagSnapshotAsync(json);
+    clearInterval(timer);
+    expect(turns).toBeGreaterThan(1);
+    if (!result.ok) throw new Error(result.issue.message);
+    const decision = await evaluateFlag({
+      snapshot: result.snapshot,
+      key: 'k4999',
+      fallback: false,
+      context: ORG as FlagContext,
+      now: 0,
+    });
+    expect(decision.reason).not.toBe('unknown_flag');
   });
 
   it('freeze the flags of the snapshot', async () => {
@@ -494,6 +537,33 @@ describe('the checks with pauses', () => {
 });
 
 describe('parseFlagSnapshot', () => {
+  it('measures the parsed value as JSON.stringify writes it', () => {
+    const snapshot = edited([], decisions2.snapshot);
+    const size = () => Buffer.byteLength(JSON.stringify(snapshot));
+    const units = (count: number) => Array.from({ length: count }, (_, n) => `${n}`.padStart(200, 'x'));
+    const extra = Array.from({ length: 83 }, (_, n) => ({
+      ...snapshot.flags[0],
+      key: `k${n}`,
+      id: `i${n}`,
+      deny: units(1_000),
+    }));
+    snapshot.flags.push(...extra);
+    const last = extra[82];
+    last.deny = [];
+    // Each ID adds its quotes and a comma, but for the first one.
+    let left = FLAG_LIMITS.snapshotBytes - size() + 1;
+    for (const unit of units(1_000)) {
+      if (left < 259) break;
+      last.deny.push(unit);
+      left -= 203;
+    }
+    last.deny.push('é'.padEnd(left - 4, 'y'));
+    expect(size()).toBe(FLAG_LIMITS.snapshotBytes);
+    expect(decodeFlagSnapshot(snapshot)).not.toHaveProperty('issue');
+    last.deny[last.deny.length - 1] += 'y';
+    expect(decodeFlagSnapshot(snapshot)).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
+  });
+
   it('reads JSON text', () => {
     expect(parseFlagSnapshot(JSON.stringify(decisions.snapshot))).toEqual({ ok: true, snapshot: decisions.snapshot });
   });
