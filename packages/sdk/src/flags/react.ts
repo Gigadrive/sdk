@@ -6,22 +6,13 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useState,
   useSyncExternalStore,
   type Context,
   type ReactElement,
   type ReactNode,
 } from 'react';
 import type { FlagJson, ServedValue } from './json';
-import {
-  LiveFlags,
-  NOT_VISIBLE,
-  reportOnce,
-  valueOf,
-  visitorId,
-  type BrowserFlagsState,
-  type FlagsVisitor,
-} from './live';
+import { LiveFlags, LOADING, NOT_VISIBLE, reportOnce, valueOf, visitorId, type FlagsVisitor } from './live';
 
 export type { ClientFlagValues } from './client-values';
 export type { FlagsVisitor } from './live';
@@ -36,28 +27,45 @@ type ClientValue =
       readonly [field: string]: ClientValue;
     };
 
-/** What the hooks know. There is none without a provider. */
-interface Values {
+/** What the hooks know at one moment. */
+interface State {
   /** `null` while the values are on their way, and when there are none. */
   readonly values: ClientValues | null;
   readonly isReady: boolean;
+}
+
+/**
+ * Where the hooks read. It stays the same object when values arrive: React throws away what a server rendered in a
+ * `Suspense` boundary when a context changes before the browser has taken that part over.
+ */
+interface Store {
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly read: () => State;
+  /** What the server knew when it rendered the page. */
+  readonly readFirst: () => State;
   /** What to tell a developer about a flag that is not in `values`. */
   readonly whyMissing: string;
 }
 
+const NOTHING: State = { values: null, isReady: true };
+const getLoading = (): State => LOADING;
+const getNothing = (): State => NOTHING;
+const never = (): (() => void) => () => undefined;
+const NO_PROVIDER: Store = { subscribe: never, read: getNothing, readFirst: getNothing, whyMissing: '' };
+
 /**
  * The context of this copy of React. An app can load this file twice, as an ES module and as CommonJS, and the
  * provider of one has to reach the hooks of the other. Two copies of React must not share a context. The number changes
- * with the form of `Values`.
+ * with the form of `Store`.
  */
-const flagsContext = ((): Context<Values | undefined> => {
+const flagsContext = ((): Context<Store | undefined> => {
   const shared = globalThis as {
-    [key: symbol]: WeakMap<typeof createContext, Context<Values | undefined>> | undefined;
+    [key: symbol]: WeakMap<typeof createContext, Context<Store | undefined>> | undefined;
   };
-  const contexts = (shared[Symbol.for('@gigadrive/sdk/flags/react/2')] ??= new WeakMap());
+  const contexts = (shared[Symbol.for('@gigadrive/sdk/flags/react/3')] ??= new WeakMap());
   const existing = contexts.get(createContext);
   if (existing) return existing;
-  const created = createContext<Values | undefined>(undefined);
+  const created = createContext<Store | undefined>(undefined);
   contexts.set(createContext, created);
   return created;
 })();
@@ -93,43 +101,54 @@ export interface BrowserFlagsProviderProps extends FlagsVisitor {
 /** Props of {@link FlagsProvider}. */
 export type FlagsProviderProps = ServerFlagsProviderProps | BrowserFlagsProviderProps;
 
+/** What a server passed, at once or later. */
+const serverStore = (passed: ServerFlagsProviderProps['values']): Store & { start(): void } => {
+  const listeners = new Set<() => void>();
+  const first: State = isPromise(passed) ? LOADING : { values: passed, isReady: true };
+  let state = first;
+  const arrive = (values: ClientValues | null) => {
+    if (state !== LOADING) return;
+    state = { values, isReady: true };
+    for (const listener of [...listeners]) listener();
+  };
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    read: () => state,
+    readFirst: () => first,
+    whyMissing: 'the server did not pass this flag',
+    start: () => {
+      if (isPromise(passed)) void passed.then(arrive, () => arrive(null));
+    },
+  };
+};
+
 function ServerValues({ values, children }: ServerFlagsProviderProps): ReactElement {
-  const [arrived, setArrived] = useState<{ readonly from: unknown; readonly values: ClientValues | null } | null>(null);
-  useEffect(() => {
-    if (!isPromise(values)) return;
-    let isCurrent = true;
-    const arrive = (result: ClientValues | null) => {
-      if (isCurrent) setArrived({ from: values, values: result });
-    };
-    values.then(arrive, () => arrive(null));
-    return () => {
-      isCurrent = false;
-      // The values can be those of somebody who signed out.
-      setArrived(null);
-    };
-  }, [values]);
-  const isHere = !isPromise(values) || arrived?.from === values;
-  const current = (isPromise(values) ? (isHere ? arrived?.values : null) : values) ?? null;
-  const value = useMemo(
-    () => ({ values: current, isReady: isHere, whyMissing: 'the server did not pass this flag' }),
-    [current, isHere]
-  );
-  return createElement(flagsContext.Provider, { value }, children);
+  // Other values are another store, because those from before can be of somebody who signed out.
+  const store = useMemo(() => serverStore(values ?? null), [values]);
+  useEffect(() => store.start(), [store]);
+  return createElement(flagsContext.Provider, { value: store }, children);
 }
 
-/** Set by the build on Gigadrive Network. Bundlers replace the whole expression, so it must stay as it is. */
-const buildKey = (): string | undefined =>
-  typeof process === 'undefined' ? undefined : process.env.NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY;
-
-const LOADING: BrowserFlagsState = { values: null, isReady: false };
-const getLoading = (): BrowserFlagsState => LOADING;
+/**
+ * Set by the build on Gigadrive Network. Bundlers replace the whole expression, so it must stay as it is. Where none did,
+ * a browser has no `process`.
+ */
+const buildKey = (): string | undefined => {
+  try {
+    return process.env.NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY;
+  } catch {
+    return undefined;
+  }
+};
 
 function BrowserValues({ clientKey, baseUrl, children, ...visitor }: BrowserFlagsProviderProps): ReactElement {
   const key = clientKey || buildKey() || '';
   const id = visitorId(visitor);
   // Only the first visitor. The effect below passes on the others, so that they share one connection to the page.
   const live = useMemo(() => new LiveFlags(key, baseUrl, id), [key, baseUrl]);
-  const state = useSyncExternalStore(live.subscribe, () => live.state, getLoading);
   useEffect(() => {
     live.identify(id);
   }, [live, id]);
@@ -138,11 +157,21 @@ function BrowserValues({ clientKey, baseUrl, children, ...visitor }: BrowserFlag
     reportOnce('clientKey', 'FlagsProvider has no clientKey, so all feature flags have their fallbacks.');
     return undefined;
   }, [live, key]);
-  // The effect runs after this render, which must not show the values of whoever was signed in before.
-  const { values, isReady } = live.id === id ? state : LOADING;
-  const value = useMemo(() => ({ values, isReady: isReady || !key, whyMissing: NOT_VISIBLE }), [values, isReady, key]);
-  return createElement(flagsContext.Provider, { value }, children);
+  const store = useMemo((): Store => {
+    if (!key) return NO_PROVIDER;
+    return {
+      subscribe: live.subscribe,
+      // `identify` runs after the first render for somebody else, which must not show the values of whoever was there.
+      read: () => (live.id === id ? live.state : LOADING),
+      readFirst: getLoading,
+      whyMissing: NOT_VISIBLE,
+    };
+  }, [live, id, key]);
+  return createElement(flagsContext.Provider, { value: store }, children);
 }
+
+/** Those that make no sense with the values of a server. */
+const BROWSER_PROPS = ['clientKey', 'user', 'organization', 'attributes', 'baseUrl'];
 
 /**
  * Passes flag values to the components below it.
@@ -160,8 +189,10 @@ function BrowserValues({ clientKey, baseUrl, children, ...visitor }: BrowserFlag
  * return <FlagsProvider values={await forClient()}>{children}</FlagsProvider>;
  */
 export function FlagsProvider(props: FlagsProviderProps): ReactElement {
-  // Also when they are `undefined`, because values that are still on their way must not turn into requests.
-  return 'values' in props
+  // Also when they are `undefined`, because values that are still on their way must not turn into requests. Only the other
+  // props say that no server passes any.
+  const isServed = props.values !== undefined || ('values' in props && !BROWSER_PROPS.some((name) => name in props));
+  return isServed
     ? createElement(ServerValues, props as ServerFlagsProviderProps)
     : createElement(BrowserValues, props);
 }
@@ -180,12 +211,12 @@ export function useFlag(key: string, fallback: string): string;
 export function useFlag(key: string, fallback: number): number;
 export function useFlag<const Value extends object>(key: string, fallback: Value): ServedValue<Value>;
 export function useFlag(key: string, fallback: boolean | string | number | object): unknown {
-  const context = useContext(flagsContext);
-  if (context === undefined) {
+  const store = useContext(flagsContext);
+  const { subscribe, read, readFirst, whyMissing } = store ?? NO_PROVIDER;
+  const { values } = useSyncExternalStore(subscribe, read, readFirst);
+  if (store === undefined) {
     reportOnce(key, `useFlag('${key}') returns its fallback, because there is no FlagsProvider above it.`);
-    return fallback;
   }
-  const { values, whyMissing } = context;
   return values === null ? fallback : valueOf(values, key, fallback, whyMissing);
 }
 
@@ -197,5 +228,6 @@ export function useFlag(key: string, fallback: boolean | string | number | objec
  * if (!useFlagsReady()) return <Skeleton />;
  */
 export function useFlagsReady(): boolean {
-  return useContext(flagsContext)?.isReady ?? true;
+  const { subscribe, read, readFirst } = useContext(flagsContext) ?? NO_PROVIDER;
+  return useSyncExternalStore(subscribe, read, readFirst).isReady;
 }

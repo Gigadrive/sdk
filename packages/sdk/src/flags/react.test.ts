@@ -22,7 +22,7 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   // What was reported is remembered, so each test loads the page anew.
   vi.resetModules();
-  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react/2'));
+  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react/3'));
   entry = await import('./react');
   container = document.createElement('div');
   warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

@@ -139,7 +139,7 @@ const page = globalThis as {
 };
 const isHidden = (): boolean => page.document?.visibilityState === 'hidden';
 
-const LOADING: BrowserFlagsState = Object.freeze({ values: null, isReady: false });
+export const LOADING: BrowserFlagsState = Object.freeze({ values: null, isReady: false });
 
 /** The part that React uses too. It asks nothing before `start()`, so rendering on a server makes no request. */
 export class LiveFlags {
@@ -152,7 +152,7 @@ export class LiveFlags {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
   private askedAt = 0;
-  /** The API said that nobody may ask before this time. That counts for every visitor. */
+  /** The API said that this page may not ask before this time. That counts for every visitor. */
   private notBefore = 0;
   private users = 0;
 
@@ -202,7 +202,7 @@ export class LiveFlags {
   };
 
   private readonly comeOnline = (): void => {
-    if (this.failures > 0) this.load();
+    if (this.failures > 0 && !isHidden()) this.load();
   };
 
   private stop(): void {
@@ -242,7 +242,7 @@ export class LiveFlags {
 
   private load(): void {
     this.stop();
-    const pause = Math.min(this.notBefore - Date.now(), MAX_RETRY_AFTER_MS);
+    const pause = Math.min(this.notBefore - Date.now(), 2 * MAX_RETRY_AFTER_MS);
     if (pause > 0) {
       this.retryIn(pause);
       return this.giveUp();
@@ -264,13 +264,15 @@ export class LiveFlags {
       return this.change(Object.freeze({ values: answer.values, isReady: true }));
     }
     if (answer.kind === 'refused') {
+      this.failures = 0;
       reportOnce(answer.code, `Feature flags have their fallbacks. ${REFUSALS[answer.code]}.`);
       return this.change(Object.freeze({ values: null, isReady: true }));
     }
     const pause = RETRY_MS[Math.min(this.failures++, RETRY_MS.length - 1)];
-    this.notBefore = Date.now() + answer.retryAfterMs;
     // Not everybody at once after an outage, or after a minute with too many requests.
-    this.retryIn(Math.max(pause * (0.5 + Math.random()), answer.retryAfterMs * (1 + Math.random())));
+    const asked = answer.retryAfterMs * (1 + Math.random());
+    this.notBefore = Date.now() + asked;
+    this.retryIn(Math.max(pause * (0.5 + Math.random()), asked));
     this.giveUp();
   }
 

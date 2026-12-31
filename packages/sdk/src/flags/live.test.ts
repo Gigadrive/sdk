@@ -1,5 +1,15 @@
 // @vitest-environment jsdom
-import { act, createElement, StrictMode, useEffect, useState, type ReactNode } from 'react';
+import {
+  act,
+  createElement,
+  lazy,
+  StrictMode,
+  Suspense,
+  useEffect,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
 import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server.node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -57,7 +67,7 @@ beforeEach(async () => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.resetModules();
-  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react/2'));
+  Reflect.deleteProperty(globalThis, Symbol.for('@gigadrive/sdk/flags/react/3'));
   live = await import('./live-entry');
   react = await import('./react');
   api = createApi();
@@ -221,6 +231,24 @@ describe('createBrowserFlags', () => {
     expect(flags.get('new-checkout', false)).toBe(true);
   });
 
+  it('does not ask in the background when the network is back, nor after a refusal', async () => {
+    api.answer = () => Promise.reject(new TypeError('Failed to fetch'));
+    const flags = open();
+    await flags.ready();
+    see('hidden');
+    window.dispatchEvent(new Event('online'));
+    await pass(0);
+    expect(api.asked).toHaveLength(1);
+    api.answer = () => refusal(401, 'invalid_client_key');
+    see('visible');
+    window.dispatchEvent(new Event('online'));
+    await pass(0);
+    expect(api.asked).toHaveLength(2);
+    window.dispatchEvent(new Event('online'));
+    await pass(0);
+    expect(api.asked).toHaveLength(2);
+  });
+
   it('asks for nobody before the time that the API named', async () => {
     api.answer = () => refusal(429, 'rate_limited', { 'retry-after': '60' });
     const flags = open();
@@ -230,7 +258,8 @@ describe('createBrowserFlags', () => {
     // Ben gets the fallbacks at once, and not a page that waits for a minute.
     await flags.ready();
     expect(flags.state).toEqual({ values: null, isReady: true });
-    await pass(60 * SECOND - 1);
+    // Half as long again, as `Math.random` says.
+    await pass(90 * SECOND - 1);
     expect(api.asked).toHaveLength(1);
     api.answer = undefined;
     await pass(1);
@@ -242,8 +271,11 @@ describe('createBrowserFlags', () => {
     api.answer = () => refusal(429, 'rate_limited', { 'retry-after': '60' });
     for (const random of [0, 0.25, 0.75]) {
       vi.mocked(Math.random).mockReturnValue(random);
-      open();
+      const flags = open();
       await pass(0);
+      // Neither of them brings anybody back earlier.
+      window.dispatchEvent(new Event('online'));
+      flags.identify({ user: 'ben' });
     }
     const requests: number[] = [];
     for (const seconds of [60, 15, 30]) {
@@ -395,6 +427,11 @@ describe('FlagsProvider with a user', () => {
     expect(api.asked).toEqual([]);
   });
 
+  it('asks when there is a client key, whatever else is undefined', async () => {
+    await show({ clientKey: KEY, user: 'ann', values: undefined });
+    expect(container.textContent).toBe('true true');
+  });
+
   it('takes over the page that a server rendered', async () => {
     const page = createElement(react.FlagsProvider, { clientKey: KEY, user: 'ann' }, createElement(Page));
     const problem = vi.spyOn(console, 'error').mockImplementation(() => undefined);
@@ -407,6 +444,49 @@ describe('FlagsProvider with a user', () => {
     expect(rendered.textContent).toBe('true true');
     expect(problem).not.toHaveBeenCalled();
     act(() => hydrated?.unmount());
+  });
+
+  it.each<[string, () => ReactEntry.FlagsProviderProps]>([
+    ['the browser asked for', () => ({ clientKey: KEY, user: 'ann' })],
+    ['a server passes later', () => ({ values: Promise.resolve({ 'new-checkout': true }) })],
+  ])('keeps the parts of the page that are still loading their code when values arrive that %s', async (_, props) => {
+    const given = props();
+    const problems: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args) => void problems.push(args));
+    const Plain = () => createElement('input');
+    const Flagged = () => createElement('p', null, createElement(Page));
+    const pageWith = (...parts: ComponentType[]) =>
+      createElement(
+        react.FlagsProvider,
+        given,
+        parts.map((Part, index) => createElement(Suspense, { key: index, fallback: 'loading' }, createElement(Part)))
+      );
+    const rendered = document.createElement('div');
+    rendered.innerHTML = renderToString(pageWith(Plain, Flagged));
+    const [input, text] = [rendered.querySelector('input'), rendered.querySelector('p')];
+    const code = Promise.withResolvers<undefined>();
+    const later = (Part: ComponentType) => lazy(async () => (await code.promise, { default: Part }));
+    let hydrated: Root | undefined;
+    await act(async () => {
+      hydrated = hydrateRoot(rendered, pageWith(later(Plain), later(Flagged)), {
+        onRecoverableError: (error) => problems.push(error),
+      });
+    });
+    await pass(SECOND);
+    expect(text?.textContent).toBe('false false');
+    expect(rendered.querySelector('input')).toBe(input);
+    await act(async () => code.resolve(undefined));
+    expect(rendered.querySelector('p')).toBe(text);
+    expect(text?.textContent).toBe('true true');
+    expect(rendered.querySelector('input')).toBe(input);
+    expect(problems).toEqual([]);
+    act(() => hydrated?.unmount());
+  });
+
+  it('asks for a visitor even if somebody passes on empty values', async () => {
+    vi.stubEnv('NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY', KEY);
+    await show({ user: 'ann', values: undefined });
+    expect(container.textContent).toBe('true true');
   });
 
   it('does not ask again for a render with the same visitor', async () => {
