@@ -257,6 +257,14 @@ describe('errorMessage', () => {
 });
 
 describe('createInput', () => {
+  it('passes an eight-core request through to the API', async () => {
+    const { layer } = fakeApi();
+    const flags = createFlags({ vcpus: Option.some('8'), memory: Option.some(16_384) });
+    expect(await run(createInput(flags), layer)).toEqual(
+      Result.succeed({ applicationId: 'app-linked', vcpus: 8, memoryMb: 16_384 })
+    );
+  });
+
   it('maps every flag onto the API body', async () => {
     const { layer } = fakeApi();
     const result = await run(

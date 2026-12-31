@@ -15,6 +15,7 @@ import {
   type MicroVmSnapshot,
   type MicroVmStatus,
   MicroVmTimeoutError,
+  type MicroVmVcpus,
   type MicroVmVolumeAttachment,
   type MicroVmWebhookEventType,
 } from '@gigadrive/sdk';
@@ -240,11 +241,13 @@ const signalOnInterrupt =
 // create
 // ---------------------------------------------------------------------------
 
+const vcpuOptions = ['1', '2', '4', '8'] as const satisfies readonly `${MicroVmVcpus}`[];
+
 /** Flags of `microvms create`. */
 export interface CreateFlags {
   readonly app: Option.Option<string>;
   readonly image: Option.Option<string>;
-  readonly vcpus: Option.Option<'1' | '2' | '4'>;
+  readonly vcpus: Option.Option<(typeof vcpuOptions)[number]>;
   readonly memory: Option.Option<number>;
   readonly disk: Option.Option<number>;
   readonly timeout: Option.Option<string>;
@@ -413,7 +416,7 @@ export const createInput = (flags: CreateFlags) =>
       ...Option.match(flags.image, { onNone: () => ({}), onSome: (image) => ({ image }) }),
       ...Option.match(flags.vcpus, {
         onNone: () => ({}),
-        onSome: (vcpus) => ({ vcpus: Number(vcpus) as 1 | 2 | 4 }),
+        onSome: (vcpus) => ({ vcpus: Number(vcpus) as MicroVmVcpus }),
       }),
       ...Option.match(flags.memory, { onNone: () => ({}), onSome: (memoryMb) => ({ memoryMb }) }),
       ...Option.match(flags.disk, { onNone: () => ({}), onSome: (diskMb) => ({ diskMb }) }),
@@ -649,10 +652,7 @@ const createOptions = {
     ),
     Flag.optional
   ),
-  vcpus: Flag.Literals('vcpus', ['1', '2', '4'] as const).pipe(
-    Flag.withDescription('Number of vCPUs (default: 1)'),
-    Flag.optional
-  ),
+  vcpus: Flag.Literals('vcpus', vcpuOptions).pipe(Flag.withDescription('Number of vCPUs (default: 1)'), Flag.optional),
   memory: Flag.Int('memory').pipe(Flag.withDescription('Memory in MiB (default: 2048)'), Flag.optional),
   disk: Flag.Int('disk').pipe(Flag.withDescription('Disk in MiB (default: 10240)'), Flag.optional),
   timeout: Flag.String('timeout').pipe(
