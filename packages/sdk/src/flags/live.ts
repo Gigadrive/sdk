@@ -50,7 +50,10 @@ export interface BrowserFlags {
   readonly state: BrowserFlagsState;
   /** Resolves once the first attempt for the current visitor is over, or after `close()`. It never rejects. */
   ready(): Promise<void>;
-  /** Call it when somebody signs in, signs out or switches the organization. The values from before are gone at once. */
+  /**
+   * Call it when somebody signs in, signs out or switches the organization. The values from before are gone at once. It
+   * does nothing after `close()`.
+   */
   identify(visitor: FlagsVisitor): void;
   /** Calls `listener` after each change, and returns how to end that. */
   subscribe(listener: () => void): () => void;
