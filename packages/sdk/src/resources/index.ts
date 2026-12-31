@@ -227,6 +227,7 @@ export type {
   FlagScopeOptions,
   FlagSegment,
   FlagSegmentCondition,
+  FlagSegmentListItem,
   FlagSegmentSummary,
   FlagServing,
   FlagType,
