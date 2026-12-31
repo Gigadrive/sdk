@@ -160,7 +160,10 @@ function BrowserValues({ clientKey, baseUrl, children, ...visitor }: BrowserFlag
  * return <FlagsProvider values={await forClient()}>{children}</FlagsProvider>;
  */
 export function FlagsProvider(props: FlagsProviderProps): ReactElement {
-  return props.values === undefined ? createElement(BrowserValues, props) : createElement(ServerValues, props);
+  // Also when they are `undefined`, because values that are still on their way must not turn into requests.
+  return 'values' in props
+    ? createElement(ServerValues, props as ServerFlagsProviderProps)
+    : createElement(BrowserValues, props);
 }
 
 /**

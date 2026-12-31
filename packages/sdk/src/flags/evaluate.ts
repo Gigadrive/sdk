@@ -93,7 +93,8 @@ const matches = (
   const actual = attributes[condition.attribute];
   // Strict equality never coerces, and no decoded value is NaN or an object.
   if (condition.op === 'equals') return actual === condition.value;
-  if (condition.op === 'in') return condition.values.some((value) => value === actual);
+  // Many times faster than a callback for each value, and a list can have thousands.
+  if (condition.op === 'in') return (condition.values as readonly unknown[]).includes(actual);
   if (typeof actual !== 'number' || !Number.isFinite(actual)) return false;
   switch (condition.op) {
     case 'lt':

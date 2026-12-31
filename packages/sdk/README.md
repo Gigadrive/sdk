@@ -512,11 +512,12 @@ A Next.js app that Gigadrive Network builds can leave out `clientKey`, because t
 - **What the browser gets.** `useFlag` makes no request itself. The provider asks Gigadrive once for the values of all visible flags. Rules, segments and the names of other flags never leave Gigadrive.
 - **The client key is no secret.** It is in your page, and it only gives the values of visible flags. Everybody can change what their browser asks for or shows, so a flag never decides what somebody may do. Check that on your server, and do not put anything into a visible flag that only some people may know.
 - **While the values load,** hooks return their fallbacks. `useFlagsReady()` tells you when that is over, so that you can show a placeholder until then.
+- **Where to put it.** Put the provider into the root layout, because one that is mounted again starts from the fallbacks. Render it once you know who is signed in. With `user={undefined}` first, the page shows what people without an ID get and then changes.
 - **Who it is.** Pass `user`, `organization` and `attributes` that your rules use, as opaque IDs and without names or email addresses. When they change, the values of the user before are gone at once. For a percentage of people who are not signed in, pass a stable ID that you keep for them, for example in a cookie.
 - **Freshness.** Values are loaded again when somebody comes back to the page and they are older than a minute. When Gigadrive cannot be reached, the page keeps what it has and tries again later.
 - **A JSON flag** is an object in the fallback, as in `useFlag('search', { limit: 10 })`.
 
-The provider needs React 18 or 19, which nothing else in this package does. Without React, use `@gigadrive/sdk/flags/client`:
+The provider needs React 18 or 19, which nothing else in this package does, and a browser from 2020 or later. Without React, use `@gigadrive/sdk/flags/client`:
 
 ```ts
 import { createBrowserFlags } from '@gigadrive/sdk/flags/client';
@@ -528,6 +529,8 @@ if (flags.get('new-checkout', false)) showNewCheckout();
 flags.subscribe(render); // after each change
 flags.identify({ user: null }); // when somebody signs out
 ```
+
+Call it in the browser only. On a server, all requests would share the values of one visitor.
 
 #### Values from your own server
 

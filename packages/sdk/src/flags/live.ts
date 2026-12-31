@@ -120,7 +120,9 @@ const readAnswer = async (response: Response): Promise<Answer> => {
   if (response.ok && isRecord(body) && isRecord(body.values)) {
     return { kind: 'values', values: body.values as Record<string, FlagJson> as ClientFlagValues };
   }
-  const code = isRecord(body) && typeof body.code === 'string' ? body.code : '';
+  // A body that is too large is refused before anybody reads it.
+  const code =
+    response.status === 413 ? 'invalid_request' : isRecord(body) && typeof body.code === 'string' ? body.code : '';
   if (Object.prototype.hasOwnProperty.call(REFUSALS, code)) return { kind: 'refused', code };
   const seconds = Number(response.headers.get('retry-after') ?? 0);
   return { kind: 'failed', retryAfterMs: seconds > 0 ? Math.min(seconds * 1_000, MAX_RETRY_AFTER_MS) : 0 };
@@ -150,6 +152,8 @@ export class LiveFlags {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private failures = 0;
   private askedAt = 0;
+  /** The API said that nobody may ask before this time. That counts for every visitor. */
+  private notBefore = 0;
   private users = 0;
 
   constructor(
@@ -210,11 +214,39 @@ export class LiveFlags {
   private change(state: BrowserFlagsState): void {
     if (state === this.state) return;
     this.state = state;
-    for (const listener of [...this.listeners]) listener();
+    for (const listener of [...this.listeners]) {
+      try {
+        listener();
+      } catch (error) {
+        // The others and the next request do not depend on it.
+        console.error(error);
+      }
+    }
+  }
+
+  /** Without values so far, hooks go on with their fallbacks. Values from before stay as they are. */
+  private giveUp(): void {
+    if (!this.state.isReady) this.change(Object.freeze({ values: null, isReady: true }));
+  }
+
+  private retryIn(ms: number): void {
+    clearTimeout(this.retry);
+    this.retry = setTimeout(() => {
+      // Nobody needs new values in the background. Coming back asks again.
+      if (!isHidden()) this.load();
+      else this.askedAt = 0;
+    }, ms);
+    // On a server, waiting must not keep the process alive.
+    (this.retry as { unref?: () => void }).unref?.();
   }
 
   private load(): void {
     this.stop();
+    const pause = Math.min(this.notBefore - Date.now(), MAX_RETRY_AFTER_MS);
+    if (pause > 0) {
+      this.retryIn(pause);
+      return this.giveUp();
+    }
     const request = new AbortController();
     this.request = request;
     this.askedAt = Date.now();
@@ -236,15 +268,10 @@ export class LiveFlags {
       return this.change(Object.freeze({ values: null, isReady: true }));
     }
     const pause = RETRY_MS[Math.min(this.failures++, RETRY_MS.length - 1)];
-    // Not everybody at once after an outage.
-    const wait = Math.max(pause * (0.5 + Math.random()), answer.retryAfterMs);
-    this.retry = setTimeout(() => {
-      // Nobody needs new values in the background. Coming back asks again.
-      if (!isHidden()) this.load();
-      else this.askedAt = 0;
-    }, wait);
-    // Values from before stay as they are.
-    if (!this.state.isReady) this.change(Object.freeze({ values: null, isReady: true }));
+    this.notBefore = Date.now() + answer.retryAfterMs;
+    // Not everybody at once after an outage, or after a minute with too many requests.
+    this.retryIn(Math.max(pause * (0.5 + Math.random()), answer.retryAfterMs * (1 + Math.random())));
+    this.giveUp();
   }
 
   private async ask(request: AbortController): Promise<Answer> {
@@ -272,7 +299,8 @@ export class LiveFlags {
  * Reads flags in a browser, without React and without a server of your own. It gets values and never the rules, and only
  * those of flags that somebody made visible to browsers.
  *
- * Everybody can change values in their own browser. Check on the server what somebody may do.
+ * Everybody can change values in their own browser. Check on the server what somebody may do. Do not call it on a server:
+ * all requests there would share the values of one visitor.
  *
  * @example
  * const flags = createBrowserFlags({ clientKey: 'gdnet_pub_...', user: session.userId });
@@ -281,14 +309,15 @@ export class LiveFlags {
  */
 export const createBrowserFlags = ({ clientKey, baseUrl, ...visitor }: BrowserFlagsOptions): BrowserFlags => {
   const live = new LiveFlags(clientKey, baseUrl, visitorId(visitor));
+  const waiting = new Set<() => void>();
+  let isClosed = false;
+  const letGo = (): void => {
+    if (!live.state.isReady && !isClosed) return;
+    for (const resolve of waiting) resolve();
+    waiting.clear();
+  };
+  live.subscribe(letGo);
   const stop = live.start();
-  let close = (): void => undefined;
-  const closed = new Promise<void>((resolve) => {
-    close = () => {
-      stop();
-      resolve();
-    };
-  });
   return {
     get: ((key: string, fallback: unknown) =>
       live.state.values ? valueOf(live.state.values, key, fallback, NOT_VISIBLE) : fallback) as BrowserFlags['get'],
@@ -297,18 +326,15 @@ export const createBrowserFlags = ({ clientKey, baseUrl, ...visitor }: BrowserFl
     },
     ready: () =>
       new Promise((resolve) => {
-        if (live.state.isReady) return resolve();
-        const end = live.subscribe(() => {
-          if (live.state.isReady) finish();
-        });
-        const finish = () => {
-          end();
-          resolve();
-        };
-        void closed.then(finish);
+        waiting.add(resolve);
+        letGo();
       }),
     identify: (next) => live.identify(visitorId(next)),
     subscribe: live.subscribe,
-    close,
+    close: () => {
+      isClosed = true;
+      stop();
+      letGo();
+    },
   };
 };

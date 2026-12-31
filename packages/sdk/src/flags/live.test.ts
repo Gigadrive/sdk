@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, createElement, StrictMode, useState, type ReactNode } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
+import { act, createElement, StrictMode, useEffect, useState, type ReactNode } from 'react';
+import { createRoot, hydrateRoot, type Root } from 'react-dom/client';
 import { renderToString } from 'react-dom/server.node';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as LiveEntry from './live-entry';
@@ -221,6 +221,63 @@ describe('createBrowserFlags', () => {
     expect(flags.get('new-checkout', false)).toBe(true);
   });
 
+  it('asks for nobody before the time that the API named', async () => {
+    api.answer = () => refusal(429, 'rate_limited', { 'retry-after': '60' });
+    const flags = open();
+    await flags.ready();
+    window.dispatchEvent(new Event('online'));
+    flags.identify({ user: 'ben' });
+    // Ben gets the fallbacks at once, and not a page that waits for a minute.
+    await flags.ready();
+    expect(flags.state).toEqual({ values: null, isReady: true });
+    await pass(60 * SECOND - 1);
+    expect(api.asked).toHaveLength(1);
+    api.answer = undefined;
+    await pass(1);
+    expect(api.asked.map(({ body }) => body.units.user)).toEqual(['ann', 'ben']);
+    expect(flags.get('theme', 'plain')).toBe('light');
+  });
+
+  it('does not come back together with everybody else who was refused', async () => {
+    api.answer = () => refusal(429, 'rate_limited', { 'retry-after': '60' });
+    for (const random of [0, 0.25, 0.75]) {
+      vi.mocked(Math.random).mockReturnValue(random);
+      open();
+      await pass(0);
+    }
+    const requests: number[] = [];
+    for (const seconds of [60, 15, 30]) {
+      await pass(seconds * SECOND);
+      requests.push(api.asked.length);
+    }
+    expect(requests).toEqual([4, 5, 6]);
+  });
+
+  it('loads for the next visitor even when a listener fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const flags = open();
+    await flags.ready();
+    const other = vi.fn();
+    flags.subscribe(() => {
+      throw new Error('a bug of the page');
+    });
+    flags.subscribe(other);
+    flags.identify({ user: 'ben' });
+    await flags.ready();
+    expect(flags.get('theme', 'plain')).toBe('light');
+    expect(other).toHaveBeenCalledTimes(2);
+    expect(error).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not repeat a request that is too large', async () => {
+    api.answer = () => Response.json({ error: 'payload_too_large' }, { status: 413 });
+    const flags = open();
+    await flags.ready();
+    await pass(3_600 * SECOND);
+    expect(api.asked).toHaveLength(1);
+    expect(warn.mock.calls.flat()).toEqual([expect.stringContaining('did not accept the user')]);
+  });
+
   it.each(['invalid_client_key', 'access_not_granted', 'invalid_request'])(
     'drops the values after %s, says why once, and does not ask again by itself',
     async (code) => {
@@ -270,7 +327,7 @@ describe('FlagsProvider with a user', () => {
     seen.push(shown);
     return shown;
   };
-  const show = (props: ReactEntry.BrowserFlagsProviderProps, wrap = (node: ReactNode) => node) =>
+  const show = (props: ReactEntry.FlagsProviderProps, wrap = (node: ReactNode) => node) =>
     act(async () => root.render(wrap(createElement(react.FlagsProvider, props, createElement(Page)))));
 
   beforeEach(() => {
@@ -315,6 +372,41 @@ describe('FlagsProvider with a user', () => {
     expect(new Set(seen)).toEqual(new Set(['false false']));
     await act(async () => late.release(0));
     expect(container.textContent).toBe('false true');
+  });
+
+  it('waits for the values of a server that are not there yet, without a request or a new page', async () => {
+    vi.stubEnv('NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY', KEY);
+    const mounted = vi.fn();
+    const Child = () => {
+      useEffect(mounted, []);
+      return createElement(Page);
+    };
+    const render = (values?: Record<string, boolean>) =>
+      act(async () =>
+        root.render(
+          createElement(react.FlagsProvider, { values } as ReactEntry.ServerFlagsProviderProps, createElement(Child))
+        )
+      );
+    await render();
+    expect(container.textContent).toBe('false true');
+    await render({ 'new-checkout': true });
+    expect(container.textContent).toBe('true true');
+    expect(mounted).toHaveBeenCalledTimes(1);
+    expect(api.asked).toEqual([]);
+  });
+
+  it('takes over the page that a server rendered', async () => {
+    const page = createElement(react.FlagsProvider, { clientKey: KEY, user: 'ann' }, createElement(Page));
+    const problem = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const rendered = document.createElement('div');
+    rendered.innerHTML = renderToString(page);
+    let hydrated: Root | undefined;
+    await act(async () => {
+      hydrated = hydrateRoot(rendered, page);
+    });
+    expect(rendered.textContent).toBe('true true');
+    expect(problem).not.toHaveBeenCalled();
+    act(() => hydrated?.unmount());
   });
 
   it('does not ask again for a render with the same visitor', async () => {
