@@ -642,6 +642,9 @@ export interface FlagAccess {
   grantedAt: string | null;
 }
 
+/** What to change about the access of the Functions. What you leave out stays as it is, but name at least one. */
+export type SetFlagAccessInput = { functions: boolean; reports?: boolean } | { functions?: boolean; reports: boolean };
+
 /** A key that reads the flags of one environment. */
 export interface FlagKey {
   id: string;
@@ -1054,10 +1057,7 @@ export class FlagsResource extends BaseResource {
    * may not read. What you leave out stays as it is. Only owners and admins can
    * do this.
    */
-  async setAccess(
-    access: { functions?: boolean; reports?: boolean },
-    options: FlagEnvironmentOptions
-  ): Promise<FlagAccess> {
+  async setAccess(access: SetFlagAccessInput, options: FlagEnvironmentOptions): Promise<FlagAccess> {
     return this.httpClient.put(`${this.environment(options)}/flag-access`, access);
   }
 

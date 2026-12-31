@@ -239,6 +239,7 @@ export type {
   RollbackFlagInput,
   SaveFlagDraftInput,
   SaveFlagSegmentInput,
+  SetFlagAccessInput,
   StartFlagScheduleInput,
   UpdateFlagExperimentInput,
   UpdateFlagInput,
