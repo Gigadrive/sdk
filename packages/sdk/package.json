@@ -32,6 +32,11 @@
       "require": "./dist/flags/index.js",
       "import": "./dist/flags/index.mjs"
     },
+    "./flags/client": {
+      "types": "./dist/flags/client.d.ts",
+      "require": "./dist/flags/client.js",
+      "import": "./dist/flags/client.mjs"
+    },
     "./flags/evaluator": {
       "types": "./dist/flags/evaluator.d.ts",
       "require": "./dist/flags/evaluator.js",

@@ -491,7 +491,47 @@ It needs version 1.23 or later of `@openfeature/server-sdk`, and Node.js 20.
 
 ### Flags in the browser
 
-A browser gets the values that your server decided, and nothing else. List the flags that it may know in `clientFlags`, with their fallbacks. `forClient()` decides these for one request, and nothing about any other flag leaves the server:
+`FlagsProvider` and `useFlag` from `@gigadrive/sdk/flags/react` need no server of yours. Turn on **Visible to browsers** for a flag, copy the client key from the **Access** page of your feature flags, and say who is using the page:
+
+```tsx
+'use client';
+
+import { FlagsProvider, useFlag } from '@gigadrive/sdk/flags/react';
+
+export const App = ({ user }) => (
+  <FlagsProvider clientKey="gdnet_pub_..." user={user?.id}>
+    <Checkout />
+  </FlagsProvider>
+);
+
+const Checkout = () => (useFlag('new-checkout', false) ? <NewCheckout /> : <OldCheckout />);
+```
+
+A Next.js app that Gigadrive Network builds can leave out `clientKey`, because the build sets `NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY`.
+
+- **What the browser gets.** `useFlag` makes no request itself. The provider asks Gigadrive once for the values of all visible flags. Rules, segments and the names of other flags never leave Gigadrive.
+- **The client key is no secret.** It is in your page, and it only gives the values of visible flags. Everybody can change what their browser asks for or shows, so a flag never decides what somebody may do. Check that on your server, and do not put anything into a visible flag that only some people may know.
+- **While the values load,** hooks return their fallbacks. `useFlagsReady()` tells you when that is over, so that you can show a placeholder until then.
+- **Who it is.** Pass `user`, `organization` and `attributes` that your rules use, as opaque IDs and without names or email addresses. When they change, the values of the user before are gone at once. For a percentage of people who are not signed in, pass a stable ID that you keep for them, for example in a cookie.
+- **Freshness.** Values are loaded again when somebody comes back to the page and they are older than a minute. When Gigadrive cannot be reached, the page keeps what it has and tries again later.
+- **A JSON flag** is an object in the fallback, as in `useFlag('search', { limit: 10 })`.
+
+The provider needs React 18 or 19, which nothing else in this package does. Without React, use `@gigadrive/sdk/flags/client`:
+
+```ts
+import { createBrowserFlags } from '@gigadrive/sdk/flags/client';
+
+const flags = createBrowserFlags({ clientKey: 'gdnet_pub_...', user: user.id });
+await flags.ready();
+if (flags.get('new-checkout', false)) showNewCheckout();
+
+flags.subscribe(render); // after each change
+flags.identify({ user: null }); // when somebody signs out
+```
+
+#### Values from your own server
+
+If your pages are rendered on a server, that server can decide the flags. The first render then shows the right variation, and the browser makes no request. Nobody can ask for the values of somebody else either. List the flags that the browser may know in `clientFlags`, with their fallbacks. `forClient()` decides these for one request, and nothing about any other flag leaves the server:
 
 ```ts
 // lib/flags.ts
@@ -500,7 +540,7 @@ import { createFlags } from '@gigadrive/sdk/flags';
 export const flags = createFlags({ clientFlags: { 'new-checkout': false, theme: 'light' } });
 ```
 
-`FlagsProvider` and `useFlag` from `@gigadrive/sdk/flags/react` hand the values to your components. They need React 18 or 19, which nothing else in this package does. The first render in the browser shows the same as the server did. In Next.js:
+Pass the result as `values`, instead of a key and a user. `useFlag` stays the same. In Next.js:
 
 ```tsx
 // app/checkout/page.tsx
@@ -517,21 +557,11 @@ export default async function Page() {
 }
 ```
 
-```tsx
-// app/checkout/checkout.tsx
-'use client';
-
-import { useFlag } from '@gigadrive/sdk/flags/react';
-
-export const Checkout = () => (useFlag('new-checkout', false) ? <NewCheckout /> : <OldCheckout />);
-```
-
 - **Check again on the server.** Everybody can change values in their own browser. A Server Action or route that a flag protects has to decide it itself, from the session.
 - **Different lists.** For a part of your app that may know other flags, call `createFlags` again with its own list. Both share the rules. A provider inside another one replaces its values, so list every flag that the components below it use.
 - **Never share the page.** It belongs to one user, so keep it out of a CDN, `use cache` and static rendering.
-- **A JSON flag** is an object in the fallback, as in `useFlag('search', { limit: 10 })`. Its whole value is in the page, so do not put anything in it that only the server may know.
 - **When somebody signs in, signs out or switches the organization,** render the provider anew. A provider in a layout of Next.js keeps its values during navigation, so call `revalidatePath('/', 'layout')` in the Server Action that changes the session.
-- **An app without a server render** can load the values from a route of yours that returns `forClient()`, with `Cache-Control: private, no-store`. Pass the promise as `values`, and a new one for each user. Handle its rejection where you create it. Components have their fallbacks until it arrives, and never the values of the user before.
+- **A promise** also works as `values`. Handle its rejection where you create it. Components have their fallbacks until it arrives, and never the values of the user before.
 
 Without React, put the object into your page the way your framework passes data. If you write it into a `<script>` yourself, escape it: `JSON.stringify(values).replaceAll('<', '\\u003c')`.
 

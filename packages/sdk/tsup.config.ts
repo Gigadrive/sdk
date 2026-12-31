@@ -54,6 +54,13 @@ export default [
     format: ['cjs', 'esm'],
     entry: { 'flags/react': 'src/flags/react.ts' },
   },
+  // Reads flags in a browser without a server. It needs nothing but `fetch`.
+  {
+    ...tsupDefaults,
+    clean: false,
+    format: ['cjs', 'esm'],
+    entry: { 'flags/client': 'src/flags/live-entry.ts' },
+  },
   // The provider for OpenFeature, which needs the optional `@openfeature/server-sdk` peer.
   {
     ...tsupDefaults,

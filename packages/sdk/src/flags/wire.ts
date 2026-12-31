@@ -684,8 +684,8 @@ const decodeWithPauses = async (
 
 /**
  * The same as {@link decodeFlagSnapshot}, for a server that answers requests at the same time. Thousands of flags take
- * long enough to hold up the others, so it stops for them every few milliseconds. After half a second of waiting for others, it finishes in one go. Do not
- * change `value` until it is done.
+ * long enough to hold up the others, so it stops for them every few milliseconds. After half a second of waiting for
+ * others, it finishes in one go. Do not change `value` until it is done.
  *
  * @param value - The parsed JSON value.
  * @returns The snapshot, or the first problem found. Rejects only when `signal` ends the check.
