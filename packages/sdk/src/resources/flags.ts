@@ -619,6 +619,19 @@ export interface FlagSegmentSummary {
   createdAt: string;
 }
 
+/** A segment in a list, with the flags that use it. */
+export interface FlagSegmentListItem extends FlagSegmentSummary {
+  /**
+   * The first 100 uses by the key of the flag. A flag is here several times when its live rules and its draft use the
+   * segment, or several versions of it.
+   */
+  usedBy: { key: string; version: number; source: 'live' | 'draft' }[];
+  /** How many flags use the segment, live or in a draft. */
+  flagCount: number;
+  /** How many of these flags use an older version of it. */
+  outdatedFlagCount: number;
+}
+
 /** A segment with its conditions. All of them have to match. */
 export interface FlagSegment extends FlagSegmentSummary {
   conditions: FlagSegmentCondition[];
@@ -1003,15 +1016,11 @@ export class FlagsResource extends BaseResource {
     return this.httpClient.post(`${this.experiment(key, experimentId, options)}/archive`, experiment);
   }
 
-  /** Lists the newest version of every segment, with the flags that use one. */
+  /** Lists the newest version of every segment, with the first flags that use one and how many do. */
   async listSegments(
     query: FlagPageQuery,
     options: FlagEnvironmentOptions
-  ): Promise<
-    FlagPage<FlagSegmentSummary & { usedBy: { key: string; version: number; source: 'live' | 'draft' }[] }> & {
-      generation: string;
-    }
-  > {
+  ): Promise<FlagPage<FlagSegmentListItem> & { generation: string }> {
     return this.httpClient.get(`${this.environment(options)}/flag-segments`, { query: { ...query } });
   }
 
