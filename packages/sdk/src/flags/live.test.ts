@@ -164,6 +164,20 @@ describe('createBrowserFlags', () => {
     VALUES.ann.theme = 'dark';
   });
 
+  it('changes nothing when the same values come again', async () => {
+    const flags = open();
+    await flags.ready();
+    const changed = vi.fn();
+    flags.subscribe(changed);
+    const before = flags.get('search', { limit: 10 });
+    await pass(61 * SECOND);
+    see('visible');
+    await pass(0);
+    expect(api.asked).toHaveLength(2);
+    expect(changed).not.toHaveBeenCalled();
+    expect(flags.get('search', { limit: 10 })).toBe(before);
+  });
+
   it.each([
     ['the network fails', () => Promise.reject(new TypeError('Failed to fetch'))],
     ['the API is overloaded', () => refusal(503, 'temporarily_unavailable')],
@@ -443,6 +457,28 @@ describe('FlagsProvider with a user', () => {
     });
     expect(rendered.textContent).toBe('true true');
     expect(problem).not.toHaveBeenCalled();
+    act(() => hydrated?.unmount());
+  });
+
+  it.each([
+    ['the server', KEY, ''],
+    ['the browser', '', KEY],
+  ])('takes over the page when only %s has the key of the build', async (_, onServer, inBrowser) => {
+    const page = createElement(react.FlagsProvider, { user: 'ann' }, createElement('p', null, createElement(Page)));
+    const problems: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args) => void problems.push(args));
+    const rendered = document.createElement('div');
+    vi.stubEnv('NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY', onServer);
+    rendered.innerHTML = renderToString(page);
+    const text = rendered.querySelector('p');
+    vi.stubEnv('NEXT_PUBLIC_GIGADRIVE_FLAGS_KEY', inBrowser);
+    let hydrated: Root | undefined;
+    await act(async () => {
+      hydrated = hydrateRoot(rendered, page, { onRecoverableError: (error) => problems.push(error) });
+    });
+    expect(rendered.querySelector('p')).toBe(text);
+    expect(text?.textContent).toBe(inBrowser ? 'true true' : 'false true');
+    expect(problems).toEqual([]);
     act(() => hydrated?.unmount());
   });
 

@@ -155,6 +155,13 @@ describe('values that a browser loads', () => {
     await mine.fail();
     expect(container.textContent).toBe(NEITHER);
   });
+
+  it('are the fallbacks when whoever loads them caught the failure and has nothing', async () => {
+    // SAFETY: `fetch(...).then((r) => r.json()).catch(console.error)` has this type and brings `undefined`.
+    const values = Promise.resolve(undefined) as Promise<unknown> as Promise<ClientFlagValues>;
+    await show(page(values));
+    expect(container.textContent).toBe(NEITHER);
+  });
 });
 
 describe('a flag without a value', () => {

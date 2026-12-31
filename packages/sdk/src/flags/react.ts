@@ -52,6 +52,8 @@ const getLoading = (): State => LOADING;
 const getNothing = (): State => NOTHING;
 const never = (): (() => void) => () => undefined;
 const NO_PROVIDER: Store = { subscribe: never, read: getNothing, readFirst: getNothing, whyMissing: '' };
+/** The build key can be missing on only one side, so a page looks the same at first with and without one. */
+const NO_KEY: Store = { ...NO_PROVIDER, readFirst: getLoading };
 
 /**
  * The context of this copy of React. An app can load this file twice, as an ES module and as CommonJS, and the
@@ -77,7 +79,7 @@ const isPromise = (values: ServerFlagsProviderProps['values']): values is Promis
 export interface ServerFlagsProviderProps {
   /**
    * What `forClient()` returned on the server. Hooks return their fallbacks for `null`, and while a promise is
-   * pending or after it failed. Another promise replaces the one before at once, and what that one still brings is
+   * pending or after it failed. Only a promise counts as loading for `useFlagsReady()`. Another promise replaces the one before at once, and what that one still brings is
    * ignored. Keep the promise between renders, for example with `useMemo`. If it can fail, handle that where you create
    * it: a page that is rendered on a server never waits for it.
    */
@@ -106,9 +108,10 @@ const serverStore = (passed: ServerFlagsProviderProps['values']): Store & { star
   const listeners = new Set<() => void>();
   const first: State = isPromise(passed) ? LOADING : { values: passed, isReady: true };
   let state = first;
-  const arrive = (values: ClientValues | null) => {
+  // A `catch` that only logs makes a promise bring `undefined`.
+  const arrive = (values: ClientValues | null | undefined) => {
     if (state !== LOADING) return;
-    state = { values, isReady: true };
+    state = { values: values ?? null, isReady: true };
     for (const listener of [...listeners]) listener();
   };
   return {
@@ -158,7 +161,7 @@ function BrowserValues({ clientKey, baseUrl, children, ...visitor }: BrowserFlag
     return undefined;
   }, [live, key]);
   const store = useMemo((): Store => {
-    if (!key) return NO_PROVIDER;
+    if (!key) return NO_KEY;
     return {
       subscribe: live.subscribe,
       // `identify` runs after the first render for somebody else, which must not show the values of whoever was there.

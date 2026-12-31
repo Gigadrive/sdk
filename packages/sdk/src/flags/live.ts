@@ -261,6 +261,8 @@ export class LiveFlags {
   private settle(answer: Answer): void {
     if (answer.kind === 'values') {
       this.failures = 0;
+      // The same objects as before, so that a page which asks again only renders again when something is different.
+      if (JSON.stringify(answer.values) === JSON.stringify(this.state.values)) return;
       return this.change(Object.freeze({ values: answer.values, isReady: true }));
     }
     if (answer.kind === 'refused') {

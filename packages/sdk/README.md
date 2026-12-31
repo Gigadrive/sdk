@@ -534,7 +534,7 @@ Call it in the browser only. On a server, all requests would share the values of
 
 #### Values from your own server
 
-If your pages are rendered on a server, that server can decide the flags. The first render then shows the right variation, and the browser makes no request. Nobody can ask for the values of somebody else either. List the flags that the browser may know in `clientFlags`, with their fallbacks. `forClient()` decides these for one request, and nothing about any other flag leaves the server:
+If your pages are rendered on a server, that server can decide the flags. The first render then shows the right variation, and the browser makes no request. Nobody can ask for the values of somebody else either, as long as **Visible to browsers** is off for the flag. List the flags that the browser may know in `clientFlags`, with their fallbacks. `forClient()` decides these for one request, and nothing about any other flag leaves the server:
 
 ```ts
 // lib/flags.ts
