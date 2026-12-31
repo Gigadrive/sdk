@@ -641,12 +641,15 @@ const STEP_MS = 10;
 const WAIT_MS = 500;
 
 export interface FlagSnapshotCheckOptions {
-  /** Ends the check at the start or at the next pause. It then rejects with the reason of the signal. */
-  signal?: AbortSignal;
+  /**
+   * An `AbortSignal`, which ends the check at the start or at the next pause. It then rejects with the reason of the
+   * signal. Described by what it needs, because this file also works without the types of a browser or of Node.js.
+   */
+  signal?: { throwIfAborted(): void };
 }
 
 /** Works for a few milliseconds at a time. In between, everything runs that waits, such as other requests. */
-const createPauses = (signal: AbortSignal | undefined) => {
+const createPauses = (signal: FlagSnapshotCheckOptions['signal']) => {
   signal?.throwIfAborted();
   let since = performance.now();
   let left = WAIT_MS;
