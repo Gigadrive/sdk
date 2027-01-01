@@ -341,6 +341,9 @@ describe('FlagsResource', () => {
       const nan = imported('b', { rules: { ...rules, rollout: { basisPoints: Number.NaN } as never } });
       await expect(flags.import({ flags: [imported('a'), nan] }, where)).rejects.toThrow(/flag "b"/);
       await expect(flags.import({ flags: [imported('a'), imported('a')] }, where)).rejects.toThrow(ConfigurationError);
+      await expect(flags.import({ flags: [imported('a'), imported('newCheckout')] }, where)).rejects.toThrow(
+        /"newCheckout" cannot be the key/
+      );
       await expect(flags.import({ flags: [] }, where)).resolves.toEqual({ created: 0, published: 0, unchanged: 0 });
       expect(http.get).not.toHaveBeenCalled();
       expect(http.post).not.toHaveBeenCalled();

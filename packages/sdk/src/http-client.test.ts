@@ -183,6 +183,26 @@ describe('HttpClient', () => {
     });
   });
 
+  it.each([
+    [
+      { flag: 'search', path: 'rules[2].variation' },
+      { flag: 'search', path: 'rules[2].variation' },
+    ],
+    [
+      { flag: 'search', path: '' },
+      { flag: 'search', path: undefined },
+    ],
+    [{}, { flag: undefined, path: undefined }],
+  ])('should say which flag is the problem and where: %j', async (details, expected) => {
+    mockFetch.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'No.', code: 'invalid_rules', ...details }), { status: 400 })
+    );
+    const error = await createClient()
+      .get('/x')
+      .catch((thrown: unknown) => thrown);
+    expect(error).toMatchObject({ message: 'No.', status: 400, code: 'invalid_rules', ...expected });
+  });
+
   it('should send PUT request with JSON body', async () => {
     mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }));
 

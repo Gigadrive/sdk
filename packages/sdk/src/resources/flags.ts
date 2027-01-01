@@ -281,13 +281,14 @@ export interface ImportFlagsInput {
   /** Why they change, up to 500 characters. Do not name users here, because an erasure does not look here. */
   comment?: string;
   /**
-   * The `generation` that you loaded with the segments or rules of the environment. Name it if the rules come from
-   * Gigadrive, so that they cannot bring back an ID that somebody erased meanwhile. Without it, the call loads the newest.
+   * The `generation` that you loaded with the segments or rules of the environment, before you collected the flags. With
+   * it, the flags cannot bring back an ID that somebody erased meanwhile, also when you repeat the call. Without it, the
+   * call loads the newest one, for which the credential also needs the scope `network:flags:read`.
    */
   generation?: string;
 }
 
-/** What an import did. */
+/** What one call of an import did. */
 export interface FlagImport {
   /** Flags that the application did not have yet. */
   created: number;
@@ -743,6 +744,7 @@ const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): 
 /** What the API takes in one import: this many flags, and a little less than 10 MiB. */
 const IMPORTED_FLAGS = 500;
 const IMPORTED_BYTES = 8 * 1024 * 1024;
+const FLAG_KEY = /^[a-z0-9][a-z0-9._-]{0,99}$/;
 
 /**
  * The flags of an import in parts that each fit into one request. They are copies, because the later requests start long
@@ -760,6 +762,12 @@ const importParts = (flags: readonly ImportedFlag[]): ImportedFlag[][] => {
     } catch {
       throw new ConfigurationError(
         `The flag "${original.key}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+      );
+    }
+    // The API would refuse it only when the parts before are live, and name it by its place in the part.
+    if (!FLAG_KEY.test(flag.key)) {
+      throw new ConfigurationError(
+        `"${flag.key}" cannot be the key of a flag. A key has up to 100 lowercase letters, digits, dots, hyphens and underscores, and starts with a letter or digit.`
       );
     }
     if (keys.has(flag.key)) throw new ConfigurationError(`The import has the flag "${flag.key}" twice.`);
@@ -868,13 +876,16 @@ export class FlagsResource extends BaseResource {
   }
 
   /**
-   * Creates flags with their rules in one environment, for example to move from another tool. 500 of them go live
-   * together in one publication, and more in several, one after the other.
+   * Creates flags with their rules in one environment, for example to move from another tool. Up to 500 of them, or
+   * 8 MiB, go live together in one publication, and more in several, one after the other.
    *
    * It never replaces anything. A flag that the application has already only gets the rules, and only if none are live
    * yet. When it has another type, unit, other variations or other live rules, the call throws an `ApiError` with the
-   * status `409` that names it. What went live before that stays. Repeat the call to go on after an error, because flags
-   * that are live with the same rules stay as they are.
+   * status `409` and the key in `flag`. What went live before that stays. Repeat the call to go on after an error,
+   * because flags that are live with the same rules stay as they are.
+   *
+   * With the code `stale_generation`, somebody may have erased an ID meanwhile. Remove that ID from your flags before you
+   * repeat the call with the new `generation`.
    */
   async import(input: ImportFlagsInput, options: FlagEnvironmentOptions): Promise<FlagImport> {
     const { comment } = input;

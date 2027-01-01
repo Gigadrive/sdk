@@ -104,13 +104,25 @@ export class ApiError extends GigadriveError {
    * `quota_exceeded`, or `other_organization` with `domain_in_use`.
    */
   readonly reason: string | undefined;
+  /** Key of the feature flag that the error is about, when the API names one. */
+  readonly flag: string | undefined;
+  /** Where in this flag the problem is, for example `rules[2].variation`. */
+  readonly path: string | undefined;
 
-  constructor(message: string, status: number, code?: string, reason?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    reason?: string,
+    { flag, path }: { flag?: string; path?: string } = {}
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.reason = reason;
+    this.flag = flag;
+    this.path = path;
   }
 }
 

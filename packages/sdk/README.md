@@ -619,7 +619,9 @@ const { created, published, unchanged } = await client.flags.import(
 );
 ```
 
-500 flags go live together in one publication, and more in several, one after the other. An import never replaces anything: a flag that you have already only gets the rules, and only if none are live yet. Otherwise the call fails with the status 409 and names the flag. After an error, repeat the call to go on. Flags that are live with the same rules stay as they are.
+Up to 500 flags, or 8 MiB, go live together in one publication, and more in several, one after the other. An import never replaces anything: a flag that you have already only gets the rules, and only if none are live yet. Otherwise the call fails with the status 409. The `flag` of the error is the key of the flag with the problem, and `path` is the place in it. After an error, repeat the call to go on. Flags that are live with the same rules stay as they are, and count as `unchanged`.
+
+If your rules name IDs of users or organizations, load the `generation` with `client.flags.listSegments({ limit: 1 }, { environmentId })` before you collect them, and pass it with every attempt. When somebody is erased meanwhile, the call then fails with the code `stale_generation` and does not bring the ID back. Remove it from your flags, and go on with the new `generation`.
 
 ### Evaluate a snapshot yourself
 
