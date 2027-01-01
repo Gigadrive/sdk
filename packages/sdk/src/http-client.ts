@@ -241,7 +241,7 @@ export class HttpClient {
     let message: string;
     let code: string | undefined;
     let reason: string | undefined;
-    const details: { flag?: string; path?: string } = {};
+    const details: { flag?: string; flagPath?: string } = {};
 
     try {
       const body = (await response.json()) as {
@@ -258,7 +258,7 @@ export class HttpClient {
         if (typeof body.reason === 'string') reason = body.reason;
         if (typeof body.flag === 'string') details.flag = body.flag;
         // Empty for the rules as a whole.
-        if (typeof body.path === 'string' && body.path !== '') details.path = body.path;
+        if (typeof body.path === 'string' && body.path !== '') details.flagPath = body.path;
       } else if (body.error && typeof body.error === 'object') {
         message = body.error.message ?? response.statusText;
         code = body.error.code;

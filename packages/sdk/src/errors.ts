@@ -107,14 +107,14 @@ export class ApiError extends GigadriveError {
   /** Key of the feature flag that the error is about, when the API names one. */
   readonly flag: string | undefined;
   /** Where in this flag the problem is, for example `rules[2].variation`. */
-  readonly path: string | undefined;
+  readonly flagPath: string | undefined;
 
   constructor(
     message: string,
     status: number,
     code?: string,
     reason?: string,
-    { flag, path }: { flag?: string; path?: string } = {}
+    { flag, flagPath }: { flag?: string; flagPath?: string } = {}
   ) {
     super(message);
     this.name = 'ApiError';
@@ -122,7 +122,7 @@ export class ApiError extends GigadriveError {
     this.code = code;
     this.reason = reason;
     this.flag = flag;
-    this.path = path;
+    this.flagPath = flagPath;
   }
 }
 
