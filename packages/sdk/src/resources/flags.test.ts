@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ConfigurationError } from '../errors';
+import { ApiError, ConfigurationError } from '../errors';
 import type { HttpClient } from '../http-client';
 import { paginate } from '../pagination';
 import { type FlagRules, FlagsResource, type FlagVariation, type ImportedFlag, type UpdateFlagInput } from './flags';
@@ -328,6 +328,26 @@ describe('FlagsResource', () => {
       expect(http.post).toHaveBeenCalledOnce();
     });
 
+    it('names the flag whose field the API cannot read, also in a later part', async () => {
+      const all = Array.from({ length: 1000 }, (_, index) => imported(`flag-${String(index)}`));
+      const refusals = [
+        ["Property 'flags.137.name': Expected no spaces around it", 'flag-637', 'name'],
+        ["Property 'flags.137.variations.0.id': Expected an ID", 'flag-637', 'variations.0.id'],
+        ["Property 'flags.137': Expected object", 'flag-637', undefined],
+        ["Property 'comment': Expected string", undefined, undefined],
+      ] as const;
+      for (const [message, flag, flagPath] of refusals) {
+        http.post
+          .mockResolvedValueOnce({ created: 500, published: 500, unchanged: 0 })
+          .mockRejectedValueOnce(new ApiError(message, 422, 'invalid_request'));
+        const call = flags.import({ generation: 'g1', flags: all }, where);
+        const error: unknown = await call.catch((thrown: unknown) => thrown);
+        expect(error).toBeInstanceOf(ApiError);
+        expect(error).toMatchObject({ status: 422, code: 'invalid_request', flag, flagPath });
+        expect((error as ApiError).message).toContain(flag ? `"${flag}": Expected` : message);
+      }
+    });
+
     it('sends the flags as they were when it was called', async () => {
       http.get.mockResolvedValue({ generation: 'g1' });
       const flag = imported('a', { rules: { ...rules, deny: ['ann'] } });
@@ -344,6 +364,8 @@ describe('FlagsResource', () => {
       await expect(flags.import({ flags: [imported('a'), imported('newCheckout')] }, where)).rejects.toThrow(
         /"newCheckout" cannot be the key/
       );
+      const unnamed = { ...imported('b'), key: undefined } as unknown as ImportedFlag;
+      await expect(flags.import({ flags: [imported('a'), unnamed] }, where)).rejects.toThrow(ConfigurationError);
       await expect(flags.import({ flags: [] }, where)).resolves.toEqual({ created: 0, published: 0, unchanged: 0 });
       expect(http.get).not.toHaveBeenCalled();
       expect(http.post).not.toHaveBeenCalled();

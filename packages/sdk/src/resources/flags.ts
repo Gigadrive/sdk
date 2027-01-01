@@ -1,4 +1,4 @@
-import { ConfigurationError } from '../errors';
+import { ApiError, ConfigurationError } from '../errors';
 import { jsonCopy, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
@@ -765,9 +765,10 @@ const importParts = (flags: readonly ImportedFlag[]): ImportedFlag[][] => {
       );
     }
     // The API would refuse it only when the parts before are live, and name it by its place in the part.
-    if (!FLAG_KEY.test(flag.key)) {
+    const key: unknown = flag.key;
+    if (typeof key !== 'string' || !FLAG_KEY.test(key)) {
       throw new ConfigurationError(
-        `"${flag.key}" cannot be the key of a flag. A key has up to 100 lowercase letters, digits, dots, hyphens and underscores, and starts with a letter or digit.`
+        `"${String(key)}" cannot be the key of a flag. A key has up to 100 lowercase letters, digits, dots, hyphens and underscores, and starts with a letter or digit.`
       );
     }
     if (keys.has(flag.key)) throw new ConfigurationError(`The import has the flag "${flag.key}" twice.`);
@@ -783,6 +784,16 @@ const importParts = (flags: readonly ImportedFlag[]): ImportedFlag[][] => {
     }
   }
   return parts;
+};
+
+/** The API names a field that it cannot read by the place of its flag in the request, which the caller does not know. */
+const withFlagKey = (error: unknown, flags: readonly ImportedFlag[]): unknown => {
+  if (!(error instanceof ApiError) || error.flag !== undefined) return error;
+  const [place, index, field] = /^Property 'flags\.(\d+)(?:\.([^']+))?'/.exec(error.message) ?? [];
+  const flag = flags[Number(index)]?.key;
+  if (place === undefined || flag === undefined) return error;
+  const message = `${field ? `Property '${field}' of the flag` : 'The flag'} "${flag}"${error.message.slice(place.length)}`;
+  return new ApiError(message, error.status, error.code, error.reason, { flag, flagPath: field });
 };
 
 /**
@@ -895,7 +906,11 @@ export class FlagsResource extends BaseResource {
     if (parts.length === 0) return done;
     const generation = input.generation ?? (await this.listSegments({ limit: 1 }, options)).generation;
     for (const flags of parts) {
-      const part = await this.httpClient.post<FlagImport>(`${path}/flags/import`, { generation, comment, flags });
+      const part = await this.httpClient
+        .post<FlagImport>(`${path}/flags/import`, { generation, comment, flags })
+        .catch((error: unknown) => {
+          throw withFlagKey(error, flags);
+        });
       done.created += part.created;
       done.published += part.published;
       done.unchanged += part.unchanged;
