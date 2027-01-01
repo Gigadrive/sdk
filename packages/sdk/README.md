@@ -592,6 +592,35 @@ if (rules) {
 }
 ```
 
+This brings flags along from another tool, with the rules that they get in one environment:
+
+```ts
+const { created, published, unchanged } = await client.flags.import(
+  {
+    flags: oldFlags.map(({ key, name, isOn }) => ({
+      key,
+      name,
+      type: 'boolean',
+      unit: 'user',
+      rules: {
+        state: 'on',
+        offVariation: 'off',
+        defaultVariation: isOn ? 'on' : 'off',
+        deny: [],
+        allow: [],
+        testGrants: [],
+        rules: [],
+        rollout: null,
+      },
+    })),
+    comment: 'From our old tool',
+  },
+  { environmentId }
+);
+```
+
+500 flags go live together in one publication, and more in several, one after the other. An import never replaces anything: a flag that you have already only gets the rules, and only if none are live yet. Otherwise the call fails with the status 409 and names the flag. After an error, repeat the call to go on. Flags that are live with the same rules stay as they are.
+
 ### Evaluate a snapshot yourself
 
 `@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in every runtime with Web Crypto: Node.js, edge runtimes and browsers. It needs no extra package.

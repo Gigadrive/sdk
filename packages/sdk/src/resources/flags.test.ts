@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfigurationError } from '../errors';
 import type { HttpClient } from '../http-client';
 import { paginate } from '../pagination';
-import { type FlagRules, FlagsResource, type FlagVariation, type UpdateFlagInput } from './flags';
+import { type FlagRules, FlagsResource, type FlagVariation, type ImportedFlag, type UpdateFlagInput } from './flags';
 
 const http = { get: vi.fn(), post: vi.fn(), put: vi.fn(), patch: vi.fn(), delete: vi.fn() };
 type Method = keyof typeof http;
@@ -280,6 +280,71 @@ describe('FlagsResource', () => {
       [`${one}/stop`, seen],
       [`${one}/archive`, seen],
     ]);
+  });
+
+  describe('import', () => {
+    const path = `${ENVIRONMENT}/flags/import`;
+    const imported = (key: string, more: Partial<ImportedFlag> = {}): ImportedFlag => ({
+      ...create,
+      key,
+      rules,
+      ...more,
+    });
+    const keysSent = () =>
+      http.post.mock.calls.map(([, body]) => (body as { flags: ImportedFlag[] }).flags.map(({ key }) => key));
+
+    it('sends any number of flags in parts, one after the other, and adds up what happened', async () => {
+      const keys = Array.from({ length: 1001 }, (_, index) => `flag-${String(index)}`);
+      http.get.mockResolvedValue({ items: [], nextCursor: null, generation: 'g7' });
+      let running = 0;
+      http.post.mockImplementation(async (_path, { flags: sent }: { flags: ImportedFlag[] }) => {
+        expect((running += 1)).toBe(1);
+        await Promise.resolve();
+        running -= 1;
+        return { created: sent.length - 1, published: sent.length, unchanged: 1 };
+      });
+      const input = { comment: 'From our old tool', flags: keys.map((key) => imported(key)) };
+      await expect(flags.import(input, where)).resolves.toEqual({ created: 998, published: 1001, unchanged: 3 });
+      expect(http.get.mock.calls).toEqual([[`${ENVIRONMENT}/flag-segments`, { query: { limit: 1 } }]]);
+      expect(http.post.mock.calls.map(([to]) => to)).toEqual([path, path, path]);
+      expect(http.post.mock.calls[0]?.[1]).toMatchObject({ generation: 'g7', comment: 'From our old tool' });
+      expect(keysSent()).toEqual([keys.slice(0, 500), keys.slice(500, 1000), keys.slice(1000)]);
+    });
+
+    it('starts another part before a request gets too large', async () => {
+      const description = 'ü'.repeat(1.5 * 1024 * 1024);
+      await flags.import(
+        { generation: 'g1', flags: ['a', 'b', 'c'].map((key) => imported(key, { description })) },
+        where
+      );
+      expect(http.get).not.toHaveBeenCalled();
+      expect(keysSent()).toEqual([['a', 'b'], ['c']]);
+    });
+
+    it('stops at the first part that fails', async () => {
+      http.post.mockRejectedValue(new Error('no'));
+      const all = Array.from({ length: 501 }, (_, index) => imported(`flag-${String(index)}`));
+      await expect(flags.import({ generation: 'g1', flags: all }, where)).rejects.toThrow('no');
+      expect(http.post).toHaveBeenCalledOnce();
+    });
+
+    it('sends the flags as they were when it was called', async () => {
+      http.get.mockResolvedValue({ generation: 'g1' });
+      const flag = imported('a', { rules: { ...rules, deny: ['ann'] } });
+      const call = flags.import({ flags: [flag] }, where);
+      flag.rules.deny.push('ben');
+      await call;
+      expect(http.post.mock.lastCall?.[1]).toMatchObject({ flags: [{ key: 'a', rules: { deny: ['ann'] } }] });
+    });
+
+    it('asks nothing for mistakes that it can see, or for no flags', async () => {
+      const nan = imported('b', { rules: { ...rules, rollout: { basisPoints: Number.NaN } as never } });
+      await expect(flags.import({ flags: [imported('a'), nan] }, where)).rejects.toThrow(/flag "b"/);
+      await expect(flags.import({ flags: [imported('a'), imported('a')] }, where)).rejects.toThrow(ConfigurationError);
+      await expect(flags.import({ flags: [] }, where)).resolves.toEqual({ created: 0, published: 0, unchanged: 0 });
+      expect(http.get).not.toHaveBeenCalled();
+      expect(http.post).not.toHaveBeenCalled();
+    });
   });
 
   it('goes through all pages, also when the last one names no cursor with null', async () => {
