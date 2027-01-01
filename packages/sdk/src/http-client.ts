@@ -241,18 +241,24 @@ export class HttpClient {
     let message: string;
     let code: string | undefined;
     let reason: string | undefined;
+    const details: { flag?: string; flagPath?: string } = {};
 
     try {
       const body = (await response.json()) as {
         error?: string | { message?: string; code?: string };
         code?: unknown;
         reason?: unknown;
+        flag?: unknown;
+        path?: unknown;
       };
       if (typeof body.error === 'string') {
         message = body.error;
         // Some endpoints (custom domains) send a stable code, and sometimes a reason, next to the message.
         if (typeof body.code === 'string') code = body.code;
         if (typeof body.reason === 'string') reason = body.reason;
+        if (typeof body.flag === 'string') details.flag = body.flag;
+        // Empty for the rules as a whole.
+        if (typeof body.path === 'string' && body.path !== '') details.flagPath = body.path;
       } else if (body.error && typeof body.error === 'object') {
         message = body.error.message ?? response.statusText;
         code = body.error.code;
@@ -263,7 +269,7 @@ export class HttpClient {
       message = response.statusText;
     }
 
-    return new ApiError(message, response.status, code, reason);
+    return new ApiError(message, response.status, code, reason, details);
   }
 
   private buildUrl(path: string, query?: Record<string, QueryValue>): string {

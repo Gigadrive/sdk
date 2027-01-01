@@ -592,6 +592,37 @@ if (rules) {
 }
 ```
 
+This brings flags along from another tool, with the rules that they get in one environment:
+
+```ts
+const { created, published, unchanged } = await client.flags.import(
+  {
+    flags: oldFlags.map(({ key, name, isOn }) => ({
+      key,
+      name,
+      type: 'boolean',
+      unit: 'user',
+      rules: {
+        state: 'on',
+        offVariation: 'off',
+        defaultVariation: isOn ? 'on' : 'off',
+        deny: [],
+        allow: [],
+        testGrants: [],
+        rules: [],
+        rollout: null,
+      },
+    })),
+    comment: 'From our old tool',
+  },
+  { environmentId }
+);
+```
+
+Up to 500 flags, or 8 MiB, go live together in one publication, and more in several, one after the other. An import never replaces anything: a flag that you have already only gets the rules, and only if none are live yet. Otherwise the call fails with the status 409. The `flag` of the error is the key of the flag with the problem, and `flagPath` is the place in it. After an error, repeat the call to go on. Flags that are live with the same rules stay as they are, and count as `unchanged`.
+
+If your rules name IDs of users or organizations, load the `generation` with `client.flags.listSegments({ limit: 1 }, { environmentId })` before you collect them, and pass it with every attempt. When somebody is erased meanwhile, the call then fails with the code `stale_generation` and does not bring the ID back. Remove it from your flags, and go on with the new `generation`.
+
 ### Evaluate a snapshot yourself
 
 `@gigadrive/sdk/flags/evaluator` decides feature flags from a snapshot you already have. It is a pure function: it makes no request, reads no credentials or clock, and gives the same answer in every runtime with Web Crypto: Node.js, edge runtimes and browsers. It needs no extra package.

@@ -1,4 +1,4 @@
-import { ConfigurationError } from '../errors';
+import { ApiError, ConfigurationError } from '../errors';
 import { jsonCopy, type FlagValue } from '../flags/json';
 import type { FlagAttribute, FlagUnitKind } from '../flags/wire';
 import type { HttpClient } from '../http-client';
@@ -267,6 +267,35 @@ export interface FlagPublication {
   snapshotRevision: number;
   /** Whether this is the answer to an earlier call with the same `idempotencyKey`. */
   replayed: boolean;
+}
+
+/** A flag to bring along, with the rules that it gets in the environment. */
+export interface ImportedFlag extends CreateFlagInput {
+  rules: FlagRules;
+}
+
+/** The flags of an import. */
+export interface ImportFlagsInput {
+  /** Any number, each key once. */
+  flags: ImportedFlag[];
+  /** Why they change, up to 500 characters. Do not name users here, because an erasure does not look here. */
+  comment?: string;
+  /**
+   * The `generation` that you loaded with the segments or rules of the environment, before you collected the flags. With
+   * it, the flags cannot bring back an ID that somebody erased meanwhile, also when you repeat the call. Without it, the
+   * call loads the newest one, for which the credential also needs the scope `network:flags:read`.
+   */
+  generation?: string;
+}
+
+/** What one call of an import did. */
+export interface FlagImport {
+  /** Flags that the application did not have yet. */
+  created: number;
+  /** Flags whose rules went live. */
+  published: number;
+  /** Flags that were live with the same rules already. */
+  unchanged: number;
 }
 
 /** Rules to try out, and whom to decide for. */
@@ -712,6 +741,63 @@ const checked = <Input extends { variations?: FlagVariation[] }>(input: Input): 
   return copy;
 };
 
+/** What the API takes in one import: this many flags, and a little less than 10 MiB. */
+const IMPORTED_FLAGS = 500;
+const IMPORTED_BYTES = 8 * 1024 * 1024;
+const FLAG_KEY = /^[a-z0-9][a-z0-9._-]{0,99}$/;
+
+/**
+ * The flags of an import in parts that each fit into one request. They are copies, because the later requests start long
+ * after the call.
+ */
+const importParts = (flags: readonly ImportedFlag[]): ImportedFlag[][] => {
+  const encoder = new TextEncoder();
+  const keys = new Set<string>();
+  const parts: ImportedFlag[][] = [];
+  let bytes = 0;
+  for (const original of flags) {
+    let flag: ImportedFlag;
+    try {
+      flag = jsonCopy(original) as ImportedFlag;
+    } catch {
+      throw new ConfigurationError(
+        `The flag "${original.key}" has to be JSON. NaN, Infinity, dates and undefined entries are not.`
+      );
+    }
+    // The API would refuse it only when the parts before are live, and name it by its place in the part.
+    const key: unknown = flag.key;
+    if (typeof key !== 'string' || !FLAG_KEY.test(key)) {
+      throw new ConfigurationError(
+        `"${String(key)}" cannot be the key of a flag. A key has up to 100 lowercase letters, digits, dots, hyphens and underscores, and starts with a letter or digit.`
+      );
+    }
+    if (keys.has(flag.key)) throw new ConfigurationError(`The import has the flag "${flag.key}" twice.`);
+    keys.add(flag.key);
+    const size = encoder.encode(JSON.stringify(flag)).length;
+    const part = parts.at(-1);
+    if (part && part.length < IMPORTED_FLAGS && bytes + size <= IMPORTED_BYTES) {
+      part.push(flag);
+      bytes += size;
+    } else {
+      parts.push([flag]);
+      bytes = size;
+    }
+  }
+  return parts;
+};
+
+/** The API names a field that it cannot read by the place of its flag in the request, which the caller does not know. */
+const withFlagKey = (error: unknown, flags: readonly ImportedFlag[]): unknown => {
+  if (!(error instanceof ApiError) || error.flag !== undefined) return error;
+  const [place, index, dotted] = /^Property 'flags\.(\d+)(?:\.([^']+))?'/.exec(error.message) ?? [];
+  const flag = flags[Number(index)]?.key;
+  if (place === undefined || flag === undefined) return error;
+  // As in every other `flagPath`: `variations[0].id`.
+  const field = dotted?.replace(/\.(\d+)(?=\.|$)/g, '[$1]');
+  const message = `${field ? `Property '${field}' of the flag` : 'The flag'} "${flag}"${error.message.slice(place.length)}`;
+  return new ApiError(message, error.status, error.code, error.reason, { flag, flagPath: field });
+};
+
 /**
  * Feature flags over REST: define flags, publish rules, and manage segments,
  * schedules, experiments and keys.
@@ -800,6 +886,38 @@ export class FlagsResource extends BaseResource {
   /** Replaces the rules of a flag in one environment. Running code picks them up without a deployment. */
   async publish(key: string, input: PublishFlagInput, options: FlagEnvironmentOptions): Promise<FlagPublication> {
     return this.httpClient.post(`${this.rules(key, options)}/publish`, input);
+  }
+
+  /**
+   * Creates flags with their rules in one environment, for example to move from another tool. Up to 500 of them, or
+   * 8 MiB, go live together in one publication, and more in several, one after the other.
+   *
+   * It never replaces anything. A flag that the application has already only gets the rules, and only if none are live
+   * yet. When it has another type, unit, other variations or other live rules, the call throws an `ApiError` with the
+   * status `409` and the key in `flag`. What went live before that stays. Repeat the call to go on after an error,
+   * because flags that are live with the same rules stay as they are.
+   *
+   * With the code `stale_generation`, somebody may have erased an ID meanwhile. Remove that ID from your flags before you
+   * repeat the call with the new `generation`.
+   */
+  async import(input: ImportFlagsInput, options: FlagEnvironmentOptions): Promise<FlagImport> {
+    const { comment } = input;
+    const parts = importParts(input.flags);
+    const path = this.environment(options);
+    const done: FlagImport = { created: 0, published: 0, unchanged: 0 };
+    if (parts.length === 0) return done;
+    const generation = input.generation ?? (await this.listSegments({ limit: 1 }, options)).generation;
+    for (const flags of parts) {
+      const part = await this.httpClient
+        .post<FlagImport>(`${path}/flags/import`, { generation, comment, flags })
+        .catch((error: unknown) => {
+          throw withFlagKey(error, flags);
+        });
+      done.created += part.created;
+      done.published += part.published;
+      done.unchanged += part.unchanged;
+    }
+    return done;
   }
 
   /** Checks rules as {@link publish} would and keeps them without changing what your code gets. */
