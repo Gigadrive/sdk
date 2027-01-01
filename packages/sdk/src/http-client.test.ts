@@ -186,13 +186,13 @@ describe('HttpClient', () => {
   it.each([
     [
       { flag: 'search', path: 'rules[2].variation' },
-      { flag: 'search', path: 'rules[2].variation' },
+      { flag: 'search', flagPath: 'rules[2].variation' },
     ],
     [
       { flag: 'search', path: '' },
-      { flag: 'search', path: undefined },
+      { flag: 'search', flagPath: undefined },
     ],
-    [{}, { flag: undefined, path: undefined }],
+    [{}, { flag: undefined, flagPath: undefined }],
   ])('should say which flag is the problem and where: %j', async (details, expected) => {
     mockFetch.mockResolvedValueOnce(
       new Response(JSON.stringify({ error: 'No.', code: 'invalid_rules', ...details }), { status: 400 })
