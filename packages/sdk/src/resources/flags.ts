@@ -789,9 +789,11 @@ const importParts = (flags: readonly ImportedFlag[]): ImportedFlag[][] => {
 /** The API names a field that it cannot read by the place of its flag in the request, which the caller does not know. */
 const withFlagKey = (error: unknown, flags: readonly ImportedFlag[]): unknown => {
   if (!(error instanceof ApiError) || error.flag !== undefined) return error;
-  const [place, index, field] = /^Property 'flags\.(\d+)(?:\.([^']+))?'/.exec(error.message) ?? [];
+  const [place, index, dotted] = /^Property 'flags\.(\d+)(?:\.([^']+))?'/.exec(error.message) ?? [];
   const flag = flags[Number(index)]?.key;
   if (place === undefined || flag === undefined) return error;
+  // As in every other `flagPath`: `variations[0].id`.
+  const field = dotted?.replace(/\.(\d+)(?=\.|$)/g, '[$1]');
   const message = `${field ? `Property '${field}' of the flag` : 'The flag'} "${flag}"${error.message.slice(place.length)}`;
   return new ApiError(message, error.status, error.code, error.reason, { flag, flagPath: field });
 };

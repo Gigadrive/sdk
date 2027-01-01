@@ -332,7 +332,7 @@ describe('FlagsResource', () => {
       const all = Array.from({ length: 1000 }, (_, index) => imported(`flag-${String(index)}`));
       const refusals = [
         ["Property 'flags.137.name': Expected no spaces around it", 'flag-637', 'name'],
-        ["Property 'flags.137.variations.0.id': Expected an ID", 'flag-637', 'variations.0.id'],
+        ["Property 'flags.137.variations.0.id': Expected an ID", 'flag-637', 'variations[0].id'],
         ["Property 'flags.137': Expected object", 'flag-637', undefined],
         ["Property 'comment': Expected string", undefined, undefined],
       ] as const;
