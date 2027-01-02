@@ -78,7 +78,7 @@ const startApi = async () => {
       });
     }
     if (call !== 'GET /flags/snapshot?version=2') return answer(404, { error: 'Not found' });
-    if (authorization !== 'Bearer token-1' && authorization !== `Bearer ${KEY}`) {
+    if (authorization !== basic && authorization !== `Bearer ${KEY}`) {
       return answer(401, { error: 'No', code: 'invalid_key' });
     }
     return tag === etag ? answer(304, undefined, { etag }) : answer(200, body, { etag });
@@ -437,7 +437,7 @@ try {
   // One after the other, to see the requests of each.
   for (const file of ['consumer.mjs', 'consumer.cjs']) {
     for (const [credential, calls] of [
-      ['Function', ['POST /oauth2/token', 'GET /flags/snapshot?version=2']],
+      ['Function', ['GET /flags/snapshot?version=2']],
       ['key', ['GET /flags/snapshot?version=2']],
     ]) {
       api.calls.length = 0;

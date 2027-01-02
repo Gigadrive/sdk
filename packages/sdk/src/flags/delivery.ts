@@ -237,13 +237,14 @@ const strong = (etag: string | null): string | null => etag?.replace(/^W\//, '')
 export const requestRules = async (input: {
   readonly fetch: typeof globalThis.fetch;
   readonly baseUrl: string;
-  readonly token: string;
+  /** The `Authorization` header. */
+  readonly authorization: string;
   readonly version: FlagWireVersion;
   readonly etag: string | null;
   readonly signal: AbortSignal;
 }): Promise<DeliveryAnswer> => {
   const { etag, signal } = input;
-  const headers: Record<string, string> = { Authorization: `Bearer ${input.token}`, Accept: 'application/json' };
+  const headers: Record<string, string> = { Authorization: input.authorization, Accept: 'application/json' };
   if (etag !== null) headers['If-None-Match'] = etag;
   const response = await input.fetch(`${input.baseUrl}/flags/snapshot?version=${input.version}`, {
     headers,

@@ -103,11 +103,17 @@ const createApi = (initial: Rules = {}) => {
         api.calls.push('token');
         return api.onToken?.(headers) ?? Response.json({ access_token: `token-${++tokens}`, expires_in: 300 });
       }
+      if (!api.takesSecret && headers.get('authorization')?.startsWith('Basic ')) {
+        api.calls.push('refused');
+        return problem(401, 'invalid_token');
+      }
       api.calls.push(headers.has('if-none-match') ? 'check' : 'rules');
       const answer = await api.onRules?.(headers, init?.signal ?? undefined);
       return answer ?? api.serve(headers);
     }),
-    calls: new Array<'token' | 'rules' | 'check'>(),
+    calls: new Array<'token' | 'rules' | 'check' | 'refused'>(),
+    /** False for an API that wants a token from Functions. */
+    takesSecret: true,
     onToken: undefined as undefined | ((headers: Headers) => Response | Promise<Response>),
     onRules: undefined as
       undefined | ((headers: Headers, signal?: AbortSignal) => Response | undefined | Promise<Response | undefined>),
@@ -246,7 +252,7 @@ describe('credentials', () => {
     vi.stubEnv('GIGADRIVE_CLIENT_SECRET', 'secret-1');
     const { result, authorization } = await read();
     expect(result).toMatchObject({ value: true, error: null });
-    expect(authorization).toEqual([basic('function-1', 'secret-1'), 'Bearer token-1']);
+    expect(authorization).toEqual([basic('function-1', 'secret-1')]);
   });
 
   it('prefers a flag key from the environment, and options to both', async () => {
@@ -256,10 +262,7 @@ describe('credentials', () => {
     vi.stubEnv('GIGADRIVE_FLAG_KEY', 'gdflag_env');
     expect((await read()).authorization).toEqual(['Bearer gdflag_env']);
     expect((await read({ key: 'gdflag_option' })).authorization).toEqual(['Bearer gdflag_option']);
-    expect((await read({ clientId: 'a', clientSecret: 'b' })).authorization).toEqual([
-      basic('a', 'b'),
-      'Bearer token-1',
-    ]);
+    expect((await read({ clientId: 'a', clientSecret: 'b' })).authorization).toEqual([basic('a', 'b')]);
   });
 
   it.each([
@@ -715,6 +718,7 @@ describe('when the API cannot be reached', () => {
 
   it('counts the token in the time that it waits, and cancels the request', async () => {
     const api = createApi();
+    api.takesSecret = false;
     api.onToken = async () => {
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       return Response.json({ access_token: 'token', expires_in: 300 });
@@ -819,7 +823,6 @@ describe('when the API cannot be reached', () => {
       new Response(new ReadableStream({ start, cancel }), { status: 503, headers: { 'retry-after': '20' } });
     const api = createApi();
     api.onRules = refuse;
-    api.onToken = refuse;
     const functions = createFlags({
       clientId: `body ${name}`,
       clientSecret: 's',
@@ -827,28 +830,28 @@ describe('when the API cannot be reached', () => {
       onError: () => undefined,
     });
     const clients = [withKey(api).checkout, () => functions.decide('new-checkout', false, ANN)];
-    for (const [index, checkout] of clients.entries()) {
+    for (const checkout of clients) {
       expect(await checkout()).toMatchObject({ error: 'unavailable' });
-      const request = [index === 0 ? 'rules' : 'token'];
-      expect(api.taken()).toEqual(request);
+      expect(api.taken()).toEqual(['rules']);
       sleep(20 * SECOND);
       await checkout();
       expect(api.taken()).toEqual([]);
       sleep(SECOND);
       await checkout();
-      expect(api.taken()).toEqual(request);
+      expect(api.taken()).toEqual(['rules']);
     }
     if (name === 'never ends') expect(cancel).toHaveBeenCalledTimes(4);
   });
 
   it('honors Retry-After of the token endpoint', async () => {
     const api = createApi();
+    api.takesSecret = false;
     api.onToken = () => problem(429, undefined, { 'retry-after': '20' });
     const flags = createFlags({ clientId: 'limited', clientSecret: 's', fetch: api.fetch, onError: () => undefined });
     expect(await flags.decide('new-checkout', false, ANN)).toMatchObject({ error: 'rate_limited' });
     sleep(20 * SECOND);
     await flags.boolean('new-checkout', false, ANN);
-    expect(api.taken()).toEqual(['token']);
+    expect(api.taken()).toEqual(['refused', 'token']);
     sleep(SECOND);
     await flags.boolean('new-checkout', false, ANN);
     expect(api.taken()).toEqual(['token']);
@@ -856,6 +859,7 @@ describe('when the API cannot be reached', () => {
 
   it('says that the token endpoint answered when it sent no JSON', async () => {
     const api = createApi();
+    api.takesSecret = false;
     api.onToken = () => new Response('<h1>Sign in</h1>', { headers: { 'content-type': 'text/html' } });
     const flags = createFlags({ clientId: 'proxy', clientSecret: 's', fetch: api.fetch, onError: () => undefined });
     expect(await flags.decide('new-checkout', false, ANN)).toMatchObject({ error: 'invalid_response' });
@@ -903,23 +907,62 @@ describe('when the API cannot be reached', () => {
   });
 });
 
-describe('tokens of a Function', () => {
-  let count = 0;
-  const functionFlags = (api: ReturnType<typeof createApi>) => {
-    const flags = createFlags({
-      clientId: `function-${++count}`,
-      clientSecret: 'secret',
-      fetch: api.fetch,
-      onError: () => undefined,
-    });
-    return () => flags.decide('new-checkout', false, ANN);
-  };
+let functions = 0;
+const functionFlags = (api: ReturnType<typeof createApi>) => {
+  const flags = createFlags({
+    clientId: `function-${++functions}`,
+    clientSecret: 'secret',
+    fetch: api.fetch,
+    onError: () => undefined,
+  });
+  return () => flags.decide('new-checkout', false, ANN);
+};
 
-  it('are renewed when they end, and the rules stay', async () => {
+describe('the ID and secret of a Function', () => {
+  it('get the rules without a token, however long it runs', async () => {
+    const api = createApi();
+    const sent = new Set<string | null>();
+    api.onRules = (headers) => void sent.add(headers.get('authorization'));
+    const checkout = functionFlags(api);
+    expect(await checkout()).toMatchObject({ value: true, error: null });
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live' });
+    expect(api.taken()).toEqual(['rules', 'check']);
+    expect([...sent]).toEqual([`Basic ${btoa(`function-${functions}:secret`)}`]);
+  });
+
+  it('end the access when the API refuses them', async () => {
     const api = createApi();
     const checkout = functionFlags(api);
     await checkout();
-    expect(api.taken()).toEqual(['token', 'rules']);
+    api.onRules = () => new Response('unauthorized', { status: 401 });
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: true, error: 'unavailable' });
+    api.onRules = () => problem(401, 'invalid_client');
+    sleep(HOUR);
+    expect(await checkout()).toMatchObject({ value: false, reason: 'unavailable', error: 'invalid_client' });
+    expect(api.taken()).not.toContain('token');
+  });
+
+  it('give way to a token when the API turns back to a version that wants one', async () => {
+    const api = createApi();
+    const checkout = functionFlags(api);
+    await checkout();
+    api.takesSecret = false;
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+    expect(api.taken()).toEqual(['rules', 'refused', 'token', 'check']);
+  });
+});
+
+describe('tokens of a Function, for an API that wants them', () => {
+  const createOldApi = () => Object.assign(createApi(), { takesSecret: false });
+
+  it('are renewed when they end, and the rules stay', async () => {
+    const api = createOldApi();
+    const checkout = functionFlags(api);
+    await checkout();
+    expect(api.taken()).toEqual(['refused', 'token', 'rules']);
     sleep(60 * SECOND);
     await checkout();
     expect(api.taken()).toEqual(['check']);
@@ -936,11 +979,14 @@ describe('tokens of a Function', () => {
     [401, 'invalid_token'],
     [403, 'insufficient_scope'],
   ])('are renewed once after %i %s', async (status, code) => {
-    const api = createApi();
+    const api = createOldApi();
     const checkout = functionFlags(api);
+    await checkout();
+    expect(api.taken()).toEqual(['refused', 'token', 'rules']);
     api.onRules = (headers) => (headers.get('authorization') === 'Bearer token-1' ? problem(status, code) : undefined);
-    expect(await checkout()).toMatchObject({ value: true, error: null });
-    expect(api.taken()).toEqual(['token', 'rules', 'token', 'rules']);
+    sleep(60 * SECOND);
+    expect(await checkout()).toMatchObject({ value: true, freshness: 'live', error: null });
+    expect(api.taken()).toEqual(['check', 'token', 'check']);
 
     // The API refuses every token. That is no proof that the access ended.
     api.onRules = () => problem(status, code);
@@ -950,7 +996,7 @@ describe('tokens of a Function', () => {
   });
 
   it('end the access when the credential is refused, and only then', async () => {
-    const api = createApi();
+    const api = createOldApi();
     const checkout = functionFlags(api);
     await checkout();
     api.onToken = () => new Response('unauthorized', { status: 401 });
@@ -962,7 +1008,7 @@ describe('tokens of a Function', () => {
   });
 
   it('are not used when the answer has none', async () => {
-    const api = createApi();
+    const api = createOldApi();
     api.onToken = () => Response.json({});
     expect(await functionFlags(api)()).toMatchObject({ value: false, error: 'invalid_response' });
   });

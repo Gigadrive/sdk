@@ -192,7 +192,30 @@ const fail = (path: string, message: string, code: FlagSnapshotIssue['code'] = '
   throw new SnapshotFailure({ code, path, message });
 };
 
-const at = (path: string, key: string): string => (path === '' ? key : `${path}.${key}`);
+/**
+ * Whether paths are written. They are only needed for the one entry that has a problem, and writing them for thousands of
+ * flags took longer than the checks. See {@link located}.
+ */
+let isLocating = false;
+
+const at = (path: string, key: string): string => (isLocating ? (path === '' ? key : `${path}.${key}`) : '');
+
+const entryOf = (path: string, index: number): string => (isLocating ? `${path}[${index}]` : '');
+
+/** Runs a check without paths, and once more with them when it finds a problem. Each run has to do the same. */
+const located = <T>(check: () => T): T => {
+  try {
+    return check();
+  } catch (error) {
+    if (!(error instanceof SnapshotFailure) || isLocating) throw error;
+  }
+  isLocating = true;
+  try {
+    return check();
+  } finally {
+    isLocating = false;
+  }
+};
 
 const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
 
@@ -200,9 +223,11 @@ const bytesOf = (value: string): number => new TextEncoder().encode(value).lengt
 const hasAtMost = (value: string, maxBytes: number): boolean =>
   value.length * 3 <= maxBytes || (value.length <= maxBytes && bytesOf(value) <= maxBytes);
 
+const SURROGATE = /\p{Surrogate}/u;
+
 /** Whether a string has a UTF-8 form of at most `maxBytes`. A lone surrogate has none. */
 export const isEncodable = (value: string, maxBytes: number): boolean =>
-  value.length <= maxBytes && !/\p{Surrogate}/u.test(value) && hasAtMost(value, maxBytes);
+  value.length <= maxBytes && !SURROGATE.test(value) && hasAtMost(value, maxBytes);
 
 const record = (value: unknown, path: string, keys: readonly string[]): Record<string, unknown> => {
   if (!isRecord(value)) return fail(path, 'Expected an object');
@@ -221,13 +246,16 @@ const list = <T>(
   if (!Array.isArray(value)) return fail(path, 'Expected a list');
   if (value.length > max) fail(path, `Expected at most ${max} entries`, 'limit_exceeded');
   if (value.length < min) fail(path, `Expected at least ${min} entries`);
-  return Object.freeze(Array.from(value, (entry: unknown, index) => item(entry, `${path}[${index}]`)));
+  // `Array.from` with a callback takes several times as long while the code is cold.
+  const items: T[] = [];
+  for (let index = 0; index < value.length; index++) items.push(item(value[index], entryOf(path, index)));
+  return Object.freeze(items);
 };
 
 const text = (value: unknown, path: string, maxBytes: number): string => {
   if (typeof value !== 'string') return fail(path, 'Expected a string');
   if (value.length > maxBytes) fail(path, `Expected at most ${maxBytes} bytes`, 'limit_exceeded');
-  if (/\p{Surrogate}/u.test(value)) fail(path, 'Expected well-formed Unicode');
+  if (SURROGATE.test(value)) fail(path, 'Expected well-formed Unicode');
   if (!hasAtMost(value, maxBytes)) fail(path, `Expected at most ${maxBytes} bytes`, 'limit_exceeded');
   return value;
 };
@@ -292,12 +320,27 @@ const unique = <T>(entries: readonly T[], path: string, field: string, identify:
   const seen = new Set<string>();
   entries.forEach((entry, index) => {
     const identity = identify(entry);
-    if (seen.has(identity)) fail(`${path}[${index}].${field}`, 'Expected a unique value');
+    if (seen.has(identity)) fail(at(entryOf(path, index), field), 'Expected a unique value');
     seen.add(identity);
   });
 };
 
-const units = (value: unknown, path: string): readonly string[] => list(value, path, FLAG_LIMITS.listItems, id);
+/** One expression for all of them, because a snapshot can have hundreds of thousands. Anything unusual goes the long way. */
+const isShortId = (value: unknown): value is string =>
+  typeof value === 'string' && value !== '' && value.length * 3 <= FLAG_LIMITS.idBytes && !SURROGATE.test(value);
+
+const units = (value: unknown, path: string): readonly string[] => {
+  if (!Array.isArray(value) || value.length > FLAG_LIMITS.listItems)
+    return list(value, path, FLAG_LIMITS.listItems, id);
+  const items: string[] = [];
+  // By index, because `every` skips the holes of a list.
+  for (let index = 0; index < value.length; index++) {
+    const item: unknown = value[index];
+    if (!isShortId(item)) return list(value, path, FLAG_LIMITS.listItems, id);
+    items.push(item);
+  }
+  return Object.freeze(items);
+};
 
 /** Reads a field that decides how the rest is checked. An inherited one counts as missing, like all others. */
 const own = (value: Record<string, unknown>, key: string): unknown =>
@@ -518,18 +561,19 @@ const TOO_LARGE: FlagSnapshotIssue = {
   message: `Expected at most ${FLAG_LIMITS.snapshotBytes} bytes`,
 };
 
-/** Checks the entries of a list one by one, and adds up what `JSON.stringify` writes for the list. */
+/** Checks the entries of a list one by one. When asked to, adds up what `JSON.stringify` writes for the list. */
 function* listInSteps<T>(
   value: unknown,
   path: string,
   max: number,
+  isMeasured: boolean,
   item: (value: unknown, path: string) => T
 ): Generator<undefined, { readonly items: readonly T[]; readonly bytes: number }> {
   const items: T[] = [];
   let bytes = 0;
-  for (const [index, entry] of list(value, path, max, (each) => each).entries()) {
-    const checked = item(entry, `${path}[${index}]`);
-    bytes += bytesOf(JSON.stringify(checked)) + (index === 0 ? 0 : 1);
+  for (const [index, entry] of located(() => list(value, path, max, (each) => each)).entries()) {
+    const checked = located(() => item(entry, entryOf(path, index)));
+    if (isMeasured) bytes += bytesOf(JSON.stringify(checked)) + (index === 0 ? 0 : 1);
     items.push(checked);
     yield;
   }
@@ -538,9 +582,9 @@ function* listInSteps<T>(
 
 /**
  * Checks a snapshot, and stops after each flag and segment so that the caller can let others work in between. The size
- * is measured on the checked copy, which always has a JSON form.
+ * is measured on the checked copy, which always has a JSON form, unless the caller knows that it is within the limit.
  */
-function* snapshotInSteps(value: unknown): Generator<undefined, FlagSnapshot> {
+function* snapshotInSteps(value: unknown, isMeasured = true): Generator<undefined, FlagSnapshot> {
   if (!isRecord(value)) return fail('', 'Expected an object');
   const named = own(value, 'version');
   const version = FLAG_WIRE_VERSIONS.find((known) => known === named);
@@ -549,31 +593,37 @@ function* snapshotInSteps(value: unknown): Generator<undefined, FlagSnapshot> {
       ? fail('version', `Expected version ${FLAG_WIRE_VERSIONS.join(' or ')}`, 'unsupported_version')
       : fail('version', 'Expected an integer');
   }
-  const input = record(value, '', ['version', 'scope', 'epoch', 'revision', 'segments', 'flags']);
+  const input = located(() => record(value, '', ['version', 'scope', 'epoch', 'revision', 'segments', 'flags']));
   const { items: segments, bytes: segmentBytes } = yield* listInSteps(
     input.segments,
     'segments',
     FLAG_LIMITS.segments,
+    isMeasured,
     segment
   );
-  unique(segments, 'segments', 'id', segmentKey);
+  located(() => unique(segments, 'segments', 'id', segmentKey));
   const segmentsByKey = new Map(segments.map((entry) => [segmentKey(entry), entry]));
   const { items: flags, bytes: flagBytes } = yield* listInSteps(
     input.flags,
     'flags',
     FLAG_LIMITS.flags,
+    isMeasured,
     (entry, path) => flag(entry, path, version, segmentsByKey)
   );
-  unique(flags, 'flags', 'key', (entry) => entry.key);
-  unique(flags, 'flags', 'id', (entry) => entry.id);
+  located(() => {
+    unique(flags, 'flags', 'key', (entry) => entry.key);
+    unique(flags, 'flags', 'id', (entry) => entry.id);
+  });
   const head = {
     version,
     scope: id(input.scope, 'scope'),
     epoch: integer(input.epoch, 'epoch', 1),
     revision: integer(input.revision, 'revision', 1),
   };
-  const headBytes = bytesOf(JSON.stringify({ ...head, segments: [], flags: [] }));
-  if (headBytes + segmentBytes + flagBytes > FLAG_LIMITS.snapshotBytes) throw new SnapshotFailure(TOO_LARGE);
+  if (isMeasured) {
+    const headBytes = bytesOf(JSON.stringify({ ...head, segments: [], flags: [] }));
+    if (headBytes + segmentBytes + flagBytes > FLAG_LIMITS.snapshotBytes) throw new SnapshotFailure(TOO_LARGE);
+  }
   return Object.freeze({ ...head, segments, flags });
 }
 
@@ -596,11 +646,18 @@ const accepted = (checked: FlagSnapshot): FlagSnapshotResult => ({
   snapshot: checked as DecodedFlagSnapshot,
 });
 
+/**
+ * Whether `JSON.stringify` can write more than the text has. It writes everything in its shortest form, except for a
+ * number with an exponent, because `1e20` becomes 21 digits, and for one with more digits than a number can keep:
+ * `9999999999999999` becomes `10000000000000000`. What looks like one inside a string only costs the measurement.
+ */
+const canGrow = (json: string): boolean => /[:,[]\s*-?\d(?:[\d.]*e|[\d.]{15})/i.test(json);
+
 /** The value of a JSON text, or why it has none. */
-const valueOf = (json: string): { readonly value: unknown } | FlagSnapshotResult => {
+const valueOf = (json: string): { readonly value: unknown; readonly isMeasured: boolean } | FlagSnapshotResult => {
   if (isTooLarge(json)) return tooLarge();
   try {
-    return { value: JSON.parse(json) as unknown };
+    return { value: JSON.parse(json) as unknown, isMeasured: canGrow(json) };
   } catch {
     return { ok: false, issue: { code: 'invalid_json', path: '', message: 'Expected valid JSON' } };
   }
@@ -614,9 +671,11 @@ const valueOf = (json: string): { readonly value: unknown } | FlagSnapshotResult
  * @param value - The parsed JSON value.
  * @returns The snapshot, or the first problem found. Never throws for JSON data.
  */
-export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
+export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => decodeAtOnce(value);
+
+const decodeAtOnce = (value: unknown, isMeasured?: boolean): FlagSnapshotResult => {
   try {
-    const steps = snapshotInSteps(value);
+    const steps = snapshotInSteps(value, isMeasured);
     let step = steps.next();
     while (!step.done) step = steps.next();
     return accepted(step.value);
@@ -633,7 +692,7 @@ export const decodeFlagSnapshot = (value: unknown): FlagSnapshotResult => {
  */
 export const parseFlagSnapshot = (json: string): FlagSnapshotResult => {
   const parsed = valueOf(json);
-  return 'value' in parsed ? decodeFlagSnapshot(parsed.value) : parsed;
+  return 'value' in parsed ? decodeAtOnce(parsed.value, parsed.isMeasured) : parsed;
 };
 
 /** How long it works before others get a turn. */
@@ -671,9 +730,10 @@ const createPauses = (signal: FlagSnapshotCheckOptions['signal']) => {
 
 const decodeWithPauses = async (
   value: unknown,
-  pauses: ReturnType<typeof createPauses>
+  pauses: ReturnType<typeof createPauses>,
+  isMeasured?: boolean
 ): Promise<FlagSnapshotResult> => {
-  const steps = snapshotInSteps(value);
+  const steps = snapshotInSteps(value, isMeasured);
   for (;;) {
     // What the pause rejects with is no problem of the snapshot.
     if (pauses.isDue()) await pauses.take();
@@ -712,5 +772,5 @@ export const parseFlagSnapshotAsync = async (
 ): Promise<FlagSnapshotResult> => {
   const pauses = createPauses(signal);
   const parsed = valueOf(json);
-  return 'value' in parsed ? decodeWithPauses(parsed.value, pauses) : parsed;
+  return 'value' in parsed ? decodeWithPauses(parsed.value, pauses, parsed.isMeasured) : parsed;
 };
