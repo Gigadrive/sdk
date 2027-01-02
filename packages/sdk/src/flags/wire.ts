@@ -329,10 +329,18 @@ const unique = <T>(entries: readonly T[], path: string, field: string, identify:
 const isShortId = (value: unknown): value is string =>
   typeof value === 'string' && value !== '' && value.length * 3 <= FLAG_LIMITS.idBytes && !SURROGATE.test(value);
 
-const units = (value: unknown, path: string): readonly string[] =>
-  Array.isArray(value) && value.length <= FLAG_LIMITS.listItems && value.every(isShortId)
-    ? Object.freeze(Array.from(value))
-    : list(value, path, FLAG_LIMITS.listItems, id);
+const units = (value: unknown, path: string): readonly string[] => {
+  if (!Array.isArray(value) || value.length > FLAG_LIMITS.listItems)
+    return list(value, path, FLAG_LIMITS.listItems, id);
+  const items: string[] = [];
+  // By index, because `every` skips the holes of a list.
+  for (let index = 0; index < value.length; index++) {
+    const item: unknown = value[index];
+    if (!isShortId(item)) return list(value, path, FLAG_LIMITS.listItems, id);
+    items.push(item);
+  }
+  return Object.freeze(items);
+};
 
 /** Reads a field that decides how the rest is checked. An inherited one counts as missing, like all others. */
 const own = (value: Record<string, unknown>, key: string): unknown =>
@@ -640,9 +648,10 @@ const accepted = (checked: FlagSnapshot): FlagSnapshotResult => ({
 
 /**
  * Whether `JSON.stringify` can write more than the text has. It writes everything in its shortest form, except for a
- * number with an exponent: `1e20` becomes 21 digits. What looks like one inside a string only costs the measurement.
+ * number with an exponent, because `1e20` becomes 21 digits, and for one with more digits than a number can keep:
+ * `9999999999999999` becomes `10000000000000000`. What looks like one inside a string only costs the measurement.
  */
-const canGrow = (json: string): boolean => /[:,[]\s*-?\d[\d.]*e/i.test(json);
+const canGrow = (json: string): boolean => /[:,[]\s*-?\d(?:[\d.]*e|[\d.]{15})/i.test(json);
 
 /** The value of a JSON text, or why it has none. */
 const valueOf = (json: string): { readonly value: unknown; readonly isMeasured: boolean } | FlagSnapshotResult => {

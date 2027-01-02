@@ -292,6 +292,15 @@ describe('decodeFlagSnapshot', () => {
     expect(decodeFlagSnapshot(value)).toMatchObject({ ok: false, issue: { code, path } });
   });
 
+  it('rejects a list with holes, which JSON cannot have', () => {
+    for (const deny of [Object.assign([], { 1: 'ann' }), new Array(3)]) {
+      expect(decodeFlagSnapshot(edited([{ path: ['flags', 1, 'deny'], value: deny }]))).toMatchObject({
+        ok: false,
+        issue: { code: 'malformed', path: 'flags[1].deny[0]' },
+      });
+    }
+  });
+
   // Too long for the shared fixtures.
   it.each<[string, unknown, boolean]>([
     ['500 fields and entries', { ...Array(499).fill(0), list: Array(500).fill(0) }, true],
@@ -401,11 +410,15 @@ describe('decodeFlagSnapshot', () => {
     }
   });
 
-  it(
-    'accepts the same snapshots as text and as an object, however the text writes a number',
-    () => {
-      const numbers = Array.from({ length: 1000 }, () => 1e-6);
-      const flags = Array.from({ length: 96 }, (_, flag) => ({
+  // `JSON.stringify` writes each of them longer.
+  it.each([
+    ['1e-6', 1e-6, 96],
+    ['9999999999999999', 1e16, 48],
+  ])(
+    'accepts the same snapshots as text and as an object, also when the text writes %s',
+    (written, number, count) => {
+      const numbers = Array.from({ length: 1000 }, () => number);
+      const flags = Array.from({ length: count }, (_, flag) => ({
         ...edited().flags[1],
         key: `k${flag}`,
         id: `i${flag}`,
@@ -415,7 +428,7 @@ describe('decodeFlagSnapshot', () => {
           variation: 'on',
         })),
       }));
-      const json = JSON.stringify({ ...edited(), flags }).replaceAll('0.000001', '1e-6');
+      const json = JSON.stringify({ ...edited(), flags }).replaceAll(JSON.stringify(number), written);
       expect(json.length).toBeLessThan(FLAG_LIMITS.snapshotBytes);
       for (const result of [parseFlagSnapshot(json), decodeFlagSnapshot(JSON.parse(json))]) {
         expect(result).toMatchObject({ ok: false, issue: { code: 'limit_exceeded', path: '' } });
