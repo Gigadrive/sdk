@@ -114,6 +114,11 @@ export class FlagSource {
     | null = null;
   private access: Access = { ended: false, expiresAt: null, source: this };
   private token: TokenResult | null = null;
+  /**
+   * Whether the API takes the ID and secret of a Function for the rules, as far as we know. A new process then gets them
+   * with one request. An API from before that wants a token, and so does everything but the rules.
+   */
+  private isSecretEnough = true;
   private flight: Flight | null = null;
   private failure: FlagsError | null = null;
   private failures = 0;
@@ -295,19 +300,29 @@ export class FlagSource {
     const held = this.rules;
     const etag = held?.etag ?? null;
     const ask = async (): Promise<DeliveryAnswer> => {
-      const token = await this.bearer(signal);
-      if (typeof token !== 'string') return token;
-      const answer = await requestRules({ fetch, baseUrl, token, etag, signal, version: 2 });
+      const authorization = await this.authorization(signal);
+      if (typeof authorization !== 'string') return authorization;
+      const answer = await requestRules({ fetch, baseUrl, authorization, etag, signal, version: 2 });
       // An API from before version 2 still has all flags that do not need it.
       return answer.kind === 'failed' && answer.error.code === 'unsupported_version'
-        ? requestRules({ fetch, baseUrl, token, etag: held?.version === 1 ? etag : null, signal, version: 1 })
+        ? requestRules({ fetch, baseUrl, authorization, etag: held?.version === 1 ? etag : null, signal, version: 1 })
         : answer;
     };
     const answer = await ask();
     if (answer.kind !== 'renew' || this.tokens === null || signal.aborted) return answer;
     // Tokens live for minutes and are older than some changes of the access. One new token settles it.
     this.token = null;
+    this.isSecretEnough = false;
     return ask();
+  }
+
+  /** What to ask for the rules with. */
+  private async authorization(signal: AbortSignal): Promise<string | DeliveryAnswer> {
+    if (this.isSecretEnough && 'clientId' in this.credential) {
+      return `Basic ${btoa(`${this.credential.clientId}:${this.credential.clientSecret}`)}`;
+    }
+    const token = await this.bearer(signal);
+    return typeof token === 'string' ? `Bearer ${token}` : token;
   }
 
   private async bearer(signal: AbortSignal): Promise<string | DeliveryAnswer> {
